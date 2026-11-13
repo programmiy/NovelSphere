@@ -972,25 +972,537 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
   );
 }
 
+  List<Book> get _visibleBooks {
+    if (_filter == 'marked') {
+      return _books.where((b) => (_highlightCounts[b.folderName] ?? 0) > 0).toList();
+    }
+    return _books;
+  }
+
+  void _showUiModeSwitchSheet(ReaderThemeData theme) {
+    HapticFeedback.selectionClick();
+    final primary = HyperAestheticTheme.getAmbientPrimary(theme);
+    final size = MediaQuery.of(context).size;
+    final ratio = size.shortestSide > 0 ? (size.longestSide / size.shortestSide) : 1.0;
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) {
+        final currentMode = DeviceUtils.uiModeNotifier.value;
+        final options = [
+          {
+            'id': 'auto',
+            'icon': Icons.auto_awesome_rounded,
+            'title': '자동 감지 (권장)',
+            'desc': '화면 크기·비율(화면 확대 대응)을 분석해 태블릿/폰 UI를 자동 전환합니다.',
+          },
+          {
+            'id': 'tablet',
+            'icon': Icons.tablet_android_rounded,
+            'title': '태블릿 UI 고정 (탭 S8 · 마킹 활성)',
+            'desc': '좌측 사이드 레일, 와이드 책장 서가, 뷰어 1-탭 형광펜 마킹을 항상 켭니다.',
+          },
+          {
+            'id': 'phone',
+            'icon': Icons.smartphone_rounded,
+            'title': '바형 폰 UI 고정 (마킹 숨김)',
+            'desc': '하단 플로팅 독과 컴팩트 서재를 사용하고 마킹 UI를 완전히 숨깁니다.',
+          },
+        ];
+
+        return Container(
+          margin: const EdgeInsets.all(16),
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
+          decoration: HyperAestheticTheme.glassBox(
+            theme: theme,
+            borderRadius: 24,
+            opacity: 0.98,
+          ),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 14),
+                    decoration: BoxDecoration(
+                      color: theme.subTextColor.withOpacity(0.3),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                Row(
+                  children: [
+                    Icon(Icons.devices_rounded, color: primary, size: 22),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '화면 레이아웃 & 디바이스 모드',
+                        style: TextStyle(
+                          color: theme.textColor,
+                          fontSize: 17,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '감지 해상도 ${size.width.toInt()}×${size.height.toInt()}dp (비율 ${ratio.toStringAsFixed(2)}) · 현재: ${DeviceUtils.activeModeLabel(context)}',
+                  style: TextStyle(color: theme.subTextColor, fontSize: 11.5),
+                ),
+                const SizedBox(height: 14),
+                ...options.map((opt) {
+                  final id = opt['id'] as String;
+                  final selected = currentMode == id;
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: InkWell(
+                      onTap: () async {
+                        HapticFeedback.selectionClick();
+                        await PreferencesService.setDeviceUiMode(id);
+                        if (id == 'phone' && _filter == 'marked') {
+                          _filter = 'all';
+                        }
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        if (mounted) setState(() {});
+                      },
+                      borderRadius: BorderRadius.circular(14),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        decoration: BoxDecoration(
+                          color: selected
+                              ? primary.withOpacity(theme.isDark ? 0.18 : 0.1)
+                              : theme.background.withOpacity(0.55),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: selected ? primary : theme.borderColor.withOpacity(0.75),
+                            width: selected ? 1.4 : 1.0,
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              opt['icon'] as IconData,
+                              color: selected ? primary : theme.subTextColor,
+                              size: 22,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    opt['title'] as String,
+                                    style: TextStyle(
+                                      color: theme.textColor,
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    opt['desc'] as String,
+                                    style: TextStyle(
+                                      color: theme.subTextColor,
+                                      fontSize: 11,
+                                      height: 1.3,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (selected)
+                              Icon(Icons.check_circle_rounded, color: primary, size: 20),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final theme = ReaderThemes.getTheme(PreferencesService.theme);
+    return ValueListenableBuilder<String>(
+      valueListenable: DeviceUtils.uiModeNotifier,
+      builder: (context, _, __) {
+        final theme = ReaderThemes.getTheme(PreferencesService.theme);
+        final isTablet = DeviceUtils.isTablet(context);
+        final totalHighlights = _highlightCounts.values.fold<int>(0, (sum, cnt) => sum + cnt);
 
-    final pages = [
-      _buildLibraryView(theme),
-      const GlossaryScreen(),
-      const ReviewCenterScreen(),
-      SettingsScreen(onThemeChanged: () => setState(() {})),
+        final pages = [
+          _buildLibraryView(theme),
+          const GlossaryScreen(),
+          const ReviewCenterScreen(),
+          SettingsScreen(onThemeChanged: () => setState(() {})),
+        ];
+
+        return Scaffold(
+          backgroundColor: theme.background,
+          extendBody: !isTablet,
+          body: HyperAmbientMeshBackground(
+            theme: theme,
+            child: isTablet
+                ? Row(
+                    children: [
+                      _buildTabletSideNavRail(theme, totalHighlights),
+                      Expanded(child: pages[_currentNavIndex]),
+                    ],
+                  )
+                : pages[_currentNavIndex],
+          ),
+          bottomNavigationBar: isTablet ? null : _buildFloatingGlassNavDock(theme),
+        );
+      },
+    );
+  }
+
+  /// ============================================================================
+  /// 태블릿 전용 좌측 사이드 네비게이션 레일 (Tablet Side Rail / Expanded Drawer)
+  /// ============================================================================
+  Widget _buildTabletSideNavRail(ReaderThemeData theme, int totalHighlights) {
+    final screenWidth = MediaQuery.of(context).size.width;
+    final isExpanded = screenWidth >= 980;
+    final primary = HyperAestheticTheme.getAmbientPrimary(theme);
+    final secondary = HyperAestheticTheme.getAmbientSecondary(theme);
+
+    final items = [
+      {'icon': Icons.auto_stories_rounded, 'label': '전자책 서가', 'short': '서가'},
+      {'icon': Icons.find_replace_rounded, 'label': '찾아바꾸기', 'short': '치환'},
+      {'icon': Icons.fact_check_rounded, 'label': '검수 센터', 'short': '검수'},
+      {'icon': Icons.settings_rounded, 'label': '설정', 'short': '설정'},
     ];
 
-    return Scaffold(
-      backgroundColor: theme.background,
-      extendBody: true, // 하단 플로팅 글래스 독을 위해 본문 확장
-      body: HyperAmbientMeshBackground(
-        theme: theme,
-        child: pages[_currentNavIndex],
+    return Container(
+      width: isExpanded ? 216 : 88,
+      decoration: BoxDecoration(
+        color: theme.surfaceColor.withOpacity(theme.isDark ? 0.86 : 0.92),
+        border: Border(
+          right: BorderSide(color: theme.borderColor.withOpacity(0.85), width: 1.0),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(theme.isDark ? 0.25 : 0.05),
+            blurRadius: 16,
+            offset: const Offset(2, 0),
+          ),
+        ],
       ),
-      bottomNavigationBar: _buildFloatingGlassNavDock(theme),
+      child: SafeArea(
+        right: false,
+        child: Column(
+          children: [
+            // 상단 태블릿 브랜드 헤더 + UI 모드 전환 버튼
+            Padding(
+              padding: EdgeInsets.fromLTRB(isExpanded ? 16 : 8, 16, isExpanded ? 16 : 8, 12),
+              child: InkWell(
+                onTap: () => _showUiModeSwitchSheet(theme),
+                borderRadius: BorderRadius.circular(14),
+                child: Container(
+                  padding: EdgeInsets.symmetric(horizontal: isExpanded ? 12 : 8, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: primary.withOpacity(theme.isDark ? 0.14 : 0.08),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: primary.withOpacity(0.32)),
+                  ),
+                  child: isExpanded
+                      ? Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(7),
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(colors: [primary, secondary]),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: const Icon(Icons.tablet_android_rounded, color: Colors.white, size: 18),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'LANOVEL',
+                                    style: TextStyle(
+                                      color: theme.textColor,
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 0.4,
+                                    ),
+                                  ),
+                                  Text(
+                                    'TAB S8 · E-READER',
+                                    style: TextStyle(
+                                      color: primary,
+                                      fontSize: 9.5,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Icon(Icons.swap_horiz_rounded, color: primary, size: 16),
+                          ],
+                        )
+                      : Column(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(7),
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(colors: [primary, secondary]),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: const Icon(Icons.tablet_android_rounded, color: Colors.white, size: 18),
+                            ),
+                            const SizedBox(height: 5),
+                            Text(
+                              'TAB',
+                              style: TextStyle(
+                                color: primary,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 0.4,
+                              ),
+                            ),
+                          ],
+                        ),
+                ),
+              ),
+            ),
+
+            Divider(height: 1, color: theme.borderColor.withOpacity(0.5)),
+
+            // 중앙 4대 탭 네비게이션
+            Expanded(
+              child: SingleChildScrollView(
+                padding: EdgeInsets.symmetric(horizontal: isExpanded ? 12 : 8, vertical: 12),
+                child: Column(
+                  children: List.generate(items.length, (idx) {
+                    final isSelected = (_currentNavIndex == idx);
+                    final item = items[idx];
+
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: InkWell(
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          setState(() => _currentNavIndex = idx);
+                          if (idx == 0) {
+                            _loadLibrary();
+                            _loadHighlightCounts();
+                            SyncService.refreshUnpushedCount();
+                          }
+                        },
+                        borderRadius: BorderRadius.circular(16),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 200),
+                          width: double.infinity,
+                          padding: EdgeInsets.symmetric(
+                            horizontal: isExpanded ? 14 : 6,
+                            vertical: isExpanded ? 12 : 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isSelected
+                                ? primary.withOpacity(theme.isDark ? 0.22 : 0.12)
+                                : Colors.transparent,
+                            borderRadius: BorderRadius.circular(16),
+                            border: isSelected
+                                ? Border.all(color: primary.withOpacity(0.42), width: 1.1)
+                                : null,
+                          ),
+                          child: isExpanded
+                              ? Row(
+                                  children: [
+                                    Icon(
+                                      item['icon'] as IconData,
+                                      size: 21,
+                                      color: isSelected ? primary : theme.subTextColor,
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Text(
+                                        item['label'] as String,
+                                        style: TextStyle(
+                                          color: isSelected ? primary : theme.textColor,
+                                          fontSize: 13.5,
+                                          fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                                        ),
+                                      ),
+                                    ),
+                                    if (idx == 0 && totalHighlights > 0)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: Colors.amber.withOpacity(0.2),
+                                          borderRadius: BorderRadius.circular(8),
+                                        ),
+                                        child: Text(
+                                          '$totalHighlights',
+                                          style: TextStyle(
+                                            color: Colors.amber.shade700,
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                )
+                              : Column(
+                                  children: [
+                                    Icon(
+                                      item['icon'] as IconData,
+                                      size: 22,
+                                      color: isSelected ? primary : theme.subTextColor,
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      item['short'] as String,
+                                      style: TextStyle(
+                                        color: isSelected ? primary : theme.subTextColor,
+                                        fontSize: 10.5,
+                                        fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                        ),
+                      ),
+                    );
+                  }),
+                ),
+              ),
+            ),
+
+            Divider(height: 1, color: theme.borderColor.withOpacity(0.5)),
+
+            // 하단 태블릿 유틸리티 독 (마킹 요약 / 리모컨 / 알림 / 동기화)
+            Padding(
+              padding: EdgeInsets.fromLTRB(isExpanded ? 12 : 8, 10, isExpanded ? 12 : 8, 14),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (totalHighlights > 0) ...[
+                    InkWell(
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() {
+                          _currentNavIndex = 0;
+                          _filter = _filter == 'marked' ? 'all' : 'marked';
+                        });
+                      },
+                      borderRadius: BorderRadius.circular(12),
+                      child: Container(
+                        width: double.infinity,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: isExpanded ? 10 : 4,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.withOpacity(_filter == 'marked' ? 0.28 : 0.14),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: Colors.amber.withOpacity(_filter == 'marked' ? 0.85 : 0.4),
+                          ),
+                        ),
+                        child: isExpanded
+                            ? Row(
+                                children: [
+                                  const Icon(Icons.edit_note_rounded, color: Colors.amber, size: 17),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      '수정 대기 $totalHighlights건',
+                                      style: const TextStyle(
+                                        color: Colors.amber,
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              )
+                            : Column(
+                                children: [
+                                  const Icon(Icons.edit_note_rounded, color: Colors.amber, size: 17),
+                                  Text(
+                                    '$totalHighlights건',
+                                    style: const TextStyle(
+                                      color: Colors.amber,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+
+                  if (isExpanded)
+                    Row(
+                      children: [
+                        IconButton(
+                          icon: Icon(Icons.settings_remote_rounded, color: primary, size: 20),
+                          tooltip: '번역 리모컨',
+                          onPressed: () {
+                            HapticFeedback.lightImpact();
+                            Navigator.push(context, MaterialPageRoute(builder: (_) => const RemoteControlScreen()));
+                          },
+                        ),
+                        _buildNotificationBell(theme),
+                        const Spacer(),
+                        Flexible(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: _buildSyncStatusBadge(theme),
+                          ),
+                        ),
+                      ],
+                    )
+                  else ...[
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        IconButton(
+                          icon: Icon(Icons.settings_remote_rounded, color: primary, size: 20),
+                          tooltip: '번역 리모컨',
+                          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                          padding: EdgeInsets.zero,
+                          onPressed: () {
+                            HapticFeedback.lightImpact();
+                            Navigator.push(context, MaterialPageRoute(builder: (_) => const RemoteControlScreen()));
+                          },
+                        ),
+                        SizedBox(width: 36, height: 36, child: Center(child: _buildNotificationBell(theme))),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: _buildSyncStatusBadge(theme),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1103,11 +1615,15 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
   Widget _buildTabletLibraryView(ReaderThemeData theme) {
     final primary = HyperAestheticTheme.getAmbientPrimary(theme);
     final screenWidth = MediaQuery.of(context).size.width;
-    final cols = (screenWidth / 195).floor().clamp(3, 6);
+    final railWidth = screenWidth >= 980 ? 216.0 : 88.0;
+    final contentWidth = (screenWidth - railWidth).clamp(320.0, 2200.0);
+    final cols = (contentWidth / 195).floor().clamp(2, 6);
     final totalHighlights = _highlightCounts.values.fold<int>(0, (sum, cnt) => sum + cnt);
+    final books = _visibleBooks;
 
     return SafeArea(
       bottom: false,
+      left: false,
       child: RefreshIndicator(
         onRefresh: () async {
           await _checkNetworkAndServer(triggerAutoSync: true);
@@ -1119,64 +1635,59 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
         child: CustomScrollView(
           physics: const BouncingScrollPhysics(),
           slivers: [
-            // 1. 태블릿 와이드 대시보드 헤더
+            // 1. 태블릿 2단 벤토 대시보드 (이어 읽기 데스크 + 마킹 & 동기화 스테이션)
             SliverToBoxAdapter(
-              child: _buildTabletHeaderHub(theme, totalHighlights),
+              child: _buildTabletBentoDashboard(theme, totalHighlights),
             ),
 
-            // 2. 검색 & 필터 바
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-                child: Row(
-                  children: [
-                    Expanded(child: _buildSearchAndModeDock(theme)),
-                  ],
-                ),
-              ),
-            ),
-
-            // 2.5 실시간 번역 진행 배너
+            // 1.5 실시간 번역 진행 배너
             SliverToBoxAdapter(
               child: _buildLiveTranslationBanner(theme),
             ),
 
-            // 3. 필터 칩 바
+            // 2. 태블릿 통합 컨트롤 바 (검색 · 정렬 · 그리드/와이드 리스트 토글)
             SliverToBoxAdapter(
-              child: _buildFilterChips(theme),
+              child: _buildTabletControlBar(theme, books.length),
             ),
 
-            // 4. 태블릿 대형 전자책 서가 그리드
+            // 3. 태블릿 전용 필터 칩 (마킹 있음 포함)
+            SliverToBoxAdapter(
+              child: _buildTabletFilterChips(theme, totalHighlights),
+            ),
+
+            // 4. 태블릿 대형 전자책 서가 그리드 또는 2열 와이드 상세 리스트
             if (_isLoading)
               const SliverFillRemaining(
                 child: Center(child: CircularProgressIndicator()),
               )
-            else if (_books.isEmpty)
+            else if (books.isEmpty)
               SliverFillRemaining(
                 child: _buildEmptyState(theme),
               )
-            else
+            else if (_isGridView)
               SliverPadding(
                 padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
                 sliver: SliverGrid(
                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: cols,
-                    childAspectRatio: 0.65,
+                    childAspectRatio: 0.61,
                     crossAxisSpacing: 18,
                     mainAxisSpacing: 22,
                   ),
                   delegate: SliverChildBuilderDelegate(
                     (context, index) {
-                      final book = _books[index];
+                      final book = books[index];
                       return _buildTabletBookCard(book, theme);
                     },
-                    childCount: _books.length,
+                    childCount: books.length,
                   ),
                 ),
-              ),
+              )
+            else
+              _buildTabletWideListSliver(theme, books, contentWidth),
 
-            // 하단 여백
-            const SliverToBoxAdapter(child: SizedBox(height: 100)),
+            // 하단 여백 (태블릿은 하단 플로팅 독이 없으므로 넉넉한 여백만 유지)
+            const SliverToBoxAdapter(child: SizedBox(height: 36)),
           ],
         ),
       ),
@@ -1204,7 +1715,11 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
           ),
           const SizedBox(height: 6),
           Text(
-            _searchQuery.isNotEmpty ? '검색어와 일치하는 소설이 없습니다.' : 'PC에서 번역한 소설을 동기화하여 서재를 채워보세요.',
+            _filter == 'marked'
+                ? '수정 대기 마킹이 등록된 소설이 없습니다.'
+                : (_searchQuery.isNotEmpty
+                    ? '검색어와 일치하는 소설이 없습니다.'
+                    : 'PC에서 번역한 소설을 동기화하여 서재를 채워보세요.'),
             style: TextStyle(
               color: theme.subTextColor.withOpacity(0.7),
               fontSize: 12,
@@ -1215,148 +1730,492 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
     );
   }
 
-  /// 태블릿 와이드 헤더 & 실시간 상태 대시보드
-  Widget _buildTabletHeaderHub(ReaderThemeData theme, int totalHighlights) {
+  /// 태블릿 상단 2단 벤토 대시보드 (좌: 이어 읽기 데스크, 우: 마킹 & 동기화 스테이션)
+  Widget _buildTabletBentoDashboard(ReaderThemeData theme, int totalHighlights) {
     final primary = HyperAestheticTheme.getAmbientPrimary(theme);
     final secondary = HyperAestheticTheme.getAmbientSecondary(theme);
 
-    return Container(
-      margin: const EdgeInsets.fromLTRB(24, 16, 24, 8),
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18),
-      decoration: HyperAestheticTheme.glassBox(
-        theme: theme,
-        borderRadius: 24,
+    Widget buildRecentReadingDesk() {
+      final recent = _recentBook;
+      final recentHl = recent != null ? (_highlightCounts[recent.folderName] ?? 0) : 0;
+      final progress = recent?.estimatedProgress ?? 0.0;
+
+      return Container(
+        padding: const EdgeInsets.all(18),
+        decoration: HyperAestheticTheme.glassBox(
+          theme: theme,
+          borderRadius: 22,
+        ),
+        child: recent != null
+            ? Row(
+                children: [
+                  // 양장본 커버 미니어처 + 책장 측면 입체감
+                  Container(
+                    width: 68,
+                    height: 98,
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [primary.withOpacity(0.94), secondary.withOpacity(0.92)],
+                      ),
+                      borderRadius: const BorderRadius.only(
+                        topLeft: Radius.circular(6),
+                        bottomLeft: Radius.circular(6),
+                        topRight: Radius.circular(10),
+                        bottomRight: Radius.circular(10),
+                      ),
+                      border: Border(
+                        right: BorderSide(color: Colors.white.withOpacity(0.75), width: 3.5),
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withOpacity(theme.isDark ? 0.45 : 0.16),
+                          blurRadius: 12,
+                          offset: const Offset(3, 5),
+                        ),
+                      ],
+                    ),
+                    child: Stack(
+                      children: [
+                        Positioned(
+                          left: 0,
+                          top: 0,
+                          bottom: 0,
+                          width: 7,
+                          child: Container(color: Colors.black.withOpacity(0.18)),
+                        ),
+                        const Center(
+                          child: Icon(Icons.auto_stories_rounded, color: Colors.white, size: 28),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: primary.withOpacity(0.15),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                '이어 읽기 데스크',
+                                style: TextStyle(
+                                  color: primary,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              '총 ${recent.totalChapters}화',
+                              style: TextStyle(color: theme.subTextColor, fontSize: 11),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          recent.folderName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: theme.textColor,
+                            fontSize: 16.5,
+                            fontWeight: FontWeight.bold,
+                            letterSpacing: -0.3,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          recent.lastReadChapterTitle ?? '첫 회차',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: theme.subTextColor, fontSize: 12),
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(4),
+                                child: LinearProgressIndicator(
+                                  value: progress,
+                                  minHeight: 5,
+                                  backgroundColor: theme.borderColor.withOpacity(0.45),
+                                  valueColor: AlwaysStoppedAnimation<Color>(primary),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              '${(progress * 100).toInt()}%',
+                              style: TextStyle(
+                                color: primary,
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: primary,
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                                minimumSize: const Size(0, 36),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                              ),
+                              onPressed: () => _openReader(recent),
+                              icon: const Icon(Icons.menu_book_rounded, size: 16),
+                              label: const Text('이어서 읽기', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                            ),
+                            if (recentHl > 0)
+                              OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: Colors.amber.shade700,
+                                  side: BorderSide(color: Colors.amber.withOpacity(0.6)),
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                  minimumSize: const Size(0, 36),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                ),
+                                onPressed: () => _showBookHighlightsSheet(recent),
+                                icon: const Icon(Icons.edit_note_rounded, size: 16),
+                                label: Text('마킹 $recentHl건', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.auto_stories_rounded, color: primary, size: 22),
+                      const SizedBox(width: 8),
+                      Text(
+                        'LANOVEL E-READER · TAB S8',
+                        style: TextStyle(
+                          color: theme.textColor,
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    '소설 ${_books.length}권 보관 중 · 아래 책장에서 읽을 작품을 선택하세요.',
+                    style: TextStyle(color: theme.subTextColor, fontSize: 12.5),
+                  ),
+                ],
+              ),
+      );
+    }
+
+    Widget buildMarkingAndSyncStation() {
+      final isMarkedFilter = _filter == 'marked';
+      return Container(
+        padding: const EdgeInsets.all(18),
+        decoration: HyperAestheticTheme.glassBox(
+          theme: theme,
+          borderRadius: 22,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(7),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.withOpacity(0.18),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(Icons.edit_note_rounded, color: Colors.amber, size: 20),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '태블릿 마킹 & 동기화 스테이션',
+                        style: TextStyle(
+                          color: theme.textColor,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      Text(
+                        totalHighlights > 0
+                            ? '총 $totalHighlights건 수정 대기 중'
+                            : '등록된 수정 대기 마킹 없음',
+                        style: TextStyle(
+                          color: totalHighlights > 0 ? Colors.amber.shade700 : theme.subTextColor,
+                          fontSize: 11.5,
+                          fontWeight: totalHighlights > 0 ? FontWeight.bold : FontWeight.normal,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: (_isServerOnline ? const Color(0xFF10B981) : Colors.grey).withOpacity(0.14),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: (_isServerOnline ? const Color(0xFF10B981) : Colors.grey).withOpacity(0.35),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        _isServerOnline ? Icons.cloud_done_rounded : Icons.cloud_off_rounded,
+                        color: _isServerOnline ? const Color(0xFF10B981) : Colors.grey,
+                        size: 13,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        _isServerOnline ? 'PC 연결' : '오프라인',
+                        style: TextStyle(
+                          color: _isServerOnline ? const Color(0xFF10B981) : Colors.grey,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: isMarkedFilter ? Colors.amber.withOpacity(0.18) : null,
+                      foregroundColor: isMarkedFilter ? Colors.amber.shade800 : theme.textColor,
+                      side: BorderSide(
+                        color: isMarkedFilter ? Colors.amber : theme.borderColor,
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                      minimumSize: const Size(0, 38),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    onPressed: () {
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        _filter = isMarkedFilter ? 'all' : 'marked';
+                      });
+                    },
+                    icon: const Icon(Icons.filter_alt_rounded, size: 16),
+                    label: Text(
+                      isMarkedFilter ? '전체 소설 보기' : '마킹된 소설만 보기',
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ValueListenableBuilder<int>(
+                  valueListenable: SyncService.unpushedCountNotifier,
+                  builder: (_, unpushed, __) => ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: unpushed > 0 ? Colors.amber.shade700 : primary,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                      minimumSize: const Size(0, 38),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    onPressed: _triggerQuickSync,
+                    icon: Icon(
+                      unpushed > 0 ? Icons.cloud_upload_rounded : Icons.sync_rounded,
+                      size: 16,
+                    ),
+                    label: Text(
+                      unpushed > 0 ? '동기화 ($unpushed)' : '동기화 스튜디오',
+                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth >= 700) {
+            return IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(flex: 3, child: buildRecentReadingDesk()),
+                  const SizedBox(width: 14),
+                  Expanded(flex: 2, child: buildMarkingAndSyncStation()),
+                ],
+              ),
+            );
+          }
+          return Column(
+            children: [
+              buildRecentReadingDesk(),
+              const SizedBox(height: 12),
+              buildMarkingAndSyncStation(),
+            ],
+          );
+        },
       ),
+    );
+  }
+
+  /// 태블릿 통합 컨트롤 바 (검색 · 작품 수 · 정렬 · 서가/리스트 전환)
+  Widget _buildTabletControlBar(ReaderThemeData theme, int visibleCount) {
+    final primary = HyperAestheticTheme.getAmbientPrimary(theme);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 6),
       child: Row(
         children: [
-          // 브랜드 및 전자책 서가 타이틀
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(7),
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(colors: [primary, secondary]),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Icon(Icons.menu_book_rounded, color: Colors.white, size: 20),
-                  ),
-                  const SizedBox(width: 12),
-                  Text(
-                    'LANOVEL E-READER',
-                    style: TextStyle(
-                      color: theme.textColor,
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 0.8,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: primary.withOpacity(0.15),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: primary.withOpacity(0.35), width: 1.0),
-                    ),
-                    child: Text(
-                      'TAB S8 EDITION',
-                      style: TextStyle(
-                        color: primary,
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 0.5,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Text(
-                '소설 ${_books.length}권 보관 중 · 원문 대조 및 전자책 독서에 최적화된 서재',
-                style: TextStyle(color: theme.subTextColor, fontSize: 12),
-              ),
-            ],
-          ),
-          const Spacer(),
-          // 수정 대기 마킹 요약 뱃지 (있을 때 강조)
-          if (totalHighlights > 0)
-            Container(
-              margin: const EdgeInsets.only(right: 14),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              decoration: BoxDecoration(
-                color: Colors.amber.withOpacity(0.15),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: Colors.amber.withOpacity(0.4), width: 1.2),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.edit_note_rounded, color: Colors.amber, size: 18),
-                  const SizedBox(width: 6),
-                  Text(
-                    '수정 대기 $totalHighlights건',
-                    style: const TextStyle(
-                      color: Colors.amber,
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          // 자동 동기화 상태 인디케이터
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
             decoration: BoxDecoration(
-              color: (_isServerOnline ? const Color(0xFF10B981) : Colors.grey).withOpacity(0.14),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: (_isServerOnline ? const Color(0xFF10B981) : Colors.grey).withOpacity(0.35),
-                width: 1.0,
-              ),
+              color: primary.withOpacity(0.12),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: primary.withOpacity(0.3)),
             ),
             child: Row(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(
-                  _isServerOnline ? Icons.cloud_done_rounded : Icons.cloud_off_rounded,
-                  color: _isServerOnline ? const Color(0xFF10B981) : Colors.grey,
-                  size: 16,
-                ),
+                Icon(Icons.collections_bookmark_rounded, size: 15, color: primary),
                 const SizedBox(width: 6),
                 Text(
-                  _isServerOnline ? 'PC 자동 동기화 활성' : '오프라인 보관 모드',
-                  style: TextStyle(
-                    color: _isServerOnline ? const Color(0xFF10B981) : Colors.grey,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  ),
+                  '$visibleCount권',
+                  style: TextStyle(color: primary, fontSize: 12, fontWeight: FontWeight.bold),
                 ),
               ],
             ),
           ),
           const SizedBox(width: 10),
-          // 수동 퀵 동기화 및 업로드 대기 카운트 뱃지
-          _buildSyncStatusBadge(theme),
+          Expanded(child: _buildSearchInputField(theme)),
+          const SizedBox(width: 8),
+          _buildSortPopupButton(theme),
+          const SizedBox(width: 8),
+          _buildViewModeToggleButton(theme),
         ],
       ),
     );
   }
 
-  /// 태블릿 전용 실감형 양장본 책 카드 (3D Spine & Shadow & Marking Badge)
+  /// 태블릿 전용 필터 칩 ('🖊️ 마킹 있음' 포함)
+  Widget _buildTabletFilterChips(ReaderThemeData theme, int totalHighlights) {
+    final filters = [
+      {'id': 'all', 'label': '전체'},
+      {'id': 'marked', 'label': totalHighlights > 0 ? '🖊️ 마킹 있음 ($totalHighlights)' : '🖊️ 마킹 있음'},
+      {'id': 'pinned', 'label': '⭐ 즐겨찾기'},
+      {'id': 'reading', 'label': '📖 읽는 중'},
+      {'id': 'unread', 'label': '미독'},
+      {'id': 'completed', 'label': '완독'},
+      {'id': 'hidden', 'label': '보관함'},
+    ];
+
+    final primary = HyperAestheticTheme.getAmbientPrimary(theme);
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      physics: const BouncingScrollPhysics(),
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 6),
+      child: Row(
+        children: filters.map((f) {
+          final id = f['id']!;
+          final isSelected = (_filter == id);
+          final isMarkedChip = id == 'marked';
+          final activeColor = isMarkedChip ? Colors.amber.shade700 : primary;
+
+          return Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: InkWell(
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() => _filter = id);
+                if (id != 'marked') {
+                  _loadLibrary();
+                }
+              },
+              borderRadius: BorderRadius.circular(18),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 38),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: isSelected ? activeColor : theme.surfaceColor,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: isSelected
+                          ? activeColor
+                          : (isMarkedChip && totalHighlights > 0
+                              ? Colors.amber.withOpacity(0.55)
+                              : theme.borderColor.withOpacity(0.85)),
+                      width: 1.0,
+                    ),
+                  ),
+                  child: Text(
+                    f['label']!,
+                    style: TextStyle(
+                      color: isSelected ? Colors.white : theme.textColor,
+                      fontSize: 12,
+                      fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+
+  /// 태블릿 전용 실감형 양장본 책 카드 (책등 다중 음영 · 페이지 스택 · 진행률 바 · 마킹 퀵 버튼 · 책장 선반)
   Widget _buildTabletBookCard(Book book, ReaderThemeData theme) {
     final primary = HyperAestheticTheme.getAmbientPrimary(theme);
     final secondary = HyperAestheticTheme.getAmbientSecondary(theme);
     final hlCount = _highlightCounts[book.folderName] ?? 0;
+    final progress = book.estimatedProgress;
 
     return Container(
       decoration: BoxDecoration(
         color: theme.surfaceColor,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
-          color: theme.borderColor.withOpacity(0.85),
-          width: 1.2,
+          color: hlCount > 0 ? Colors.amber.withOpacity(0.6) : theme.borderColor.withOpacity(0.85),
+          width: hlCount > 0 ? 1.4 : 1.1,
         ),
         boxShadow: [
           BoxShadow(
@@ -1374,11 +2233,11 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
           onLongPress: () => _showBookActionSheet(book, theme),
           borderRadius: BorderRadius.circular(18),
           child: Padding(
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.all(11),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // 1. 양장본 책 표지 (2:3 클래식 비율)
+                // 1. 입체 양장본 책 표지 (책등 + 우측 페이지 단면)
                 Expanded(
                   child: Container(
                     width: double.infinity,
@@ -1387,88 +2246,102 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                         begin: Alignment.topLeft,
                         end: Alignment.bottomRight,
                         colors: [
-                          primary.withOpacity(0.9),
-                          secondary.withOpacity(0.9),
+                          primary.withOpacity(0.92),
+                          secondary.withOpacity(0.92),
                         ],
                       ),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: Colors.white.withOpacity(0.25),
-                        width: 1.2,
+                      borderRadius: const BorderRadius.only(
+                        topLeft: Radius.circular(7),
+                        bottomLeft: Radius.circular(7),
+                        topRight: Radius.circular(14),
+                        bottomRight: Radius.circular(14),
+                      ),
+                      border: Border(
+                        top: BorderSide(color: Colors.white.withOpacity(0.28), width: 1),
+                        left: BorderSide(color: Colors.white.withOpacity(0.22), width: 1),
+                        right: BorderSide(color: Colors.white.withOpacity(0.82), width: 4),
+                        bottom: BorderSide(color: Colors.white.withOpacity(0.6), width: 2),
                       ),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withOpacity(theme.isDark ? 0.45 : 0.15),
+                          color: Colors.black.withOpacity(theme.isDark ? 0.45 : 0.16),
                           blurRadius: 10,
-                          offset: const Offset(0, 4),
+                          offset: const Offset(3, 5),
                         ),
                       ],
                     ),
                     child: Stack(
                       children: [
-                        // 왼쪽 책등(Spine) 양장 제본 입체 라인
+                        // 왼쪽 책등(Spine) 다중 음영 라인
                         Positioned(
                           left: 0,
                           top: 0,
                           bottom: 0,
-                          width: 8,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: Colors.white.withOpacity(0.28),
-                              borderRadius: const BorderRadius.horizontal(left: Radius.circular(13)),
-                            ),
-                          ),
-                        ),
-                        // 상단 림라이트
-                        Positioned(
-                          top: 0,
-                          left: 0,
-                          right: 0,
-                          height: 2,
+                          width: 11,
                           child: Container(
                             decoration: BoxDecoration(
                               gradient: LinearGradient(
-                                colors: [Colors.white.withOpacity(0.4), Colors.transparent],
+                                colors: [
+                                  Colors.black.withOpacity(0.28),
+                                  Colors.white.withOpacity(0.22),
+                                  Colors.black.withOpacity(0.1),
+                                ],
                               ),
+                              borderRadius: const BorderRadius.horizontal(left: Radius.circular(6)),
                             ),
                           ),
                         ),
-                        // 표지 중앙 클래식 북 아이콘 및 타이포그래피
+                        // 표지 중앙 타이포그래피
                         Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 20, 16, 16),
+                          padding: const EdgeInsets.fromLTRB(18, 22, 14, 18),
                           child: Column(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
                               Icon(
                                 Icons.auto_stories_rounded,
-                                size: 40,
+                                size: 34,
                                 color: Colors.white.withOpacity(0.92),
                               ),
-                              const SizedBox(height: 10),
+                              const SizedBox(height: 8),
                               Text(
                                 book.folderName,
-                                maxLines: 2,
+                                maxLines: 3,
                                 overflow: TextOverflow.ellipsis,
                                 textAlign: TextAlign.center,
                                 style: const TextStyle(
                                   color: Colors.white,
-                                  fontSize: 13,
+                                  fontSize: 12.5,
                                   fontWeight: FontWeight.bold,
-                                  height: 1.3,
+                                  height: 1.28,
                                   letterSpacing: -0.2,
                                   shadows: [
-                                    Shadow(color: Colors.black38, blurRadius: 4, offset: Offset(0, 1)),
+                                    Shadow(color: Colors.black45, blurRadius: 4, offset: Offset(0, 1)),
                                   ],
                                 ),
                               ),
                             ],
                           ),
                         ),
-                        // 수정 대기 하이라이트 골드 뱃지 (탭하면 모아보기 시트 즉시 오픈)
+                        // 표지 하단 진행률 게이지 바
+                        Positioned(
+                          left: 12,
+                          right: 6,
+                          bottom: 6,
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(3),
+                            child: LinearProgressIndicator(
+                              value: progress,
+                              minHeight: 3.5,
+                              backgroundColor: Colors.black26,
+                              valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
+                            ),
+                          ),
+                        ),
+                        // 수정 대기 하이라이트 골드 뱃지 (탭 시 마킹 모아보기 시트 오픈)
                         if (hlCount > 0)
                           Positioned(
                             top: 6,
-                            left: 12,
+                            left: 14,
                             child: InkWell(
                               onTap: () => _showBookHighlightsSheet(book),
                               borderRadius: BorderRadius.circular(10),
@@ -1515,8 +2388,8 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                             },
                             borderRadius: BorderRadius.circular(20),
                             child: Container(
-                              width: 32,
-                              height: 32,
+                              width: 30,
+                              height: 30,
                               alignment: Alignment.center,
                               decoration: BoxDecoration(
                                 color: book.isPinned ? Colors.amber : Colors.black26,
@@ -1524,7 +2397,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                               ),
                               child: Icon(
                                 book.isPinned ? Icons.star_rounded : Icons.star_border_rounded,
-                                size: 16,
+                                size: 15,
                                 color: book.isPinned ? Colors.black87 : Colors.white,
                               ),
                             ),
@@ -1534,7 +2407,23 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                     ),
                   ),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
+                // 책장 선반 Ledge 하이라이트 바
+                Container(
+                  height: 3,
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 7),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [
+                        primary.withOpacity(0.35),
+                        theme.borderColor.withOpacity(0.4),
+                        Colors.transparent,
+                      ],
+                    ),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
                 // 소설 제목
                 Text(
                   book.folderName,
@@ -1542,21 +2431,37 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: theme.textColor,
-                    fontSize: 14,
+                    fontSize: 13.5,
                     fontWeight: FontWeight.bold,
                     letterSpacing: -0.3,
                   ),
                 ),
-                const SizedBox(height: 4),
-                // 회차 정보 및 읽던 곳
+                const SizedBox(height: 3),
+                // 회차 정보 및 마킹 목록 퀵 버튼
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text(
-                      '총 ${book.totalChapters}화',
-                      style: TextStyle(color: theme.subTextColor, fontSize: 11, fontWeight: FontWeight.w500),
+                      '${book.totalChapters}화 · ${(progress * 100).toInt()}%',
+                      style: TextStyle(color: theme.subTextColor, fontSize: 10.5, fontWeight: FontWeight.w500),
                     ),
-                    if (book.isCompleted)
+                    if (hlCount > 0)
+                      InkWell(
+                        onTap: () => _showBookHighlightsSheet(book),
+                        borderRadius: BorderRadius.circular(6),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                          child: Text(
+                            '마킹 보기',
+                            style: TextStyle(
+                              color: Colors.amber.shade700,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      )
+                    else if (book.isCompleted)
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
                         decoration: BoxDecoration(
@@ -1582,6 +2487,164 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  /// 태블릿 전용 와이드 1~2열 상세 리스트 슬리버
+  Widget _buildTabletWideListSliver(ReaderThemeData theme, List<Book> books, double contentWidth) {
+    final primary = HyperAestheticTheme.getAmbientPrimary(theme);
+    final secondary = HyperAestheticTheme.getAmbientSecondary(theme);
+    final listCols = contentWidth >= 820 ? 2 : 1;
+
+    return SliverPadding(
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
+      sliver: SliverGrid(
+        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: listCols,
+          mainAxisExtent: 112,
+          crossAxisSpacing: 14,
+          mainAxisSpacing: 12,
+        ),
+        delegate: SliverChildBuilderDelegate(
+          (context, index) {
+            final book = books[index];
+            final hlCount = _highlightCounts[book.folderName] ?? 0;
+            final progress = book.estimatedProgress;
+
+            return Container(
+              decoration: BoxDecoration(
+                color: theme.surfaceColor,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(
+                  color: hlCount > 0 ? Colors.amber.withOpacity(0.55) : theme.borderColor.withOpacity(0.85),
+                  width: hlCount > 0 ? 1.3 : 1.0,
+                ),
+              ),
+              child: Material(
+                color: Colors.transparent,
+                borderRadius: BorderRadius.circular(18),
+                child: InkWell(
+                  onTap: () => _openReader(book),
+                  onLongPress: () => _showBookActionSheet(book, theme),
+                  borderRadius: BorderRadius.circular(18),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 56,
+                          height: 82,
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: [primary.withOpacity(0.9), secondary.withOpacity(0.9)],
+                            ),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border(
+                              right: BorderSide(color: Colors.white.withOpacity(0.75), width: 3),
+                            ),
+                          ),
+                          child: const Center(
+                            child: Icon(Icons.auto_stories_rounded, color: Colors.white, size: 22),
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Text(
+                                book.folderName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: theme.textColor,
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                book.lastReadChapterTitle != null
+                                    ? '최근: ${book.lastReadChapterTitle} (총 ${book.totalChapters}화)'
+                                    : '총 ${book.totalChapters}화',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(color: theme.subTextColor, fontSize: 11.5),
+                              ),
+                              const SizedBox(height: 7),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(3),
+                                      child: LinearProgressIndicator(
+                                        value: progress,
+                                        minHeight: 4,
+                                        backgroundColor: theme.borderColor.withOpacity(0.4),
+                                        valueColor: AlwaysStoppedAnimation<Color>(primary),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    '${(progress * 100).toInt()}%',
+                                    style: TextStyle(color: primary, fontSize: 10.5, fontWeight: FontWeight.bold),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            if (hlCount > 0)
+                              InkWell(
+                                onTap: () => _showBookHighlightsSheet(book),
+                                borderRadius: BorderRadius.circular(8),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: Colors.amber.shade700,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    '마킹 $hlCount건',
+                                    style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.bold),
+                                  ),
+                                ),
+                              ),
+                            IconButton(
+                              icon: Icon(
+                                book.isPinned ? Icons.star_rounded : Icons.star_border_rounded,
+                                color: book.isPinned ? Colors.amber : theme.subTextColor,
+                                size: 20,
+                              ),
+                              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                              padding: EdgeInsets.zero,
+                              onPressed: () async {
+                                HapticFeedback.selectionClick();
+                                await LocalDbService.togglePinBook(book.folderName, book.isPinned);
+                                _loadLibrary();
+                              },
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+          childCount: books.length,
         ),
       ),
     );
@@ -1695,89 +2758,104 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Row(
-            children: [
-              // 정제된 엠블럼 아이콘
-              Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(colors: [primary, secondary]),
-                  borderRadius: BorderRadius.circular(12),
-                  boxShadow: [
-                    BoxShadow(
-                      color: primary.withOpacity(0.25),
-                      blurRadius: 8,
-                      offset: const Offset(0, 2),
-                    ),
-                  ],
-                ),
-                child: const Icon(Icons.local_library_rounded, color: Colors.white, size: 20),
-              ),
-              const SizedBox(width: 12),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Text(
-                        'LANOVEL',
-                        style: TextStyle(
-                          color: theme.textColor,
-                          fontSize: 20,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: -0.6,
-                        ),
+          Expanded(
+            child: Row(
+              children: [
+                // 정제된 엠블럼 아이콘
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(colors: [primary, secondary]),
+                    borderRadius: BorderRadius.circular(12),
+                    boxShadow: [
+                      BoxShadow(
+                        color: primary.withOpacity(0.25),
+                        blurRadius: 8,
+                        offset: const Offset(0, 2),
                       ),
-                      const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: primary.withOpacity(0.14),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: primary.withOpacity(0.3), width: 0.8),
-                        ),
-                        child: Text(
-                          '${_books.length}작품',
-                          style: TextStyle(
-                            color: primary,
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold,
+                    ],
+                  ),
+                  child: const Icon(Icons.local_library_rounded, color: Colors.white, size: 20),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              'LANOVEL',
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: theme.textColor,
+                                fontSize: 19,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: -0.6,
+                              ),
+                            ),
                           ),
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: primary.withOpacity(0.14),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: primary.withOpacity(0.3), width: 0.8),
+                            ),
+                            child: Text(
+                              '${_books.length}작품',
+                              style: TextStyle(
+                                color: primary,
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      Text(
+                        '독립 오프라인 전자책 서재',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: theme.subTextColor,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
                     ],
                   ),
-                  Text(
-                    '독립 오프라인 전자책 서재',
-                    style: TextStyle(
-                      color: theme.subTextColor,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ],
-              ),
-            ],
+                ),
+              ],
+            ),
           ),
 
-          // 우측 컨트롤 그룹 (최소 44dp 안심 터치 타깃 보장)
+          // 우측 컨트롤 그룹 (최소 안심 터치 타깃 & 좁은 폰 오버플로 방지)
           Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
-
+              IconButton(
+                icon: Icon(Icons.tablet_mac_rounded, color: theme.subTextColor, size: 20),
+                tooltip: 'UI 모드 전환 (폰/태블릿)',
+                constraints: const BoxConstraints(minWidth: 36, minHeight: 40),
+                padding: const EdgeInsets.all(6),
+                onPressed: () => _showUiModeSwitchSheet(theme),
+              ),
               IconButton(
                 icon: Icon(Icons.settings_remote_rounded, color: primary, size: 21),
                 tooltip: '번역 리모컨',
-                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-                padding: const EdgeInsets.all(8),
+                constraints: const BoxConstraints(minWidth: 38, minHeight: 40),
+                padding: const EdgeInsets.all(6),
                 onPressed: () {
                   HapticFeedback.lightImpact();
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const RemoteControlScreen()));
                 },
               ),
-              const SizedBox(width: 4),
               _buildNotificationBell(theme),
-              const SizedBox(width: 6),
+              const SizedBox(width: 4),
               _buildSyncStatusBadge(theme),
             ],
           ),
@@ -1787,187 +2865,195 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
   }
 
   /// ============================================================================
-  /// 검색창 & 뷰 모드 토글 독 (Search & Mode Dock)
+  /// 검색창 & 뷰 모드 토글 독 (Search & Mode Dock) 및 공용 컨트롤 헬퍼
   /// ============================================================================
+  Widget _buildSearchInputField(ReaderThemeData theme) {
+    return Container(
+      height: 44,
+      decoration: BoxDecoration(
+        color: theme.surfaceColor,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: theme.borderColor.withOpacity(0.85),
+          width: 1.0,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(theme.isDark ? 0.22 : 0.03),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: TextField(
+        controller: _searchController,
+        style: TextStyle(color: theme.textColor, fontSize: 13, fontWeight: FontWeight.w500),
+        decoration: InputDecoration(
+          hintText: '장서 내 제목 또는 작가 검색...',
+          hintStyle: TextStyle(
+            color: theme.subTextColor.withOpacity(0.65),
+            fontSize: 13,
+          ),
+          prefixIcon: Icon(Icons.search_rounded, size: 18, color: theme.subTextColor),
+          prefixIconConstraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+          suffixIcon: _searchQuery.isNotEmpty
+              ? IconButton(
+                  icon: const Icon(Icons.clear_rounded, size: 16),
+                  constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                  onPressed: () {
+                    _searchController.clear();
+                    setState(() => _searchQuery = '');
+                    _loadLibrary();
+                  },
+                )
+              : null,
+          border: InputBorder.none,
+          contentPadding: const EdgeInsets.symmetric(vertical: 12),
+        ),
+        onChanged: (val) {
+          setState(() => _searchQuery = val);
+          _searchDebounce?.cancel();
+          _searchDebounce = Timer(const Duration(milliseconds: 250), () {
+            if (mounted) _loadLibrary();
+          });
+        },
+      ),
+    );
+  }
+
+  Widget _buildSortPopupButton(ReaderThemeData theme) {
+    return Theme(
+      data: Theme.of(context).copyWith(cardColor: theme.surfaceColor),
+      child: PopupMenuButton<String>(
+        tooltip: '정렬 기준',
+        initialValue: _sort,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: theme.borderColor.withOpacity(0.85)),
+        ),
+        color: theme.surfaceColor,
+        onSelected: (val) {
+          HapticFeedback.selectionClick();
+          setState(() => _sort = val);
+          _loadLibrary();
+        },
+        child: Container(
+          width: 44,
+          height: 44,
+          decoration: BoxDecoration(
+            color: theme.surfaceColor,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: theme.borderColor.withOpacity(0.85),
+              width: 1.0,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withOpacity(theme.isDark ? 0.22 : 0.03),
+                blurRadius: 8,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Icon(
+            Icons.sort_rounded,
+            color: _sort != 'recent' ? HyperAestheticTheme.getAmbientPrimary(theme) : theme.textColor,
+            size: 20,
+          ),
+        ),
+        itemBuilder: (ctx) => [
+          PopupMenuItem(
+            value: 'recent',
+            child: Row(
+              children: [
+                Icon(Icons.history_rounded, size: 18, color: _sort == 'recent' ? HyperAestheticTheme.getAmbientPrimary(theme) : theme.subTextColor),
+                const SizedBox(width: 10),
+                Text('최근 읽은 순', style: TextStyle(color: _sort == 'recent' ? HyperAestheticTheme.getAmbientPrimary(theme) : theme.textColor, fontWeight: _sort == 'recent' ? FontWeight.bold : FontWeight.normal, fontSize: 13)),
+              ],
+            ),
+          ),
+          PopupMenuItem(
+            value: 'name',
+            child: Row(
+              children: [
+                Icon(Icons.sort_by_alpha_rounded, size: 18, color: _sort == 'name' ? HyperAestheticTheme.getAmbientPrimary(theme) : theme.subTextColor),
+                const SizedBox(width: 10),
+                Text('가나다 이름순', style: TextStyle(color: _sort == 'name' ? HyperAestheticTheme.getAmbientPrimary(theme) : theme.textColor, fontWeight: _sort == 'name' ? FontWeight.bold : FontWeight.normal, fontSize: 13)),
+              ],
+            ),
+          ),
+          PopupMenuItem(
+            value: 'chapters',
+            child: Row(
+              children: [
+                Icon(Icons.format_list_numbered_rounded, size: 18, color: _sort == 'chapters' ? HyperAestheticTheme.getAmbientPrimary(theme) : theme.subTextColor),
+                const SizedBox(width: 10),
+                Text('회차 많은 순', style: TextStyle(color: _sort == 'chapters' ? HyperAestheticTheme.getAmbientPrimary(theme) : theme.textColor, fontWeight: _sort == 'chapters' ? FontWeight.bold : FontWeight.normal, fontSize: 13)),
+              ],
+            ),
+          ),
+          PopupMenuItem(
+            value: 'pinned',
+            child: Row(
+              children: [
+                Icon(Icons.star_rounded, size: 18, color: _sort == 'pinned' ? Colors.amber : theme.subTextColor),
+                const SizedBox(width: 10),
+                Text('즐겨찾기 우선', style: TextStyle(color: _sort == 'pinned' ? Colors.amber : theme.textColor, fontWeight: _sort == 'pinned' ? FontWeight.bold : FontWeight.normal, fontSize: 13)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildViewModeToggleButton(ReaderThemeData theme) {
+    return InkWell(
+      onTap: () async {
+        HapticFeedback.selectionClick();
+        final next = !_isGridView;
+        await PreferencesService.setLibraryViewMode(next ? 'grid' : 'list');
+        setState(() => _isGridView = next);
+      },
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        width: 44,
+        height: 44,
+        decoration: BoxDecoration(
+          color: theme.surfaceColor,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: theme.borderColor.withOpacity(0.85),
+            width: 1.0,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withOpacity(theme.isDark ? 0.22 : 0.03),
+              blurRadius: 8,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Icon(
+          _isGridView ? Icons.view_list_rounded : Icons.grid_view_rounded,
+          color: theme.textColor,
+          size: 20,
+        ),
+      ),
+    );
+  }
+
   Widget _buildSearchAndModeDock(ReaderThemeData theme) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
       child: Row(
         children: [
-          Expanded(
-            child: Container(
-              height: 44,
-              decoration: BoxDecoration(
-                color: theme.surfaceColor,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: theme.borderColor.withOpacity(0.85),
-                  width: 1.0,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withOpacity(theme.isDark ? 0.22 : 0.03),
-                    blurRadius: 8,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
-              ),
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: TextField(
-                controller: _searchController,
-                style: TextStyle(color: theme.textColor, fontSize: 13, fontWeight: FontWeight.w500),
-                decoration: InputDecoration(
-                  hintText: '장서 내 제목 또는 작가 검색...',
-                  hintStyle: TextStyle(
-                    color: theme.subTextColor.withOpacity(0.65),
-                    fontSize: 13,
-                  ),
-                  prefixIcon: Icon(Icons.search_rounded, size: 18, color: theme.subTextColor),
-                  prefixIconConstraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                  suffixIcon: _searchQuery.isNotEmpty
-                      ? IconButton(
-                          icon: const Icon(Icons.clear_rounded, size: 16),
-                          constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-                          onPressed: () {
-                            _searchController.clear();
-                            setState(() => _searchQuery = '');
-                            _loadLibrary();
-                          },
-                        )
-                      : null,
-                  border: InputBorder.none,
-                  contentPadding: const EdgeInsets.symmetric(vertical: 12),
-                ),
-                onChanged: (val) {
-                  setState(() => _searchQuery = val);
-                  _searchDebounce?.cancel();
-                  _searchDebounce = Timer(const Duration(milliseconds: 250), () {
-                    if (mounted) _loadLibrary();
-                  });
-                },
-              ),
-            ),
-          ),
+          Expanded(child: _buildSearchInputField(theme)),
           const SizedBox(width: 8),
-          // 정렬 선택 팝업 버튼 (44dp 안심 터치 타깃)
-          Theme(
-            data: Theme.of(context).copyWith(cardColor: theme.surfaceColor),
-            child: PopupMenuButton<String>(
-              tooltip: '정렬 기준',
-              initialValue: _sort,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-                side: BorderSide(color: theme.borderColor.withOpacity(0.85)),
-              ),
-              color: theme.surfaceColor,
-              onSelected: (val) {
-                HapticFeedback.selectionClick();
-                setState(() => _sort = val);
-                _loadLibrary();
-              },
-              child: Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  color: theme.surfaceColor,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: theme.borderColor.withOpacity(0.85),
-                    width: 1.0,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(theme.isDark ? 0.22 : 0.03),
-                      blurRadius: 8,
-                      offset: const Offset(0, 2),
-                    ),
-                  ],
-                ),
-                child: Icon(
-                  Icons.sort_rounded,
-                  color: _sort != 'recent' ? HyperAestheticTheme.getAmbientPrimary(theme) : theme.textColor,
-                  size: 20,
-                ),
-              ),
-              itemBuilder: (ctx) => [
-                PopupMenuItem(
-                  value: 'recent',
-                  child: Row(
-                    children: [
-                      Icon(Icons.history_rounded, size: 18, color: _sort == 'recent' ? HyperAestheticTheme.getAmbientPrimary(theme) : theme.subTextColor),
-                      const SizedBox(width: 10),
-                      Text('최근 읽은 순', style: TextStyle(color: _sort == 'recent' ? HyperAestheticTheme.getAmbientPrimary(theme) : theme.textColor, fontWeight: _sort == 'recent' ? FontWeight.bold : FontWeight.normal, fontSize: 13)),
-                    ],
-                  ),
-                ),
-                PopupMenuItem(
-                  value: 'name',
-                  child: Row(
-                    children: [
-                      Icon(Icons.sort_by_alpha_rounded, size: 18, color: _sort == 'name' ? HyperAestheticTheme.getAmbientPrimary(theme) : theme.subTextColor),
-                      const SizedBox(width: 10),
-                      Text('가나다 이름순', style: TextStyle(color: _sort == 'name' ? HyperAestheticTheme.getAmbientPrimary(theme) : theme.textColor, fontWeight: _sort == 'name' ? FontWeight.bold : FontWeight.normal, fontSize: 13)),
-                    ],
-                  ),
-                ),
-                PopupMenuItem(
-                  value: 'chapters',
-                  child: Row(
-                    children: [
-                      Icon(Icons.format_list_numbered_rounded, size: 18, color: _sort == 'chapters' ? HyperAestheticTheme.getAmbientPrimary(theme) : theme.subTextColor),
-                      const SizedBox(width: 10),
-                      Text('회차 많은 순', style: TextStyle(color: _sort == 'chapters' ? HyperAestheticTheme.getAmbientPrimary(theme) : theme.textColor, fontWeight: _sort == 'chapters' ? FontWeight.bold : FontWeight.normal, fontSize: 13)),
-                    ],
-                  ),
-                ),
-                PopupMenuItem(
-                  value: 'pinned',
-                  child: Row(
-                    children: [
-                      Icon(Icons.star_rounded, size: 18, color: _sort == 'pinned' ? Colors.amber : theme.subTextColor),
-                      const SizedBox(width: 10),
-                      Text('즐겨찾기 우선', style: TextStyle(color: _sort == 'pinned' ? Colors.amber : theme.textColor, fontWeight: _sort == 'pinned' ? FontWeight.bold : FontWeight.normal, fontSize: 13)),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
+          _buildSortPopupButton(theme),
           const SizedBox(width: 8),
-          // 그리드/리스트 토글 버튼 (44dp 안심 터치 타깃)
-          InkWell(
-            onTap: () async {
-              HapticFeedback.selectionClick();
-              final next = !_isGridView;
-              await PreferencesService.setLibraryViewMode(next ? 'grid' : 'list');
-              setState(() => _isGridView = next);
-            },
-            borderRadius: BorderRadius.circular(14),
-            child: Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                color: theme.surfaceColor,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: theme.borderColor.withOpacity(0.85),
-                  width: 1.0,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withOpacity(theme.isDark ? 0.22 : 0.03),
-                    blurRadius: 8,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
-              ),
-              child: Icon(
-                _isGridView ? Icons.view_list_rounded : Icons.grid_view_rounded,
-                color: theme.textColor,
-                size: 20,
-              ),
-            ),
-          ),
+          _buildViewModeToggleButton(theme),
         ],
       ),
     );

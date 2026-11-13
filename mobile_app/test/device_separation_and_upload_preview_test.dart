@@ -47,6 +47,65 @@ void main() {
       // Tablet portrait (Galaxy Tab S8)
       await pumpSize(const Size(800, 1280));
       expect(detected, isTrue);
+
+      // Tablet with Android Screen Zoom maximized (16:10 -> 533x853dp, 560x896dp)
+      await pumpSize(const Size(533, 853));
+      expect(detected, isTrue);
+      await pumpSize(const Size(853, 533));
+      expect(detected, isTrue);
+      await pumpSize(const Size(560, 896));
+      expect(detected, isTrue);
+
+      // Large bar-type phone (S24 Ultra scaled 440x956dp, ratio ~2.17 > 1.90)
+      await pumpSize(const Size(440, 956));
+      expect(detected, isFalse);
+    });
+
+    test('isTabletSize handles bar phones vs zoomed tablets accurately', () {
+      expect(DeviceUtils.isTabletSize(const Size(360, 780)), isFalse);
+      expect(DeviceUtils.isTabletSize(const Size(412, 915)), isFalse);
+      expect(DeviceUtils.isTabletSize(const Size(440, 956)), isFalse);
+      expect(DeviceUtils.isTabletSize(const Size(915, 412)), isFalse);
+
+      expect(DeviceUtils.isTabletSize(const Size(800, 1280)), isTrue);
+      expect(DeviceUtils.isTabletSize(const Size(1280, 800)), isTrue);
+      expect(DeviceUtils.isTabletSize(const Size(533, 853)), isTrue);
+      expect(DeviceUtils.isTabletSize(const Size(560, 896)), isTrue);
+    });
+
+    testWidgets('uiModeNotifier overrides automatic device detection cleanly', (tester) async {
+      addTearDown(() => DeviceUtils.uiModeNotifier.value = 'auto');
+
+      Future<bool> evalTablet(Size size) async {
+        late bool result;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: MediaQuery(
+              data: MediaQueryData(size: size),
+              child: Builder(
+                builder: (context) {
+                  result = DeviceUtils.isTablet(context);
+                  return const SizedBox.shrink();
+                },
+              ),
+            ),
+          ),
+        );
+        return result;
+      }
+
+      // Force tablet UI on bar-type phone size
+      DeviceUtils.uiModeNotifier.value = 'tablet';
+      expect(await evalTablet(const Size(412, 915)), isTrue);
+
+      // Force phone UI on tablet size
+      DeviceUtils.uiModeNotifier.value = 'phone';
+      expect(await evalTablet(const Size(800, 1280)), isFalse);
+
+      // Back to auto
+      DeviceUtils.uiModeNotifier.value = 'auto';
+      expect(await evalTablet(const Size(412, 915)), isFalse);
+      expect(await evalTablet(const Size(533, 853)), isTrue);
     });
   });
 

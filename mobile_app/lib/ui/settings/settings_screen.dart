@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:network_info_plus/network_info_plus.dart';
 
 import '../../services/app_update_service.dart';
+import '../../services/device_utils.dart';
 import '../../services/local_db_service.dart';
 import '../../services/local_notification_service.dart';
 import '../../services/notification_service.dart';
@@ -617,6 +618,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
         // 하단 플로팅 글래스 독(서재/찾아바꾸기/설정) 간섭 방지를 위한 110px 하단 여백 확보
         padding: const EdgeInsets.fromLTRB(20, 20, 20, 110),
         children: [
+          // 0. 화면 레이아웃 & 디바이스 모드 (태블릿 UI / 바형 폰 UI)
+          _buildSectionHeader(theme, '화면 레이아웃 & 디바이스 모드', Icons.devices_rounded),
+          const SizedBox(height: 8),
+          _buildDeviceLayoutModeCard(theme),
+          const SizedBox(height: 24),
+
           // 1. 신뢰 Wi-Fi 2개 설정 섹션 (사용자 코멘트 반영)
           _buildSectionHeader(
             theme,
@@ -1297,6 +1304,144 @@ class _SettingsScreenState extends State<SettingsScreen> {
               style: TextButton.styleFrom(foregroundColor: theme.subTextColor),
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDeviceLayoutModeCard(ReaderThemeData theme) {
+    final size = MediaQuery.of(context).size;
+    final ratio = size.shortestSide > 0 ? (size.longestSide / size.shortestSide) : 1.0;
+    final selectedMode = DeviceUtils.uiModeNotifier.value;
+    final activeLabel = DeviceUtils.activeModeLabel(context);
+    final isTabletActive = DeviceUtils.isTablet(context);
+
+    final options = [
+      {
+        'id': 'auto',
+        'icon': Icons.auto_awesome_rounded,
+        'title': '자동 감지 (권장)',
+        'desc': '안드로이드 화면 확대 비율과 해상도를 분석해 태블릿/폰 UI를 자동 선택합니다.',
+      },
+      {
+        'id': 'tablet',
+        'icon': Icons.tablet_android_rounded,
+        'title': '태블릿 UI 고정 (탭 S8 · 마킹 활성)',
+        'desc': '좌측 사이드 레일, 2단 벤토 서재, 뷰어 1-탭 형광펜 마킹 UI를 강제 활성화합니다.',
+      },
+      {
+        'id': 'phone',
+        'icon': Icons.smartphone_rounded,
+        'title': '바형 폰 UI 고정 (마킹 숨김)',
+        'desc': '하단 플로팅 독 중심의 바형 폰 서재를 사용하고 마킹 기능을 숨깁니다.',
+      },
+    ];
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: theme.surfaceColor,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: theme.borderColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: theme.accentColor.withOpacity(0.08),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: theme.accentColor.withOpacity(0.28)),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  isTabletActive ? Icons.tablet_android_rounded : Icons.smartphone_rounded,
+                  color: theme.accentColor,
+                  size: 18,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '현재 활성: $activeLabel · ${size.width.toInt()}×${size.height.toInt()}dp (비율 ${ratio.toStringAsFixed(2)})',
+                    style: TextStyle(
+                      color: theme.textColor,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          ...options.map((opt) {
+            final id = opt['id'] as String;
+            final isSelected = selectedMode == id;
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: InkWell(
+                onTap: () async {
+                  await PreferencesService.setDeviceUiMode(id);
+                  if (mounted) {
+                    setState(() {});
+                    widget.onThemeChanged();
+                  }
+                },
+                borderRadius: BorderRadius.circular(10),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: isSelected
+                        ? theme.accentColor.withOpacity(theme.isDark ? 0.16 : 0.09)
+                        : theme.background,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: isSelected ? theme.accentColor : theme.borderColor.withOpacity(0.75),
+                      width: isSelected ? 1.4 : 1.0,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        opt['icon'] as IconData,
+                        size: 20,
+                        color: isSelected ? theme.accentColor : theme.subTextColor,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              opt['title'] as String,
+                              style: TextStyle(
+                                color: theme.textColor,
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              opt['desc'] as String,
+                              style: TextStyle(
+                                color: theme.subTextColor,
+                                fontSize: 11,
+                                height: 1.35,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (isSelected)
+                        Icon(Icons.check_circle_rounded, color: theme.accentColor, size: 19),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }),
         ],
       ),
     );

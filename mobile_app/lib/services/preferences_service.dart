@@ -1,10 +1,19 @@
 import 'package:shared_preferences/shared_preferences.dart';
+import 'device_utils.dart';
 
 class PreferencesService {
   static late SharedPreferences _prefs;
 
   static Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
+    DeviceUtils.uiModeNotifier.value = deviceUiMode;
+  }
+
+  // --- 디바이스 UI 모드 ('auto' | 'tablet' | 'phone') ---
+  static String get deviceUiMode => _prefs.getString('device_ui_mode') ?? 'auto';
+  static Future<void> setDeviceUiMode(String value) async {
+    await _prefs.setString('device_ui_mode', value);
+    DeviceUtils.uiModeNotifier.value = value;
   }
 
   // --- 테마 12종 ---
