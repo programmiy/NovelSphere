@@ -46,9 +46,17 @@ def clean_chapter_title(title: Optional[str], url: Optional[str] = None) -> Opti
             return parts[-1].strip()
         return t
 
-    # 4. General fallback: strip known site suffixes
+    # 4. Alphapolis patterns: "1話 | 소설제목 | 장르 | 小説投稿サイトのアルファポリス"
+    if (url and 'alphapolis.co.jp' in url) or 'アルファポリス' in t:
+        t = re.sub(r'\s*\|\s*(?:小説投稿サイトのアルファポリス|アルファポリス).*$', '', t, flags=re.IGNORECASE).strip()
+        parts = [p.strip() for p in re.split(r'\s*\|\s*', t) if p.strip()]
+        if parts:
+            return parts[0]
+        return t
+
+    # 5. General fallback: strip known site suffixes
     t = re.sub(
-        r'\s*-\s*(カクヨム|小説家になろう|ノクターンノベルズ|ムーンライトノベルズ|ミッドナイトノベルズ|ノベルアップ).*$',
+        r'\s*(?:-|\|)\s*(?:カクヨム|小説家になろう|ノクターンノベルズ|ムーンライトノベルズ|ミッドナイトノベルズ|ノベルアップ|小説投稿サイトのアルファポリス|アルファポリス).*$',
         '',
         t,
         flags=re.IGNORECASE

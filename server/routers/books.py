@@ -582,6 +582,10 @@ def _crawl_and_update_summary_worker(folder_name: str, url: str):
             nup_match = re.search(r'https?://novelup\.plus/story/(\d+)', url)
             if nup_match:
                 target_url = f"https://novelup.plus/story/{nup_match.group(1)}"
+        elif "alphapolis.co.jp" in url:
+            alpha_match = re.search(r'alphapolis\.co\.jp/novel/(\d+/\d+)', url)
+            if alpha_match:
+                target_url = f"https://www.alphapolis.co.jp/novel/{alpha_match.group(1)}"
 
         if not is_safe_external_url(target_url):
             logger.warning(f"[줄거리 수집 차단] 안전하지 않거나 내부망 URL입니다: '{folder_name}' ({target_url})")
@@ -619,7 +623,19 @@ def _crawl_and_update_summary_worker(folder_name: str, url: str):
                 summary = n_html.replace('<br />', '\n').replace('<br>', '\n').replace('<br/>', '\n')
                 summary = re.sub(r'<.*?>', '', summary).strip()
 
-        # 4. Meta description 폴백
+        # 4. Alphapolis 줄거리 원문 추출 (.p-content-info__abstract, .abstract)
+        if not summary:
+            alpha_match = re.search(
+                r'<div[^>]*class="[^"]*(?:p-content-info__abstract|abstract)[^"]*"[^>]*>(.*?)</div>',
+                html_content,
+                re.DOTALL,
+            )
+            if alpha_match:
+                a_html = alpha_match.group(1).strip()
+                summary = a_html.replace('<br />', '\n').replace('<br>', '\n').replace('<br/>', '\n')
+                summary = re.sub(r'<.*?>', '', summary).strip()
+
+        # 5. Meta description 폴백
         if not summary:
             meta_match = re.search(r'<meta\s+name=["\']description["\']\s+content=["\'](.*?)["\']', html_content, re.IGNORECASE)
             if meta_match:

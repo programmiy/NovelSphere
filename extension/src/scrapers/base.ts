@@ -16,6 +16,6 @@ export interface PlatformScraper {
   findNextEpisodeLink(): HTMLAnchorElement | null;
   findPrevEpisodeLink(): HTMLAnchorElement | null;
   findTocLink(): HTMLAnchorElement | null;
-  prepareContent?(): void;
+  prepareContent?(): Promise<void> | void;
   getTocEpisodes?(rootDoc?: Document | Element): TocEpisodeItem[];
 }

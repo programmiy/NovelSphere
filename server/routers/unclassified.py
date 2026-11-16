@@ -1,3 +1,4 @@
+import json
 import re
 import time
 import zlib
@@ -89,6 +90,17 @@ def parse_work_metadata(url: str) -> Dict[str, str]:
             "url_pattern": f"%syosetu.org/novel/{nid}%"
         }
 
+    # 5. Alphapolis: https://www.alphapolis.co.jp/novel/86946617/133004006/episode/10335895
+    m_alphapolis = re.search(r'alphapolis\.co\.jp/novel/(\d+)/(\d+)', clean)
+    if m_alphapolis:
+        aid, nid = m_alphapolis.group(1), m_alphapolis.group(2)
+        return {
+            "work_id": f"alphapolis:{aid}_{nid}",
+            "platform": "Alphapolis",
+            "work_url": f"https://www.alphapolis.co.jp/novel/{aid}/{nid}",
+            "url_pattern": f"%alphapolis.co.jp/novel/{aid}/{nid}%"
+        }
+
     # Fallback
     base_part = clean.split('?')[0].rstrip('/')
     tokens = base_part.split('/')
@@ -170,6 +182,38 @@ def fetch_novel_title_from_web(platform: str, work_url: str) -> Optional[str]:
                 if title_tag and title_tag.text().strip():
                     t = title_tag.text().strip().split('|')[0].strip()
                     title_candidate = re.sub(r'（[^）]+）$', '', t).strip() or t
+
+        elif platform == "Alphapolis":
+            title_el = (
+                parser.css_first('.p-content-info__title') or
+                parser.css_first('.p-sidebar-content-info__title') or
+                parser.css_first('.p-novel-episode__title') or
+                parser.css_first('.novel-title') or
+                parser.css_first('h1.title')
+            )
+            if title_el and title_el.text().strip():
+                title_candidate = title_el.text().strip()
+            else:
+                cover_el = parser.css_first('#app-cover-data')
+                if cover_el and cover_el.text().strip():
+                    try:
+                        cover_data = json.loads(cover_el.text().strip())
+                        c_title = (cover_data.get('content') or {}).get('title')
+                        if c_title and str(c_title).strip():
+                            title_candidate = str(c_title).strip()
+                    except Exception:
+                        pass
+            if not title_candidate:
+                title_tag = parser.css_first('title')
+                if title_tag and title_tag.text().strip():
+                    raw_t = re.sub(
+                        r'\s*\|\s*(小説投稿サイトのアルファポリス|アルファポリス).*$',
+                        '',
+                        title_tag.text().strip()
+                    ).strip()
+                    parts = [p.strip() for p in raw_t.split('|') if p.strip()]
+                    if parts:
+                        title_candidate = parts[0]
 
         # Generic title
         if not title_candidate:

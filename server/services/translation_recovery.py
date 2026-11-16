@@ -61,7 +61,10 @@ def handle_verbatim_cleanup_items(
     ).first()
 
     if not sample_meta and not folder_name:
-        novel_base_match = re.search(r'(https?://[^/]+/(?:works/\d+|n[a-z0-9]+|novels/\d+|novel/\d+))', clean_url)
+        novel_base_match = re.search(
+            r'(https?://[^/]+/(?:works/\d+|n[a-z0-9]+|story/\d+|novels/\d+|novel/\d+/\d+|novel/\d+))',
+            clean_url,
+        )
         if novel_base_match:
             novel_base = novel_base_match.group(1)
             sample_meta = db.query(Translation.folderName, Translation.title).filter(

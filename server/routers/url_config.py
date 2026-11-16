@@ -149,6 +149,28 @@ def get_apply_status(url: str):
             syosetu_work_url = match.group(1)
             urls_to_check.update([syosetu_work_url, syosetu_work_url + '/', normalize_url(syosetu_work_url)])
 
+    if 'alphapolis.co.jp/novel/' in url:
+        match = re.match(r'(https?://[^/]*alphapolis\.co\.jp/novel/\d+/\d+)', url)
+        if match:
+            alpha_work_url = match.group(1)
+            alpha_no_proto = re.sub(r'^https?://', '', alpha_work_url)
+            alpha_alt = (
+                alpha_no_proto.replace('www.', '', 1)
+                if alpha_no_proto.startswith('www.')
+                else 'www.' + alpha_no_proto
+            )
+            urls_to_check.update([
+                alpha_work_url,
+                alpha_work_url + '/',
+                normalize_url(alpha_work_url),
+                'http://' + alpha_no_proto,
+                'https://' + alpha_no_proto,
+                'http://' + alpha_alt,
+                'https://' + alpha_alt,
+                'http://' + alpha_alt + '/',
+                'https://' + alpha_alt + '/',
+            ])
+
     url_list = list(urls_to_check)
     placeholders = ', '.join('?' * len(url_list))
     

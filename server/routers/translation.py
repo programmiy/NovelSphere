@@ -1030,7 +1030,7 @@ def get_translation_session_count(
         s_match = re.search(r'(https?://[^/]+\.syosetu\.com/n\w+)', clean_url)
         nu_match = re.search(r'(https?://novelup\.plus/story/\d+)', clean_url)
         h_match = re.search(r'(https?://syosetu\.org/novel/\d+)', clean_url)
-        a_match = re.search(r'(https?://[^/]+\.alphapolis\.co\.jp/novel/\d+)', clean_url)
+        a_match = re.search(r'(https?://[^/]*alphapolis\.co\.jp/novel/\d+(?:/\d+)?)', clean_url)
         if k_match:
             prefix = k_match.group(1) + "%"
         elif s_match:
@@ -1040,7 +1040,8 @@ def get_translation_session_count(
         elif h_match:
             prefix = h_match.group(1) + "%"
         elif a_match:
-            prefix = a_match.group(1) + "%"
+            alpha_id_match = re.search(r'alphapolis\.co\.jp/novel/(\d+/\d+)', clean_url)
+            prefix = f"%alphapolis.co.jp/novel/{alpha_id_match.group(1)}%" if alpha_id_match else a_match.group(1) + "%"
 
     # work_key를 통한 프리픽스 보완
     if not prefix and work_key:
@@ -1053,7 +1054,11 @@ def get_translation_session_count(
         elif work_key.startswith("hameln_"):
             prefix = f"https://syosetu.org/novel/{work_key.split('_')[1]}%"
         elif work_key.startswith("alphapolis_"):
-            prefix = f"%alphapolis.co.jp/novel/{work_key.split('_')[1]}%"
+            parts = work_key.split("_")
+            if len(parts) >= 3:
+                prefix = f"%alphapolis.co.jp/novel/{parts[1]}/{parts[2]}%"
+            else:
+                prefix = f"%alphapolis.co.jp/novel/{parts[1]}%"
 
     # folderName 조회 (clean_url 또는 prefix로 등록된 folderName 탐색)
     folder_name = None

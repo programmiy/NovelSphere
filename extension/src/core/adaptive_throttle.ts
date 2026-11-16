@@ -113,10 +113,12 @@ export function getNovelWorkKey(customUrl?: string, customNovelTitle?: string): 
     const match = url.match(/\/novel\/(\d+)/);
     if (match) return `hameln_${match[1]}`;
   }
-  // 5. 알파폴리스: /novel/12345
+  // 5. 알파폴리스: /novel/작가ID/소설ID
   if (host.includes('alphapolis.co.jp')) {
-    const match = url.match(/\/novel\/(\d+)/);
-    if (match) return `alphapolis_${match[1]}`;
+    const match = url.match(/\/novel\/(\d+)\/(\d+)/);
+    if (match) return `alphapolis_${match[1]}_${match[2]}`;
+    const fallbackMatch = url.match(/\/novel\/(\d+)/);
+    if (fallbackMatch) return `alphapolis_${fallbackMatch[1]}`;
   }
 
   // 6. Fallback: 소설 제목 정규화 (일본어, 영문, 숫자, 한글 모두 포함)

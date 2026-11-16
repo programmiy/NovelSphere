@@ -18,7 +18,7 @@ class TocUrl(BaseModel):
     "/api/import-toc",
     tags=["TOC Importer"],
     summary="목차 가져오기",
-    description="Kakuyomu, Syosetu 또는 NovelUp URL에서 목차(Table of Contents)를 가져옵니다."
+    description="Kakuyomu, Syosetu, NovelUp 또는 Alphapolis URL에서 목차(Table of Contents)를 가져옵니다."
 )
 def import_toc(item: TocUrl):
     toc_url = item.toc_url.strip()
@@ -46,8 +46,11 @@ def import_toc(item: TocUrl):
     elif "novelup.plus" in toc_url:
         return fetch_all_novelup_chapters(toc_url, headers)
 
+    elif "alphapolis.co.jp" in toc_url:
+        return fetch_all_alphapolis_chapters(toc_url, headers)
+
     else:
-        raise HTTPException(status_code=400, detail="지원되지 않는 URL입니다. Kakuyomu, Syosetu 또는 NovelUp URL을 제공해주세요.")
+        raise HTTPException(status_code=400, detail="지원되지 않는 URL입니다. Kakuyomu, Syosetu, NovelUp 또는 Alphapolis URL을 제공해주세요.")
 
 def parse_kakuyomu(html_content: str, base_url: str):
     soup = BeautifulSoup(html_content, 'html.parser')
@@ -274,5 +277,67 @@ def fetch_all_novelup_chapters(start_url: str, headers: dict):
             break
 
         page += 1
+
+    return chapters
+
+
+def fetch_all_alphapolis_chapters(start_url: str, headers: dict):
+    match = re.search(r'alphapolis\.co\.jp/novel/(\d+/\d+)', start_url)
+    if not match:
+        raise HTTPException(
+            status_code=400,
+            detail="유효한 Alphapolis 작품 URL이 아닙니다. (예: https://www.alphapolis.co.jp/novel/작가ID/소설ID)"
+        )
+
+    base_toc_url = f"https://www.alphapolis.co.jp/novel/{match.group(1)}"
+    try:
+        resp = requests.get(base_toc_url, headers=headers, timeout=20)
+        resp.raise_for_status()
+        resp.encoding = resp.apparent_encoding
+    except requests.exceptions.RequestException as e:
+        raise HTTPException(status_code=400, detail=f"Alphapolis 페이지를 가져오는 데 실패했습니다: {e}")
+
+    soup = BeautifulSoup(resp.text, 'html.parser')
+    chapters = []
+    seen_urls = set()
+
+    # 1순위: #app-cover-data JSON 파싱
+    cover_script = soup.find('script', id='app-cover-data')
+    if cover_script and cover_script.string:
+        try:
+            cover_data = json.loads(cover_script.string)
+            for ch in cover_data.get('chapterEpisodes') or []:
+                for ep in ch.get('episodes') or []:
+                    ep_url = ep.get('url')
+                    ep_title = (ep.get('mainTitle') or ep.get('title') or '').strip()
+                    if ep_url:
+                        full_url = urljoin("https://www.alphapolis.co.jp", ep_url).split('#')[0]
+                        if full_url not in seen_urls:
+                            seen_urls.add(full_url)
+                            chapters.append({"title": ep_title or "제목 없음", "url": full_url})
+                extra = ch.get('extraEpisode')
+                if isinstance(extra, dict) and extra.get('url'):
+                    full_url = urljoin("https://www.alphapolis.co.jp", extra['url']).split('#')[0]
+                    if full_url not in seen_urls:
+                        seen_urls.add(full_url)
+                        chapters.append({"title": (extra.get('title') or "번외편").strip(), "url": full_url})
+        except (json.JSONDecodeError, TypeError, AttributeError) as e:
+            logger.warning(f"Alphapolis #app-cover-data 파싱 실패, DOM 폴백 진행: {e}")
+
+    # 2순위: DOM 기반 폴백
+    if not chapters:
+        for a in soup.select('.p-table-of-contents__episode-link, .episode a, .episode-list a, .episodes a'):
+            href = a.get('href')
+            if not href or '/episode/' not in href:
+                continue
+            title_el = a.select_one('.p-table-of-contents__episode-title, .title')
+            title = title_el.get_text(strip=True) if title_el else a.get_text(strip=True)
+            full_url = urljoin(base_toc_url, href).split('#')[0]
+            if title and full_url not in seen_urls:
+                seen_urls.add(full_url)
+                chapters.append({"title": title, "url": full_url})
+
+    if not chapters:
+        raise HTTPException(status_code=404, detail="Alphapolis 목차를 찾을 수 없습니다. 지원되는 페이지 구조가 아닙니다.")
 
     return chapters

@@ -24,12 +24,20 @@ from server.remote_control import RemoteHub
     ("https://noc.syosetu.com/n9999zz/", "https://noc.syosetu.com/n9999zz", "nocturne"),
     ("https://novelup.plus/story/123456789", "https://novelup.plus/story/123456789", "novelup"),
     ("novelup.plus/story/987654321/12345", "https://novelup.plus/story/987654321", "novelup"),
+    ("https://www.alphapolis.co.jp/novel/86946617/133004006", "https://www.alphapolis.co.jp/novel/86946617/133004006", "alphapolis"),
+    ("alphapolis.co.jp/novel/86946617/133004006/episode/10335895", "https://www.alphapolis.co.jp/novel/86946617/133004006", "alphapolis"),
 ])
 def test_normalize_ok(raw, expected, site):
     assert normalize_overview_url(raw) == (expected, site)
 
 
-@pytest.mark.parametrize("raw", ["", "https://example.com/n1234ab", "https://kakuyomu.jp/", "https://ncode.syosetu.com/"])
+@pytest.mark.parametrize("raw", [
+    "",
+    "https://example.com/n1234ab",
+    "https://kakuyomu.jp/",
+    "https://ncode.syosetu.com/",
+    "https://www.alphapolis.co.jp/novel/86946617",
+])
 def test_normalize_rejects(raw):
     with pytest.raises(QueueUrlError):
         normalize_overview_url(raw)

@@ -271,6 +271,10 @@ test('counter: getNovelWorkKey extracts platform work key and getCurrentQuotaWin
     'novelup_987654'
   );
   assert.strictEqual(
+    getNovelWorkKey('https://www.alphapolis.co.jp/novel/86946617/133004006/episode/10335895', '테스트'),
+    'alphapolis_86946617_133004006'
+  );
+  assert.strictEqual(
     getNovelWorkKey('https://example.com/ch1', '마왕 학원의 부적합자'),
     'novel_마왕_학원의_부적합자'
   );
@@ -815,6 +819,184 @@ test('state: reports paused phase while awaiting manual resume after overload pa
   try {
     const payload = testState.buildStatusPayload();
     assert.strictEqual(payload.phase, 'paused');
+  } finally {
+    (globalThis as any).document = prevDoc;
+    (globalThis as any).window = prevWin;
+  }
+});
+
+test('alphapolis: AlphapolisScraper resolves workKey, TOC/episode metadata, and navigation links', async () => {
+  const { AlphapolisScraper } = await import('../src/scrapers/alphapolis.ts');
+  const scraper = new AlphapolisScraper();
+
+  assert.strictEqual(
+    scraper.matches('https://www.alphapolis.co.jp/novel/86946617/133004006/episode/10335895', 'www.alphapolis.co.jp'),
+    true
+  );
+  assert.strictEqual(scraper.matches('https://kakuyomu.jp/works/123', 'kakuyomu.jp'), false);
+  assert.strictEqual(
+    scraper.getWorkKey('https://www.alphapolis.co.jp/novel/86946617/133004006/episode/10335895'),
+    'alphapolis_86946617_133004006'
+  );
+  assert.strictEqual(
+    getNovelTocUrl(scraper, 'https://www.alphapolis.co.jp/novel/86946617/133004006/episode/10335895'),
+    'https://www.alphapolis.co.jp/novel/86946617/133004006'
+  );
+
+  const mockCoverData = {
+    content: {
+      id: 133004006,
+      title: '【完結】あなたの愛はもう要りません。',
+      url: '/novel/86946617/133004006',
+    },
+    chapterEpisodes: [
+      {
+        episodes: [
+          {
+            episodeNo: 10335895,
+            url: '/novel/86946617/133004006/episode/10335895',
+            mainTitle: '1話',
+          },
+          {
+            episodeNo: 10358191,
+            url: '/novel/86946617/133004006/episode/10358191',
+            mainTitle: '2話',
+          },
+          {
+            episodeNo: 10358814,
+            url: '/novel/86946617/133004006/episode/10358814',
+            mainTitle: '3話',
+          },
+        ],
+      },
+    ],
+    currentEpisode: {
+      episodeNo: 10358191,
+      isExtraEpisode: false,
+    },
+  };
+
+  const mockEp1El = {
+    getAttribute(attr: string) {
+      return attr === 'href' ? '/novel/86946617/133004006/episode/10335895' : null;
+    },
+    href: 'https://www.alphapolis.co.jp/novel/86946617/133004006/episode/10335895',
+    textContent: '1話',
+    querySelector() {
+      return null;
+    },
+  };
+
+  const prevDoc = (globalThis as any).document;
+  const prevWin = (globalThis as any).window;
+  (globalThis as any).document = {
+    title: '2話 | 【完結】あなたの愛はもう要りません。 | 恋愛小説 | 小説投稿サイトのアルファポリス',
+    querySelector(sel: string) {
+      if (sel === '#app-cover-data') return { textContent: JSON.stringify(mockCoverData) };
+      if (sel === 'h2.p-novel-episode__episode-title') return { textContent: '2話', closest: () => null };
+      if (sel === '.p-novel-episode__title a') return { textContent: '【完結】あなたの愛はもう要りません。', classList: { contains: () => false } };
+      return null;
+    },
+    querySelectorAll(sel: string) {
+      if (sel.includes('p-table-of-contents__episode-link')) return [mockEp1El];
+      return [];
+    },
+  };
+  (globalThis as any).window = {
+    location: {
+      href: 'https://www.alphapolis.co.jp/novel/86946617/133004006/episode/10358191',
+      pathname: '/novel/86946617/133004006/episode/10358191',
+    },
+  };
+
+  try {
+    assert.strictEqual(scraper.detectNovelTitle(), '【完結】あなたの愛はもう要りません。');
+    assert.strictEqual(scraper.extractEpisodeTitle(), '2話');
+    assert.strictEqual(
+      scraper.isTocPage('https://www.alphapolis.co.jp/novel/86946617/133004006/episode/10358191', '/novel/86946617/133004006/episode/10358191'),
+      false
+    );
+    assert.strictEqual(
+      scraper.isTocPage('https://www.alphapolis.co.jp/novel/86946617/133004006', '/novel/86946617/133004006'),
+      true
+    );
+
+    const prevLink = scraper.findPrevEpisodeLink();
+    const nextLink = scraper.findNextEpisodeLink();
+    const tocLink = scraper.findTocLink();
+    assert.strictEqual(prevLink?.href, 'https://www.alphapolis.co.jp/novel/86946617/133004006/episode/10335895');
+    assert.strictEqual(nextLink?.href, 'https://www.alphapolis.co.jp/novel/86946617/133004006/episode/10358814');
+    assert.strictEqual(tocLink?.href, 'https://www.alphapolis.co.jp/novel/86946617/133004006');
+
+    const episodes = scraper.getTocEpisodes((globalThis as any).document);
+    assert.strictEqual(episodes.length, 3);
+    assert.strictEqual(episodes[0].title, '1話');
+    assert.strictEqual(episodes[0].element, mockEp1El as any);
+    assert.strictEqual(episodes[2].url, 'https://www.alphapolis.co.jp/novel/86946617/133004006/episode/10358814');
+  } finally {
+    (globalThis as any).document = prevDoc;
+    (globalThis as any).window = prevWin;
+  }
+});
+
+test('alphapolis: prepareContent waits for async AJAX body and splits <br> into L1/L2/blank paragraphs', async () => {
+  const { AlphapolisScraper } = await import('../src/scrapers/alphapolis.ts');
+  const scraper = new AlphapolisScraper();
+
+  let loadingActive = true;
+  const appended: Array<{ id: string; className: string; innerHTML: string }> = [];
+  const mockBody: any = {
+    dataset: {},
+    innerHTML: '',
+    get textContent() {
+      return this.innerHTML.replace(/<[^>]*>/g, '');
+    },
+    querySelectorAll() {
+      return [];
+    },
+    appendChild(node: any) {
+      appended.push(node);
+    },
+  };
+
+  setTimeout(() => {
+    mockBody.innerHTML = '「こんなところで何をしている？」<br />\n<br />\n　彼の冷たい視線が私を刺す。';
+    loadingActive = false;
+  }, 50);
+
+  const prevDoc = (globalThis as any).document;
+  const prevWin = (globalThis as any).window;
+  (globalThis as any).document = {
+    querySelector(sel: string) {
+      if (sel.includes('#novelBody')) return mockBody;
+      return null;
+    },
+    getElementById(id: string) {
+      if (id === 'LoadingEpisode' && loadingActive) return {};
+      return null;
+    },
+    createElement(tag: string) {
+      assert.strictEqual(tag, 'p');
+      return { id: '', className: '', innerHTML: '' };
+    },
+  };
+  (globalThis as any).window = {
+    location: {
+      href: 'https://www.alphapolis.co.jp/novel/86946617/133004006/episode/10358191',
+      pathname: '/novel/86946617/133004006/episode/10358191',
+    },
+  };
+
+  try {
+    await scraper.prepareContent();
+    assert.strictEqual(mockBody.dataset.lanovelPreprocessed, 'true');
+    assert.strictEqual(appended.length, 3);
+    assert.strictEqual(appended[0].id, 'L1');
+    assert.strictEqual(appended[0].innerHTML, '「こんなところで何をしている？」');
+    assert.strictEqual(appended[1].id, 'L2');
+    assert.strictEqual(appended[1].className, 'blank');
+    assert.strictEqual(appended[2].id, 'L3');
+    assert.strictEqual(appended[2].innerHTML, '彼の冷たい視線が私を刺す。');
   } finally {
     (globalThis as any).document = prevDoc;
     (globalThis as any).window = prevWin;

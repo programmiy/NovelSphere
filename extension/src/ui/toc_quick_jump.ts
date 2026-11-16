@@ -78,12 +78,13 @@ export async function initTocPageFeatures(scraper: PlatformScraper): Promise<voi
   console.log('[LANOVEL] 목차 페이지 감지: 회차별 번역 상태 배지 및 퀵 점프 패널을 초기화합니다.');
 
   let episodeItems: TocEpisodeItem[] = [];
-  // Next.js 및 동적 렌더링 사이트 대응: 최대 5회 재시도 (총 약 1초)
-  for (let retry = 0; retry < 5; retry++) {
+  // Next.js 및 Vue 동적 렌더링 사이트 대응: 최대 10회 재시도 (총 약 2초, DOM 요소 마운트 대기 포함)
+  for (let retry = 0; retry < 10; retry++) {
     if (scraper.getTocEpisodes) {
       episodeItems = scraper.getTocEpisodes();
     }
-    if (episodeItems.length > 0) break;
+    const hasDomElements = episodeItems.some((it) => !!it.element);
+    if (episodeItems.length > 0 && (hasDomElements || retry >= 6)) break;
     await new Promise((r) => setTimeout(r, 200));
   }
 
@@ -173,10 +174,17 @@ export async function initTocPageFeatures(scraper: PlatformScraper): Promise<voi
 
     if (item.element) {
       const existingBadge =
-        item.element.parentNode?.querySelector('.lanovel-toc-badge') ||
-        item.element.querySelector('.lanovel-toc-badge');
+        item.element.querySelector('.lanovel-toc-badge') ||
+        (item.element.nextElementSibling?.classList.contains('lanovel-toc-badge')
+          ? item.element.nextElementSibling
+          : null);
       if (!existingBadge) {
-        if (item.element.parentNode) {
+        const innerTitleEl = item.element.querySelector(
+          '.p-table-of-contents__episode-title, .p-viewer-table-of-contents__episode-title'
+        );
+        if (innerTitleEl) {
+          innerTitleEl.appendChild(badge);
+        } else if (item.element.parentNode) {
           item.element.insertAdjacentElement('afterend', badge);
         } else {
           item.element.appendChild(badge);

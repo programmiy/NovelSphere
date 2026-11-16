@@ -4408,6 +4408,11 @@ body.dark-mode .insight-row {
     padding: 2px 8px;
     border-radius: 6px;
 }
+.card-platform-badge.alphapolis {
+    background: rgba(16, 185, 129, 0.15);
+    color: #34d399;
+    border-color: rgba(16, 185, 129, 0.4);
+}
 
 
 /* ==========================================================================

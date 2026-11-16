@@ -309,33 +309,86 @@ def _parse_hameln_toc(toc_url: str) -> Tuple[str, List[Dict[str, Any]]]:
 def _parse_alphapolis_toc(toc_url: str) -> Tuple[str, List[Dict[str, Any]]]:
     """알파폴리스(alphapolis.co.jp) 목차 수집"""
     clean_url = toc_url.split("?")[0].rstrip("/")
+    novel_match = re.search(r'alphapolis\.co\.jp/novel/(\d+/\d+)', clean_url)
+    if novel_match:
+        clean_url = f"https://www.alphapolis.co.jp/novel/{novel_match.group(1)}"
+
     resp = requests.get(clean_url, headers=DEFAULT_HEADERS, timeout=20)
     resp.raise_for_status()
     resp.encoding = resp.apparent_encoding
 
     soup = BeautifulSoup(resp.text, 'html.parser')
     novel_title = ""
-    title_el = soup.select_one('.title a, .novel-title, h1.title')
+    title_el = soup.select_one(
+        'h1.p-content-info__title, .p-sidebar-content-info__title, .title a, .novel-title, h1.title'
+    )
     if title_el and title_el.text.strip():
         novel_title = title_el.text.strip()
-    elif soup.title and soup.title.text.strip():
-        novel_title = soup.title.text.strip().split(' | ')[0].strip()
 
     episodes: List[Dict[str, Any]] = []
     sort_order = 1
+    seen_urls: Set[str] = set()
 
-    for a in soup.select('.episode-list a, .episodes a, .content-statuses a, a[href*="/episode/"]'):
-        href = a.get('href')
-        txt = a.text.strip()
-        if href and ('/episode/' in href or re.search(r'/novel/\d+/\d+/\d+', href)):
-            full = urljoin(clean_url, href).split('#')[0]
-            if not any(e['url'] == full for e in episodes):
-                episodes.append({
-                    "title": txt or f"제 {sort_order}화",
-                    "url": full,
-                    "sort_order": sort_order
-                })
-                sort_order += 1
+    # 1순위: #app-cover-data JSON 파싱
+    cover_script = soup.find('script', id='app-cover-data')
+    if cover_script and cover_script.string:
+        try:
+            cover_data = json.loads(cover_script.string)
+            if not novel_title:
+                c_title = (cover_data.get('content') or {}).get('title')
+                if c_title and str(c_title).strip():
+                    novel_title = str(c_title).strip()
+            for ch in cover_data.get('chapterEpisodes') or []:
+                for ep in ch.get('episodes') or []:
+                    ep_url = ep.get('url')
+                    if not ep_url:
+                        continue
+                    full = urljoin("https://www.alphapolis.co.jp", ep_url).split('#')[0]
+                    if full in seen_urls:
+                        continue
+                    seen_urls.add(full)
+                    ep_title = (ep.get('mainTitle') or ep.get('title') or '').strip()
+                    episodes.append({
+                        "title": ep_title or f"제 {sort_order}화",
+                        "url": full,
+                        "sort_order": sort_order
+                    })
+                    sort_order += 1
+                extra = ch.get('extraEpisode')
+                if isinstance(extra, dict) and extra.get('url'):
+                    full = urljoin("https://www.alphapolis.co.jp", extra['url']).split('#')[0]
+                    if full not in seen_urls:
+                        seen_urls.add(full)
+                        episodes.append({
+                            "title": (extra.get('title') or f"제 {sort_order}화").strip(),
+                            "url": full,
+                            "sort_order": sort_order
+                        })
+                        sort_order += 1
+        except Exception as e:
+            logger.warning(f"[Collector] Alphapolis #app-cover-data 파싱 실패, DOM 폴백: {e}")
+
+    if not novel_title and soup.title and soup.title.text.strip():
+        novel_title = soup.title.text.strip().split(' | ')[0].strip()
+
+    # 2순위: DOM 기반 폴백
+    if not episodes:
+        for a in soup.select(
+            '.p-table-of-contents__episode-link, .episode-list a, .episodes a, .content-statuses a, a[href*="/episode/"]'
+        ):
+            href = a.get('href')
+            if href and ('/episode/' in href or re.search(r'/novel/\d+/\d+/\d+', href)):
+                full = urljoin(clean_url, href).split('#')[0]
+                if full not in seen_urls:
+                    seen_urls.add(full)
+                    ep_title_el = a.select_one('.p-table-of-contents__episode-title, .title')
+                    txt = ep_title_el.get_text(strip=True) if ep_title_el else a.get_text(strip=True)
+                    episodes.append({
+                        "title": txt or f"제 {sort_order}화",
+                        "url": full,
+                        "sort_order": sort_order
+                    })
+                    sort_order += 1
 
     return novel_title or "알파폴리스 소설", episodes
 
@@ -355,27 +408,110 @@ def _parse_generic_toc(toc_url: str) -> Tuple[str, List[Dict[str, Any]]]:
 # 본문 문단 추출기 (Episode Content Scraper)
 # ---------------------------------------------------------------------------
 
+def _extract_episode_title_from_soup(soup: BeautifulSoup) -> str:
+    """회차 웹페이지 BeautifulSoup에서 순수 회차 제목 추출"""
+    title_el = soup.select_one(
+        '.p-novel__title, .novel_subtitle, [class*="novel__title"], '
+        '.widget-episodeTitle, .episode_title, .p-novel-episode__episode-title, '
+        'h2.title, span[style*="font-size:120%"]'
+    )
+    if title_el and title_el.text.strip():
+        return title_el.text.strip()
+    if soup.title and soup.title.text.strip():
+        return soup.title.text.strip().split(' - ')[0].split(' | ')[0].strip()
+    return ""
+
+
+def _extract_alphapolis_ajax_body(sess: requests.Session, ep_url: str, page_html: str, soup: BeautifulSoup) -> Optional[str]:
+    """알파폴리스 비동기 본문(/novel/episode_body) POST 응답 HTML 추출"""
+    ep_token_match = re.search(
+        r"""['"]episode['"]\s*:\s*(\d+)\s*,\s*['"]token['"]\s*:\s*['"]([^'"]+)['"]""",
+        page_html,
+    )
+    if not ep_token_match:
+        return None
+
+    ep_id, body_token = ep_token_match.group(1), ep_token_match.group(2)
+    csrf_input = soup.select_one('input[name="_token"]')
+    csrf_token = csrf_input.get('value') if csrf_input else None
+    if not csrf_token:
+        csrf_match = re.search(r"""['"]X-CSRF-TOKEN['"]\s*:\s*['"]([^'"]+)['"]""", page_html)
+        if csrf_match:
+            csrf_token = csrf_match.group(1)
+
+    ajax_headers = {
+        **DEFAULT_HEADERS,
+        "X-Requested-With": "XMLHttpRequest",
+        "Referer": ep_url,
+    }
+    if csrf_token:
+        ajax_headers["X-CSRF-TOKEN"] = csrf_token
+
+    ajax_resp = sess.post(
+        "https://www.alphapolis.co.jp/novel/episode_body",
+        data={"episode": ep_id, "token": body_token},
+        headers=ajax_headers,
+        timeout=20,
+    )
+    ajax_resp.raise_for_status()
+    ajax_resp.encoding = ajax_resp.apparent_encoding
+    if "g-recaptcha" in ajax_resp.text:
+        raise RuntimeError("알파폴리스 reCAPTCHA 인증이 필요합니다.")
+    return ajax_resp.text
+
+
+def _split_br_html_to_paragraphs(raw_html: str) -> List[Dict[str, str]]:
+    """<br> 기준 HTML 본문을 L1, L2... 문단으로 안전 분할 (루비/인라인 태그 분리 방지)"""
+    chunks = re.split(r'<br\s*/?>', raw_html, flags=re.IGNORECASE)
+    paragraphs: List[Dict[str, str]] = []
+    idx = 1
+    for chunk in chunks:
+        text = BeautifulSoup(chunk, 'html.parser').get_text().strip()
+        if not text:
+            continue
+        paragraphs.append({
+            "pid": f"L{idx}",
+            "text": text,
+        })
+        idx += 1
+    return paragraphs
+
+
 def fetch_episode_paragraphs(ep_url: str) -> Tuple[str, List[Dict[str, str]]]:
     """
     회차 웹페이지에서 회차 제목 및 문단 목록([{pid, text}])을 추출합니다.
     """
     cookies = _get_request_cookies(ep_url)
-    resp = requests.get(ep_url, headers=DEFAULT_HEADERS, cookies=cookies, timeout=20)
-    resp.raise_for_status()
-    resp.encoding = resp.apparent_encoding
+    is_alphapolis = "alphapolis.co.jp" in ep_url.lower()
 
-    soup = BeautifulSoup(resp.text, 'html.parser')
-
-    # 회차 제목 추출
-    ep_title = ""
-    title_el = soup.select_one(
-        '.p-novel__title, .novel_subtitle, [class*="novel__title"], '
-        '.widget-episodeTitle, .episode_title, h2.title, span[style*="font-size:120%"]'
-    )
-    if title_el and title_el.text.strip():
-        ep_title = title_el.text.strip()
-    elif soup.title and soup.title.text.strip():
-        ep_title = soup.title.text.strip().split(' - ')[0].split(' | ')[0].strip()
+    if is_alphapolis:
+        with requests.Session() as sess:
+            resp = sess.get(ep_url, headers=DEFAULT_HEADERS, cookies=cookies, timeout=20)
+            resp.raise_for_status()
+            resp.encoding = resp.apparent_encoding
+            soup = BeautifulSoup(resp.text, 'html.parser')
+            ep_title = _extract_episode_title_from_soup(soup)
+            body_el = soup.select_one('#novelBoby, #novelBody, .novel-body, .p-novel-episode__text')
+            if body_el is None or not body_el.get_text(strip=True):
+                ajax_html = _extract_alphapolis_ajax_body(sess, ep_url, resp.text, soup)
+                if ajax_html:
+                    ajax_soup = BeautifulSoup(ajax_html, 'html.parser')
+                    ajax_ps = ajax_soup.select('p')
+                    if len(ajax_ps) > 1:
+                        paragraphs = []
+                        for i, el in enumerate(ajax_ps, 1):
+                            txt = el.get_text().strip()
+                            if not txt:
+                                continue
+                            paragraphs.append({"pid": str(el.get('id') or f"L{i}"), "text": txt})
+                        return ep_title, paragraphs
+                    return ep_title, _split_br_html_to_paragraphs(ajax_html)
+    else:
+        resp = requests.get(ep_url, headers=DEFAULT_HEADERS, cookies=cookies, timeout=20)
+        resp.raise_for_status()
+        resp.encoding = resp.apparent_encoding
+        soup = BeautifulSoup(resp.text, 'html.parser')
+        ep_title = _extract_episode_title_from_soup(soup)
 
     # 본문 컨테이너 및 문단 셀렉터 매칭
     paragraphs: List[Dict[str, str]] = []
@@ -389,8 +525,11 @@ def fetch_episode_paragraphs(ep_url: str) -> Tuple[str, List[Dict[str, str]]]:
 
     if not p_elements:
         # 2. 줄바꿈(<br>) 기반 본문 분할 (Hameln, Alphapolis fallback)
-        honbun_el = soup.select_one('#honbun, #novelBoby, #novelBody, .novel-body')
+        honbun_el = soup.select_one('#honbun, #novelBoby, #novelBody, .novel-body, .p-novel-episode__text')
         if honbun_el:
+            raw_html = honbun_el.decode_contents()
+            if re.search(r'<br\s*/?>', raw_html, flags=re.IGNORECASE):
+                return ep_title, _split_br_html_to_paragraphs(raw_html)
             raw_text = honbun_el.get_text('\n')
             lines = [l.strip() for l in raw_text.split('\n') if l.strip()]
             for idx, line in enumerate(lines, 1):

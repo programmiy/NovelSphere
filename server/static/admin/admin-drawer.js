@@ -676,6 +676,7 @@ function renderUnclassifiedNovelList() {
         if (pLower.includes('kakuyomu')) platformClass = 'kakuyomu';
         else if (pLower.includes('syosetu')) platformClass = 'syosetu';
         else if (pLower.includes('novelup')) platformClass = 'novelup';
+        else if (pLower.includes('alphapolis')) platformClass = 'alphapolis';
 
         const smartBadgeHtml = novel.matched_existing_folder ? `
             <span class="card-smart-badge" title="기존 등록 폴더 '${escapeHtml(novel.matched_existing_folder)}'와 일치">
@@ -776,6 +777,7 @@ function selectUnclassifiedNovel(novel) {
     if (pLower.includes('kakuyomu')) platformClass = 'kakuyomu';
     else if (pLower.includes('syosetu')) platformClass = 'syosetu';
     else if (pLower.includes('novelup')) platformClass = 'novelup';
+    else if (pLower.includes('alphapolis')) platformClass = 'alphapolis';
     badgeEl.className = `card-platform-badge ${platformClass}`;
 
     const workLink = document.getElementById('detailWorkLink');

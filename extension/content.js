@@ -1138,51 +1138,200 @@
   });
 
   // src/scrapers/alphapolis.ts
-  var AlphapolisScraper;
+  function toAbsoluteAlphapolisUrl(rawUrl) {
+    const clean = rawUrl.split("#")[0].trim();
+    if (!clean) return "";
+    if (clean.startsWith("http://") || clean.startsWith("https://")) {
+      return clean;
+    }
+    return `https://www.alphapolis.co.jp${clean.startsWith("/") ? "" : "/"}${clean}`;
+  }
+  function createSyntheticAnchor(url) {
+    const absUrl = toAbsoluteAlphapolisUrl(url);
+    if (!absUrl) return null;
+    if (typeof document !== "undefined" && typeof document.createElement === "function") {
+      const anchor = document.createElement("a");
+      anchor.href = absUrl;
+      return anchor;
+    }
+    return { href: absUrl };
+  }
+  function parseJsonScript(el) {
+    if (!el || !el.textContent) return null;
+    try {
+      return JSON.parse(el.textContent);
+    } catch {
+      return null;
+    }
+  }
+  var SITE_TITLE_SUFFIX_REGEX, GENRE_PART_REGEX, AlphapolisScraper;
   var init_alphapolis = __esm({
     "src/scrapers/alphapolis.ts"() {
       "use strict";
+      SITE_TITLE_SUFFIX_REGEX = /\s*\|\s*(小説投稿サイトのアルファポリス|アルファポリス).*$/i;
+      GENRE_PART_REGEX = /(小説|エッセイ|ノンフィクション|詩・童話|その他)$/;
       AlphapolisScraper = class {
         name = "alphapolis";
         matches(_url, host) {
           return host.includes("alphapolis.co.jp");
         }
-        detectNovelTitle() {
-          const titleEl = document.querySelector(".title a, .novel-title, h1.title, .title");
-          if (titleEl && titleEl.textContent && titleEl.textContent.trim()) {
-            return titleEl.textContent.trim();
+        parseAppCoverData(rootDoc = document) {
+          if (!rootDoc || typeof rootDoc.querySelector !== "function") return null;
+          return parseJsonScript(rootDoc.querySelector("#app-cover-data"));
+        }
+        parseBookmarkData(rootDoc = document) {
+          if (!rootDoc || typeof rootDoc.querySelector !== "function") return null;
+          return parseJsonScript(
+            rootDoc.querySelector('.app-episode-bookmark script[type="application/json"]')
+          );
+        }
+        flattenEpisodes(coverData) {
+          if (!coverData || !Array.isArray(coverData.chapterEpisodes)) return [];
+          const list = [];
+          for (const ch of coverData.chapterEpisodes) {
+            if (Array.isArray(ch.episodes)) {
+              for (const ep of ch.episodes) {
+                if (!ep || !ep.url) continue;
+                list.push({
+                  episodeNo: ep.episodeNo !== void 0 && ep.episodeNo !== null ? String(ep.episodeNo) : "",
+                  url: toAbsoluteAlphapolisUrl(ep.url),
+                  title: (ep.mainTitle || ep.title || "\uC81C\uBAA9 \uC5C6\uC74C").trim(),
+                  isExtra: false
+                });
+              }
+            }
+            if (ch.extraEpisode && ch.extraEpisode.url) {
+              list.push({
+                episodeNo: ch.extraEpisode.extraEpisodeNo !== void 0 && ch.extraEpisode.extraEpisodeNo !== null ? String(ch.extraEpisode.extraEpisodeNo) : "",
+                url: toAbsoluteAlphapolisUrl(ch.extraEpisode.url),
+                title: (ch.extraEpisode.title || "\uBC88\uC678\uD3B8").trim(),
+                isExtra: true
+              });
+            }
           }
-          const parts = document.title.split(/\s*[\/|-]\s*/);
-          if (parts.length > 1) {
-            return parts[parts.length - 1].trim();
+          return list;
+        }
+        detectNovelTitle() {
+          if (typeof document !== "undefined") {
+            const titleSelectors = [
+              ".p-novel-episode__title a",
+              "h1.p-novel-episode__title",
+              "h1.p-content-info__title",
+              ".p-sidebar-content-info__title",
+              ".p-viewer-table-of-contents__title",
+              ".title a",
+              ".novel-title",
+              "h1.title",
+              ".title"
+            ];
+            for (const sel of titleSelectors) {
+              const el = document.querySelector(sel);
+              if (el && !el.classList.contains("p-novel-episode__episode-title") && el.textContent && el.textContent.trim()) {
+                return el.textContent.trim();
+              }
+            }
+            const coverData = this.parseAppCoverData(document);
+            if (coverData?.content?.title && coverData.content.title.trim()) {
+              return coverData.content.title.trim();
+            }
+            const bookmarkData = this.parseBookmarkData(document);
+            if (bookmarkData?.contentTitle && bookmarkData.contentTitle.trim()) {
+              return bookmarkData.contentTitle.trim();
+            }
+            if (document.title) {
+              const cleanedTitle = document.title.replace(SITE_TITLE_SUFFIX_REGEX, "").trim();
+              const pipeParts = cleanedTitle.split(/\s*\|\s*/).map((p) => p.trim()).filter(Boolean);
+              if (pipeParts.length >= 2) {
+                const isEpisode = typeof window !== "undefined" && window.location?.pathname?.includes("/episode/");
+                if (isEpisode) {
+                  return pipeParts[1];
+                }
+                if (GENRE_PART_REGEX.test(pipeParts[pipeParts.length - 1])) {
+                  return pipeParts[0];
+                }
+                return pipeParts[pipeParts.length - 1];
+              }
+              if (pipeParts.length === 1) {
+                return pipeParts[0];
+              }
+              const slashParts = cleanedTitle.split(/\s*[\/|-]\s*/).map((p) => p.trim()).filter(Boolean);
+              if (slashParts.length > 1) {
+                return slashParts[slashParts.length - 1];
+              }
+            }
           }
           return null;
         }
         extractEpisodeTitle() {
-          const epEl = document.querySelector(".episode-title, h2.title, .novel-sub-title, .sub-title");
-          if (epEl && !epEl.closest("a") && epEl.textContent && epEl.textContent.trim()) {
-            return epEl.textContent.trim();
-          }
-          const parts = document.title.split(/\s*[\/|-]\s*/);
-          if (parts.length > 0 && parts[0].trim()) {
-            return parts[0].trim();
+          if (typeof document !== "undefined") {
+            const epSelectors = [
+              "h2.p-novel-episode__episode-title",
+              ".p-novel-episode__episode-title",
+              ".episode-title",
+              "h2.title",
+              ".novel-sub-title",
+              ".sub-title"
+            ];
+            for (const sel of epSelectors) {
+              const epEl = document.querySelector(sel);
+              if (epEl && !epEl.closest("a") && epEl.textContent && epEl.textContent.trim()) {
+                return epEl.textContent.trim();
+              }
+            }
+            const bookmarkData = this.parseBookmarkData(document);
+            if (bookmarkData?.episodeTitle && bookmarkData.episodeTitle.trim()) {
+              return bookmarkData.episodeTitle.trim();
+            }
+            if (document.title) {
+              const pipeParts = document.title.replace(SITE_TITLE_SUFFIX_REGEX, "").split(/\s*\|\s*/).map((p) => p.trim()).filter(Boolean);
+              if (pipeParts.length > 0) {
+                return pipeParts[0];
+              }
+              const parts = document.title.split(/\s*[\/|-]\s*/);
+              if (parts.length > 0 && parts[0].trim()) {
+                return parts[0].trim();
+              }
+            }
           }
           return "";
         }
         getWorkKey(url) {
-          const match = url.match(/\/novel\/(\d+)/);
-          return match ? `alphapolis_${match[1]}` : null;
+          const fullMatch = url.match(/\/novel\/(\d+)\/(\d+)/);
+          if (fullMatch) {
+            return `alphapolis_${fullMatch[1]}_${fullMatch[2]}`;
+          }
+          const fallbackMatch = url.match(/\/novel\/(\d+)/);
+          return fallbackMatch ? `alphapolis_${fallbackMatch[1]}` : null;
         }
         isTocPage(_url, path) {
-          if (path.includes("/episode/") || document.querySelector("#novelBoby, #novelBody, .novel-body")) {
+          if (path.includes("/episode/") || typeof document !== "undefined" && document.querySelector("#novelBoby, #novelBody, .novel-body, #TextBody, .p-novel-episode__body")) {
             return false;
           }
-          return /\/novel\/\d+\/\d+\/?$/.test(path) || !!document.querySelector(".content-statuses, .episode-list, .episodes");
+          return /\/novel\/\d+\/\d+\/?$/.test(path) || typeof document !== "undefined" && !!document.querySelector(".p-table-of-contents, #app-cover-episode, .content-statuses, .episode-list, .episodes");
         }
-        prepareContent() {
-          const bodyEl = document.querySelector("#novelBoby, #novelBody, .novel-body");
+        async prepareContent() {
+          if (typeof document === "undefined") return;
+          const bodyEl = document.querySelector("#novelBoby, #novelBody, .novel-body, .p-novel-episode__text");
           if (!bodyEl || bodyEl.dataset.lanovelPreprocessed) return;
           if (bodyEl.querySelectorAll("p[id]").length > 0) return;
+          if ((bodyEl.textContent || "").trim().length === 0 && typeof window !== "undefined") {
+            const maxAttempts = 80;
+            for (let i = 0; i < maxAttempts; i++) {
+              const hasLoadingMarker = document.getElementById("LoadingEpisode") !== null;
+              const hasBodyHtml = (bodyEl.innerHTML || "").trim().length > 0;
+              const hasBodyText = (bodyEl.textContent || "").trim().length > 0;
+              if (hasBodyText && !hasLoadingMarker) {
+                break;
+              }
+              if (!hasLoadingMarker && hasBodyHtml) {
+                break;
+              }
+              await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+          }
+          if ((bodyEl.innerHTML || "").trim().length === 0) {
+            return;
+          }
           const existingPs = bodyEl.querySelectorAll("p");
           if (existingPs.length > 1) {
             existingPs.forEach((p, idx) => {
@@ -1193,7 +1342,8 @@
           }
           const rawHtml = bodyEl.innerHTML;
           const lines = /<br\s*\/?>/i.test(rawHtml) ? rawHtml.split(/<br\s*\/?>/i) : rawHtml.split(/\r?\n/);
-          if (lines.length <= 1) return;
+          if (lines.length === 0) return;
+          if (lines.length === 1 && !lines[0].replace(/<[^>]*>/g, "").trim()) return;
           bodyEl.innerHTML = "";
           lines.forEach((line, index) => {
             const p = document.createElement("p");
@@ -1209,28 +1359,124 @@
           });
           bodyEl.dataset.lanovelPreprocessed = "true";
         }
+        findAdjacentEpisodeFromJson(direction) {
+          if (typeof document === "undefined") return null;
+          const coverData = this.parseAppCoverData(document);
+          const episodes = this.flattenEpisodes(coverData);
+          if (!episodes.length) return null;
+          let currentIdx = -1;
+          const curEp = coverData?.currentEpisode;
+          if (curEp && curEp.episodeNo !== void 0 && curEp.episodeNo !== null) {
+            const curNo = String(curEp.episodeNo);
+            const isExtra = !!curEp.isExtraEpisode;
+            currentIdx = episodes.findIndex((ep) => ep.episodeNo === curNo && ep.isExtra === isExtra);
+            if (currentIdx === -1) {
+              currentIdx = episodes.findIndex((ep) => ep.episodeNo === curNo);
+            }
+          }
+          if (currentIdx === -1 && typeof window !== "undefined" && window.location?.pathname) {
+            const m = window.location.pathname.match(/\/episode\/(\d+)/);
+            if (m) {
+              currentIdx = episodes.findIndex((ep) => ep.episodeNo === m[1] || ep.url.includes(`/episode/${m[1]}`));
+            }
+          }
+          if (currentIdx === -1) return null;
+          const targetIdx = direction === "next" ? currentIdx + 1 : currentIdx - 1;
+          if (targetIdx < 0 || targetIdx >= episodes.length) return null;
+          return createSyntheticAnchor(episodes[targetIdx].url);
+        }
         findNextEpisodeLink() {
-          const direct = document.querySelector(".next a") || document.querySelector("a.btn-next") || document.querySelector(".navigation .next a") || document.querySelector('a[rel="next"]');
-          return direct && direct.href ? direct : null;
+          if (typeof document === "undefined") return null;
+          const direct = document.querySelector("a.p-novel-episode__navigation-button--next") || document.querySelector(".next a") || document.querySelector("a.btn-next") || document.querySelector(".navigation .next a") || document.querySelector('a[rel="next"]');
+          if (direct && direct.href) return direct;
+          const navLinks = Array.from(document.querySelectorAll(".p-novel-episode__navigation a"));
+          const navMatch = navLinks.find((a) => {
+            const txt = (a.textContent || "").trim();
+            return (txt.includes("\u6B21\u306E\u8A71") || txt.includes("\u6B21\u3078")) && !!a.href;
+          });
+          if (navMatch) return navMatch;
+          return this.findAdjacentEpisodeFromJson("next");
         }
         findPrevEpisodeLink() {
-          const direct = document.querySelector(".prev a") || document.querySelector("a.btn-prev") || document.querySelector(".navigation .prev a") || document.querySelector('a[rel="prev"]');
-          return direct && direct.href ? direct : null;
+          if (typeof document === "undefined") return null;
+          const direct = document.querySelector("a.p-novel-episode__navigation-button--prev") || document.querySelector(".prev a") || document.querySelector("a.btn-prev") || document.querySelector(".navigation .prev a") || document.querySelector('a[rel="prev"]');
+          if (direct && direct.href) return direct;
+          const navLinks = Array.from(document.querySelectorAll(".p-novel-episode__navigation a"));
+          const navMatch = navLinks.find((a) => {
+            const txt = (a.textContent || "").trim();
+            return (txt.includes("\u524D\u306E\u8A71") || txt.includes("\u524D\u3078")) && !!a.href;
+          });
+          if (navMatch) return navMatch;
+          return this.findAdjacentEpisodeFromJson("prev");
         }
         findTocLink() {
-          const direct = document.querySelector(".header-novel-title a") || document.querySelector('a[href*="/novel/"]');
-          return direct && direct.href ? direct : null;
+          if (typeof document === "undefined") return null;
+          const directSelectors = [
+            "h1.p-novel-episode__title a",
+            "a.p-novel-episode__navigation-button--cover",
+            '.p-viewer-table-of-contents__header a[href*="/novel/"]',
+            ".header-novel-title a"
+          ];
+          for (const sel of directSelectors) {
+            const el = document.querySelector(sel);
+            if (el && el.href) return el;
+          }
+          const candidates = Array.from(document.querySelectorAll('a[href*="/novel/"]'));
+          const exactNovelLink = candidates.find((a) => {
+            const rawHref = (a.getAttribute("href") || a.href || "").split("?")[0].split("#")[0];
+            return /\/novel\/\d+\/\d+\/?$/.test(rawHref) && !!a.href;
+          });
+          if (exactNovelLink) return exactNovelLink;
+          const coverData = this.parseAppCoverData(document);
+          if (coverData?.content?.url) {
+            return createSyntheticAnchor(coverData.content.url);
+          }
+          if (typeof window !== "undefined" && window.location?.pathname) {
+            const pathMatch = window.location.pathname.match(/\/novel\/(\d+\/\d+)/);
+            if (pathMatch) {
+              return createSyntheticAnchor(`/novel/${pathMatch[1]}`);
+            }
+          }
+          return null;
         }
         getTocEpisodes(rootDoc = document) {
-          const elements = Array.from(
-            rootDoc.querySelectorAll(".episode a, .episode-list a, .episodes a")
+          if (!rootDoc || typeof rootDoc.querySelectorAll !== "function") return [];
+          const domElements = Array.from(
+            rootDoc.querySelectorAll(
+              'a.p-table-of-contents__episode-link, a.p-viewer-table-of-contents__episode-link, .episode a, .episode-list a, .episodes a, a[href*="/episode/"]'
+            )
           );
-          return elements.map((el) => {
+          const elementMap = /* @__PURE__ */ new Map();
+          for (const el of domElements) {
             const rawHref = el.getAttribute("href") || el.href || "";
+            const cleanHref = rawHref.split("#")[0].split("?")[0];
+            const epMatch = cleanHref.match(/\/episode\/(\d+)/);
+            if (epMatch && !elementMap.has(epMatch[1])) {
+              elementMap.set(epMatch[1], el);
+            }
+          }
+          const coverData = this.parseAppCoverData(rootDoc);
+          const jsonEpisodes = this.flattenEpisodes(coverData);
+          if (jsonEpisodes.length > 0) {
+            return jsonEpisodes.map((ep) => ({
+              element: ep.episodeNo ? elementMap.get(ep.episodeNo) : void 0,
+              url: ep.url,
+              title: ep.title
+            }));
+          }
+          return domElements.filter((el) => {
+            const rawHref = el.getAttribute("href") || el.href || "";
+            return rawHref.includes("/episode/");
+          }).map((el) => {
+            const rawHref = el.getAttribute("href") || el.href || "";
+            const titleEl = el.querySelector(
+              ".p-table-of-contents__episode-title, .p-viewer-table-of-contents__episode-title, .title"
+            );
+            const titleText = titleEl && titleEl.textContent ? titleEl.textContent.trim() : (el.textContent || "").trim();
             return {
               element: el,
-              url: rawHref.split("#")[0],
-              title: (el.textContent || "").trim()
+              url: toAbsoluteAlphapolisUrl(rawHref),
+              title: titleText || "\uC81C\uBAA9 \uC5C6\uC74C"
             };
           });
         }
@@ -2005,8 +2251,10 @@
       if (match) return `hameln_${match[1]}`;
     }
     if (host.includes("alphapolis.co.jp")) {
-      const match = url.match(/\/novel\/(\d+)/);
-      if (match) return `alphapolis_${match[1]}`;
+      const match = url.match(/\/novel\/(\d+)\/(\d+)/);
+      if (match) return `alphapolis_${match[1]}_${match[2]}`;
+      const fallbackMatch = url.match(/\/novel\/(\d+)/);
+      if (fallbackMatch) return `alphapolis_${fallbackMatch[1]}`;
     }
     const novelTitle = customNovelTitle || "";
     if (novelTitle && novelTitle !== "\uAE30\uBCF8 \uC18C\uC124" && novelTitle !== "\u9589\u3058\u308B") {
@@ -3710,11 +3958,12 @@
     if (!scraper.isTocPage(window.location.href, window.location.pathname)) return;
     console.log("[LANOVEL] \uBAA9\uCC28 \uD398\uC774\uC9C0 \uAC10\uC9C0: \uD68C\uCC28\uBCC4 \uBC88\uC5ED \uC0C1\uD0DC \uBC30\uC9C0 \uBC0F \uD035 \uC810\uD504 \uD328\uB110\uC744 \uCD08\uAE30\uD654\uD569\uB2C8\uB2E4.");
     let episodeItems = [];
-    for (let retry = 0; retry < 5; retry++) {
+    for (let retry = 0; retry < 10; retry++) {
       if (scraper.getTocEpisodes) {
         episodeItems = scraper.getTocEpisodes();
       }
-      if (episodeItems.length > 0) break;
+      const hasDomElements = episodeItems.some((it) => !!it.element);
+      if (episodeItems.length > 0 && (hasDomElements || retry >= 6)) break;
       await new Promise((r) => setTimeout(r, 200));
     }
     if (!episodeItems.length) {
@@ -3787,9 +4036,14 @@
         });
       }
       if (item.element) {
-        const existingBadge = item.element.parentNode?.querySelector(".lanovel-toc-badge") || item.element.querySelector(".lanovel-toc-badge");
+        const existingBadge = item.element.querySelector(".lanovel-toc-badge") || (item.element.nextElementSibling?.classList.contains("lanovel-toc-badge") ? item.element.nextElementSibling : null);
         if (!existingBadge) {
-          if (item.element.parentNode) {
+          const innerTitleEl = item.element.querySelector(
+            ".p-table-of-contents__episode-title, .p-viewer-table-of-contents__episode-title"
+          );
+          if (innerTitleEl) {
+            innerTitleEl.appendChild(badge);
+          } else if (item.element.parentNode) {
             item.element.insertAdjacentElement("afterend", badge);
           } else {
             item.element.appendChild(badge);
@@ -6222,7 +6476,7 @@
       const scraper = getScraper();
       state.onExtractEpisodeTitle = () => scraper.extractEpisodeTitle();
       if (scraper.prepareContent) {
-        scraper.prepareContent();
+        await scraper.prepareContent();
       }
       injectSidebar();
       setupLanovelKeyboardNavigation(scraper, () => {
@@ -6388,7 +6642,7 @@
         for (let retry = 0; retry < 3; retry++) {
           await new Promise((r) => setTimeout(r, 250));
           if (scraper.prepareContent) {
-            scraper.prepareContent();
+            await scraper.prepareContent();
           }
           if (getTargetParagraphs().length > 0) {
             setupParagraphInteraction();

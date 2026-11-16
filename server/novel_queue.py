@@ -70,7 +70,12 @@ def normalize_overview_url(raw: str) -> Tuple[str, str]:
             return f"https://novelup.plus/story/{segments[1]}", "novelup"
         raise QueueUrlError("노벨업 소설 주소(https://novelup.plus/story/숫자)가 아닙니다.")
 
-    raise QueueUrlError("지원하지 않는 사이트입니다. (카쿠요무, ncode, 녹턴노벨즈, 노벨업플러스만 가능)")
+    if host in ("alphapolis.co.jp", "www.alphapolis.co.jp"):
+        if len(segments) >= 3 and segments[0] == "novel" and segments[1].isdigit() and segments[2].isdigit():
+            return f"https://www.alphapolis.co.jp/novel/{segments[1]}/{segments[2]}", "alphapolis"
+        raise QueueUrlError("알파폴리스 소설 주소(https://www.alphapolis.co.jp/novel/작가ID/소설ID)가 아닙니다.")
+
+    raise QueueUrlError("지원하지 않는 사이트입니다. (카쿠요무, ncode, 녹턴노벨즈, 노벨업플러스, 알파폴리스만 가능)")
 
 
 def _ep_key(url: str) -> str:

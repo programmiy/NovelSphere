@@ -119,9 +119,9 @@ async function init(): Promise<void> {
     const scraper = getScraper();
     state.onExtractEpisodeTitle = () => scraper.extractEpisodeTitle();
 
-    // 플랫폼별 본문 전처리 (노벨업 등 div 정규화)
+    // 플랫폼별 본문 전처리 (노벨업, 알파폴리스 등 비동기/div 정규화)
     if (scraper.prepareContent) {
-      scraper.prepareContent();
+      await scraper.prepareContent();
     }
 
     // 사이드바 주입 및 단축키 설정
@@ -322,7 +322,7 @@ async function init(): Promise<void> {
       for (let retry = 0; retry < 3; retry++) {
         await new Promise((r) => setTimeout(r, 250));
         if (scraper.prepareContent) {
-          scraper.prepareContent();
+          await scraper.prepareContent();
         }
         if (getTargetParagraphs().length > 0) {
           setupParagraphInteraction();
