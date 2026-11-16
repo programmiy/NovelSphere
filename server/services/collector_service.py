@@ -4,13 +4,14 @@ collector_service.py: 검열 회피 및 수동 번역용 원문 전용 소설 �
 Gemini API 호출 없이 원문(original)만 웹소설 사이트에서 초고속 크롤링하여
 translations 테이블에 번역문(translated="") 빈칸 상태로 안전하게 저장합니다.
 - 지원 사이트: 소설가가 되자/녹턴(성인인증 쿠키 포함), 카쿠요무, 노벨업, 하멜른, 알파폴리스 등
-- 12화마다 120초(2분) 안전 쿨다운 적용으로 웹사이트 IP 차단 원천 방지
+- 30화마다 30초 안전 쿨다운 적용 및 회차 간 1.2초 지연으로 웹사이트 IP 차단 원천 방지
 - 기저장 회차 0초 스킵 (A안)
 - 수집된 소설은 ManualTranslationNovel 레지스트리에 자동 등록되어 빈칸 감지기 및 복원센터 예외 처리
 - SSE 실시간 이벤트 스트림으로 진행률, 로그, 쿨다운 타이머 브로드캐스트
 """
 
 import asyncio
+from contextlib import nullcontext
 import json
 import logging
 import re
@@ -477,15 +478,20 @@ def _split_br_html_to_paragraphs(raw_html: str) -> List[Dict[str, str]]:
     return paragraphs
 
 
-def fetch_episode_paragraphs(ep_url: str) -> Tuple[str, List[Dict[str, str]]]:
+def fetch_episode_paragraphs(
+    ep_url: str,
+    session: Optional[requests.Session] = None,
+) -> Tuple[str, List[Dict[str, str]]]:
     """
     회차 웹페이지에서 회차 제목 및 문단 목록([{pid, text}])을 추출합니다.
+    session이 전달되면 Keep-Alive 연결을 재사용하고, 없으면 단발 요청/세션을 사용합니다.
     """
     cookies = _get_request_cookies(ep_url)
     is_alphapolis = "alphapolis.co.jp" in ep_url.lower()
 
     if is_alphapolis:
-        with requests.Session() as sess:
+        session_ctx = nullcontext(session) if session is not None else requests.Session()
+        with session_ctx as sess:
             resp = sess.get(ep_url, headers=DEFAULT_HEADERS, cookies=cookies, timeout=20)
             resp.raise_for_status()
             resp.encoding = resp.apparent_encoding
@@ -507,7 +513,8 @@ def fetch_episode_paragraphs(ep_url: str) -> Tuple[str, List[Dict[str, str]]]:
                         return ep_title, paragraphs
                     return ep_title, _split_br_html_to_paragraphs(ajax_html)
     else:
-        resp = requests.get(ep_url, headers=DEFAULT_HEADERS, cookies=cookies, timeout=20)
+        getter = session.get if session is not None else requests.get
+        resp = getter(ep_url, headers=DEFAULT_HEADERS, cookies=cookies, timeout=20)
         resp.raise_for_status()
         resp.encoding = resp.apparent_encoding
         soup = BeautifulSoup(resp.text, 'html.parser')
@@ -567,8 +574,8 @@ class RawCollectorRunner:
     """
     원문 전용 수집기 백그라운드 엔진.
     - 단일 인스턴스로 동작하여 동시 충돌 방지
-    - 회차당 2.5초 지연
-    - 12화마다 120초(2분) 안전 쿨다운 휴식
+    - 회차당 1.2초 지연 및 Session Keep-Alive 재사용
+    - 30화마다 30초 안전 쿨다운 휴식
     - 이미 저장된 회차 0초 스킵 (A안)
     - ManualTranslationNovel 자동 등록
     """
@@ -653,9 +660,9 @@ class RawCollectorRunner:
         self,
         novel_url: str,
         custom_folder_name: Optional[str] = None,
-        delay_sec: float = 2.5,
-        batch_size: int = 12,
-        rest_sec: int = 120,
+        delay_sec: float = 1.2,
+        batch_size: int = 30,
+        rest_sec: int = 30,
         skip_existing: bool = True
     ) -> Dict[str, Any]:
         """백그라운드 스레드에서 수집 작업을 시작합니다."""
@@ -736,98 +743,99 @@ class RawCollectorRunner:
 
             consecutive_collected = 0
 
-            # 3. 순차 회차 수집 루프
-            for idx, ep in enumerate(episodes, 1):
-                if self.stop_requested:
-                    with self.lock:
-                        self.status = "stopped"
-                    self._log("⏹️ 원문 수집 작업이 안전하게 중지되었습니다.")
-                    self._broadcast("stopped", {"message": "수집 중지됨"})
-                    return
-
-                ep_url = ep["url"]
-                ep_title = ep["title"]
-
-                # A안: 이미 존재하는 회차는 0초 스킵
-                if skip_existing and (ep_url in existing_urls or ep_url.rstrip('/') in existing_urls):
-                    with self.lock:
-                        self.skipped_episodes += 1
-                    self._broadcast("skip", {"message": f"제 {idx}화 건너뜀 (이미 저장됨)"})
-                    continue
-
-                with self.lock:
-                    self.current_episode_title = ep_title
-
-                self._log(f"📥 [{idx}/{len(episodes)}] 제 {idx}화 '{ep_title}' 원문 수집 중...")
-                self._broadcast("fetching", {"current_index": idx, "episode_title": ep_title})
-
-                try:
-                    scraped_title, paragraphs = fetch_episode_paragraphs(ep_url)
-                    save_title = scraped_title or ep_title
-
-                    # translations 테이블에 원문 저장 및 번역문 빈칸("")으로 일괄 적재
-                    # 기존 레코드 제거 후 신규 적재 (단락 순서 정돈)
-                    db.query(Translation).filter_by(url=ep_url).delete()
-
-                    now_ts = int(time.time())
-                    for p_item in paragraphs:
-                        rec = Translation(
-                            url=ep_url,
-                            pid=p_item["pid"],
-                            original=p_item["text"],
-                            translated="",  # 사용자 지정 빈칸 유지!
-                            timestamp=0,  # 검열 소설 원문은 통계(오늘 번역 등)에서 영구 제외
-                            updated_at=now_ts,
-                            folderName=folder_name,
-                            title=save_title,
-                            toc_sort_order=ep["sort_order"]
-                        )
-                        db.add(rec)
-
-                    db.commit()
-
-                    with self.lock:
-                        self.completed_episodes += 1
-                        self.saved_paragraphs_count += len(paragraphs)
-                        consecutive_collected += 1
-
-                    self._log(f"✅ 제 {idx}화 저장 완료 ({len(paragraphs)}문단, 번역문 빈칸 유지)")
-                    self._broadcast("saved", {"current_index": idx, "paragraphs": len(paragraphs)})
-
-                except Exception as ex:
-                    db.rollback()
-                    self._log(f"⚠️ 제 {idx}화 수집 오류 ({ep_url}): {ex}")
-                    self._broadcast("error_item", {"current_index": idx, "error": str(ex)})
-
-                # 4. 12화 수집 시 120초(2분) 안전 쿨다운 휴식 부여
-                if consecutive_collected > 0 and consecutive_collected % batch_size == 0:
-                    with self.lock:
-                        self.status = "resting"
-                    self._log(f"☕ [안전 쿨다운] {batch_size}개 회차 수집 완료. 사이트 차단 방지를 위해 {rest_sec}초간 휴식합니다...")
-
-                    for remaining in range(rest_sec, 0, -1):
-                        if self.stop_requested:
-                            break
-                        with self.lock:
-                            self.rest_remaining_seconds = remaining
-                        self._broadcast("resting", {"remaining_sec": remaining})
-                        time.sleep(1)
-
-                    with self.lock:
-                        self.rest_remaining_seconds = 0
-                        self.status = "running"
-
+            # 3. 순차 회차 수집 루프 (HTTP Session Keep-Alive 연결 재사용)
+            with requests.Session() as http_session:
+                for idx, ep in enumerate(episodes, 1):
                     if self.stop_requested:
                         with self.lock:
                             self.status = "stopped"
-                        self._log("⏹️ 쿨다운 중 사용자에 의해 수집이 중지되었습니다.")
+                        self._log("⏹️ 원문 수집 작업이 안전하게 중지되었습니다.")
                         self._broadcast("stopped", {"message": "수집 중지됨"})
                         return
 
-                    self._log("⚡ 쿨다운 종료. 원문 수집을 재개합니다.")
-                else:
-                    # 일반 회차 간 2.5초 지연
-                    time.sleep(delay_sec)
+                    ep_url = ep["url"]
+                    ep_title = ep["title"]
+
+                    # A안: 이미 존재하는 회차는 0초 스킵
+                    if skip_existing and (ep_url in existing_urls or ep_url.rstrip('/') in existing_urls):
+                        with self.lock:
+                            self.skipped_episodes += 1
+                        self._broadcast("skip", {"message": f"제 {idx}화 건너뜀 (이미 저장됨)"})
+                        continue
+
+                    with self.lock:
+                        self.current_episode_title = ep_title
+
+                    self._log(f"📥 [{idx}/{len(episodes)}] 제 {idx}화 '{ep_title}' 원문 수집 중...")
+                    self._broadcast("fetching", {"current_index": idx, "episode_title": ep_title})
+
+                    try:
+                        scraped_title, paragraphs = fetch_episode_paragraphs(ep_url, session=http_session)
+                        save_title = scraped_title or ep_title
+
+                        # translations 테이블에 원문 저장 및 번역문 빈칸("")으로 일괄 적재
+                        # 기존 레코드 제거 후 신규 적재 (단락 순서 정돈)
+                        db.query(Translation).filter_by(url=ep_url).delete()
+
+                        now_ts = int(time.time())
+                        for p_item in paragraphs:
+                            rec = Translation(
+                                url=ep_url,
+                                pid=p_item["pid"],
+                                original=p_item["text"],
+                                translated="",  # 사용자 지정 빈칸 유지!
+                                timestamp=0,  # 검열 소설 원문은 통계(오늘 번역 등)에서 영구 제외
+                                updated_at=now_ts,
+                                folderName=folder_name,
+                                title=save_title,
+                                toc_sort_order=ep["sort_order"]
+                            )
+                            db.add(rec)
+
+                        db.commit()
+
+                        with self.lock:
+                            self.completed_episodes += 1
+                            self.saved_paragraphs_count += len(paragraphs)
+                            consecutive_collected += 1
+
+                        self._log(f"✅ 제 {idx}화 저장 완료 ({len(paragraphs)}문단, 번역문 빈칸 유지)")
+                        self._broadcast("saved", {"current_index": idx, "paragraphs": len(paragraphs)})
+
+                    except Exception as ex:
+                        db.rollback()
+                        self._log(f"⚠️ 제 {idx}화 수집 오류 ({ep_url}): {ex}")
+                        self._broadcast("error_item", {"current_index": idx, "error": str(ex)})
+
+                    # 4. batch_size(기본 30화) 수집 시 rest_sec(기본 30초) 안전 쿨다운 휴식 부여
+                    if batch_size > 0 and consecutive_collected > 0 and consecutive_collected % batch_size == 0:
+                        with self.lock:
+                            self.status = "resting"
+                        self._log(f"☕ [안전 쿨다운] {batch_size}개 회차 수집 완료. 사이트 차단 방지를 위해 {rest_sec}초간 휴식합니다...")
+
+                        for remaining in range(rest_sec, 0, -1):
+                            if self.stop_requested:
+                                break
+                            with self.lock:
+                                self.rest_remaining_seconds = remaining
+                            self._broadcast("resting", {"remaining_sec": remaining})
+                            time.sleep(1)
+
+                        with self.lock:
+                            self.rest_remaining_seconds = 0
+                            self.status = "running"
+
+                        if self.stop_requested:
+                            with self.lock:
+                                self.status = "stopped"
+                            self._log("⏹️ 쿨다운 중 사용자에 의해 수집이 중지되었습니다.")
+                            self._broadcast("stopped", {"message": "수집 중지됨"})
+                            return
+
+                        self._log("⚡ 쿨다운 종료. 원문 수집을 재개합니다.")
+                    else:
+                        # 일반 회차 간 지연 (기본 1.2초)
+                        time.sleep(delay_sec)
 
             with self.lock:
                 self.status = "completed"

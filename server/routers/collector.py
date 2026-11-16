@@ -1,7 +1,7 @@
 """
 collector.py: 원문 전용 수집기 및 수동 번역 스튜디오 라우터.
 - 소설 목차 분석 및 백그라운드 수집 제어
-- SSE 실시간 진행률 및 120초 쿨다운 스트림
+- SSE 실시간 진행률 및 30초 쿨다운 스트림
 - 수집 소설 목록 및 회차별 원문/수동 번역문 조회
 - 수동 번역 저장 시 미분류 보관함 격리 원천 차단 및 서재 검수완료(✅ 검수완료) 자동 승격
 """
@@ -40,9 +40,9 @@ class StartRequest(BaseModel):
     url: str
     custom_folder_name: Optional[str] = None
     folder_name: Optional[str] = None
-    delay_sec: float = 2.5
-    batch_size: int = 12
-    rest_sec: int = 120
+    delay_sec: float = 1.2
+    batch_size: int = 30
+    rest_sec: int = 30
     skip_existing: bool = True
 
 

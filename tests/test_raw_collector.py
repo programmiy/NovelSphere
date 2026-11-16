@@ -491,3 +491,54 @@ def test_raw_collector_long_title_ui_overflow_guards(client):
     assert "#hdProgressEpText" in html
     assert "max-width: 0; width: 100%;" in html
 
+
+def test_raw_collector_speed_tuning_and_session_keep_alive(client):
+    """원문 수집기 권장 속도 설정(1.2초 · 30화 · 30초) 및 Session Keep-Alive 재사용 검증"""
+    import inspect
+    from server.routers.collector import StartRequest
+    from server.services.collector_service import raw_collector
+
+    # 1. StartRequest 및 RawCollectorRunner 기본값 확인
+    req = StartRequest(url="https://ncode.syosetu.com/n1234/")
+    assert req.delay_sec == 1.2
+    assert req.batch_size == 30
+    assert req.rest_sec == 30
+
+    sig = inspect.signature(raw_collector.start_collection)
+    assert sig.parameters["delay_sec"].default == 1.2
+    assert sig.parameters["batch_size"].default == 30
+    assert sig.parameters["rest_sec"].default == 30
+
+    # 2. Session Keep-Alive 전달 시 session.get 사용 검증
+    mock_session = MagicMock()
+    mock_resp = MagicMock()
+    mock_resp.text = """
+    <html>
+      <body>
+        <div class="p-novel__title">제 1화 Keep-Alive</div>
+        <div class="p-novel__body">
+          <p id="L1">テスト本文です。</p>
+        </div>
+      </body>
+    </html>
+    """
+    mock_resp.apparent_encoding = "utf-8"
+    mock_resp.raise_for_status = MagicMock()
+    mock_session.get.return_value = mock_resp
+
+    ep_title, paragraphs = fetch_episode_paragraphs(
+        "https://ncode.syosetu.com/n1234/1/",
+        session=mock_session,
+    )
+    assert mock_session.get.called is True
+    assert ep_title == "제 1화 Keep-Alive"
+    assert len(paragraphs) == 1
+    assert paragraphs[0]["text"] == "テスト本文です。"
+
+    # 3. 대시보드 UI 정책 안내 문구 반영 확인
+    res = client.get("/raw_collector")
+    assert res.status_code == 200
+    assert "1.2초 간격 · 30화마다 30초 쿨다운" in res.text
+    assert "연속 30화 수집을 완료하여" in res.text
+
+
