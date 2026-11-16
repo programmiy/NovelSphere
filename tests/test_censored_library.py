@@ -223,8 +223,12 @@ def test_web_library_and_admin_censored_shelf_markers():
         mob_html = f.read()
     with open("server/static/library_mobile.js", "r", encoding="utf-8") as f:
         mob_js = f.read()
+    with open("server/templates/admin.html", "r", encoding="utf-8") as f:
+        admin_html = f.read()
     with open("server/static/admin/admin-tree.js", "r", encoding="utf-8") as f:
         admin_js = f.read()
+    with open("server/static/admin/admin-state.js", "r", encoding="utf-8") as f:
+        admin_state_js = f.read()
 
     assert 'data-status="censored"' in pc_html
     assert 'id="toggle-censored-library-btn"' in pc_html
@@ -241,6 +245,12 @@ def test_web_library_and_admin_censored_shelf_markers():
     assert "!b.is_censored" in mob_js
     assert "/censored" in mob_js
 
-    assert "__censored_only__" in admin_js
-    assert "__normal_only__" in admin_js
+    assert "__censored_only__" not in admin_html
+    assert "__normal_only__" not in admin_html
+    assert "__censored_only__" not in admin_js
+    assert "__normal_only__" not in admin_js
+    assert "censored-novels-toggle-bar" in admin_js
+    assert "censored-novels-group-body" in admin_js
+    assert "censored-bar-toggle-pill" in admin_js
     assert "toggle-folder-censored-btn" in admin_js
+    assert "isCensoredSectionExpanded" in admin_state_js

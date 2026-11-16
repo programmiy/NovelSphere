@@ -33,9 +33,10 @@ PC 번역관리 페이지(`/admin`)에서 검열/수동 번역(`ManualTranslatio
   - 상단 헤더 빠른 전환 버튼(`#toggle-censored-library-btn`), 상태 탭(`🛡️ 검열 서재`, `data-status="censored"`), 헤더 모드 배지(`#libraryModeHeaderBadge`)를 추가했습니다.
   - `updateStatsBar()`, `getFilteredAndSortedBooks()`, `renderHeroContinueReading()`, `renderTagFilters()`에서 일반 서재(`!b.is_censored`)와 검열 서재(`Boolean(b.is_censored)`)를 완전히 분리해, 일반 서재 통계/게이지/이어보기 Hero/태그 바에 검열 소설이 노출되지 않도록 처리했습니다.
   - 책 설정 모달에 `#book-is-censored-toggle` 스위치를 추가해 `/api/books/{folder_name}/censored`와 연동했습니다.
-- **PC 번역관리 (`/admin`, `server/templates/admin.html`, `server/static/admin/admin-tree.js`, `server/static/admin.css`)**:
-  - `#folderFilterDropdown`에 `📚 일반 소설만 보기 (검열 제외)`(`__normal_only__`) 및 `🛡️ 검열 소설만 모아보기`(`__censored_only__`) 필터 옵션을 추가했습니다.
-  - 각 소설 폴더 헤더에 `🛡️ 검열 분류` / `🛡️ 검열 해제`(`.toggle-folder-censored-btn`) 원클릭 전환 버튼을 추가해 번역관리 페이지에서 바로 검열 서재로 분류·해제할 수 있습니다.
+- **PC 번역관리 (`/admin`, `server/templates/admin.html`, `server/static/admin/admin-state.js`, `server/static/admin/admin-tree.js`, `server/static/admin.css`)**:
+  - 별도 서재/드롭다운 분리(`__normal_only__`/`__censored_only__`) 대신, 검열 소설들을 한곳에 모아 보여주는 접이식 토글바 섹션(`.censored-novels-master-section` > `.censored-novels-toggle-bar` + `.censored-novels-group-body`)을 추가했습니다 (`state.isCensoredSectionExpanded` 기본 `false` OFF 상태, 클릭 시 `ON/OFF` 토글).
+  - 토글바 헤더에 작품/회차/단락 집계 배지 및 검색 일치 표시등을 제공하고, 검색 결과 점프(`jumpToMatchingNovel`) 또는 드롭다운 직접 선택 시 검열 토글바를 자동 전개합니다.
+  - 각 소설 폴더 헤더에 `🛡️ 검열 분류` / `🛡️ 검열 해제`(`.toggle-folder-censored-btn`) 원클릭 전환 버튼을 유지해 즉시 보관함으로 모으거나 일반 목록으로 복원할 수 있습니다.
 
 ### 2.3 모바일 웹 서재 (`/m`, `server/templates/library_mobile.html`, `server/static/library_mobile.js`, `server/static/library_mobile.css`)
 - 상단 가로 스크롤 통계 스트립(`#mStatsStrip`)에 `🛡️ 검열 서재` 칩(`#mTabCensoredBooks`, `#statCensoredBooks`)을 추가하고, 일반 칩·Hero 배너·태그 필터·목록에서 검열 소설을 완전 분리했습니다.
@@ -56,9 +57,9 @@ PC 번역관리 페이지(`/admin`)에서 검열/수동 번역(`ManualTranslatio
 
 ## 3. 검증 결과 (`venv` 사용)
 
-1. `.\venv\Scripts\pytest.exe tests/test_censored_library.py tests/test_snapshot_sync.py -v` → **4 passed**
-2. `.\venv\Scripts\pytest.exe tests/test_censored_library.py tests/test_sync_router.py tests/test_raw_collector.py -v` → **17 passed**
-3. `.\venv\Scripts\ruff.exe check server/ tests/test_censored_library.py` → **All checks passed!**
+1. `.\venv\Scripts\pytest.exe tests/test_censored_library.py -v` → **3 passed** (토글바 반영 이후 재검증; 직전 전체 조합: `tests/test_censored_library.py tests/test_snapshot_sync.py` 4 passed, `tests/test_censored_library.py tests/test_sync_router.py tests/test_raw_collector.py` 17 passed)
+2. `.\venv\Scripts\pytest.exe tests/test_app_release.py -v` → **7 passed**
+3. `.\venv\Scripts\ruff.exe check server/ tests/test_censored_library.py` → **All checks passed!** (`admin-state.js` / `admin-tree.js` `node --check` 구문 검사 통과)
 4. `mobile_app` `flutter test` → **44 passed (All tests passed!)** (`censoredOnly` 하위 필터 조합 포함)
 5. `mobile_app` `flutter analyze --no-pub` → **No issues found!**
 6. `.\venv\Scripts\pytest.exe tests/test_book_toc_order.py -v` → **3 passed**

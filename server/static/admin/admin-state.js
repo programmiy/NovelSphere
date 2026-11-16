@@ -25,6 +25,7 @@ export const state = {
     isLoading: false,
     isFindingEmpty: false,
     isCleanupQueue: false,
+    isCensoredSectionExpanded: false,
     currentAbnormalFilter: 'all',
     activeTargetInput: null,
     currentSearch: '',

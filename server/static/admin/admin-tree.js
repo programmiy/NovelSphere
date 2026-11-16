@@ -218,11 +218,7 @@ function populateFolderDropdowns(folders) {
 
     if (dom.folderFilterDropdown) {
         const currentValue = dom.folderFilterDropdown.value; // Preserve selection
-        dom.folderFilterDropdown.innerHTML = `
-            <option value="">📁 모든 폴더</option>
-            <option value="__normal_only__">📚 일반 소설만 보기 (검열 제외)</option>
-            <option value="__censored_only__">🛡️ 검열 소설만 모아보기</option>
-        `;
+        dom.folderFilterDropdown.innerHTML = '<option value="">📁 모든 폴더</option>';
         folders.forEach(folder => {
             const censorLabel = folder.is_censored ? ' [🛡️검열]' : '';
             const option = `<option value="${escapeHtml(folder.name)}">${escapeHtml(folder.name)}${censorLabel}</option>`;
@@ -237,21 +233,26 @@ function populateFolderDropdowns(folders) {
 function renderGroupedHistory(dataToRender, selectedFolder = '') {
     dom.historyContainer.innerHTML = '';
     const fragment = document.createDocumentFragment();
+    const normalFragment = document.createDocumentFragment();
+    const censoredFragment = document.createDocumentFragment();
     sortableInstances = []; // Clear instances on re-render
-    const matchedFolders = [];
+    const normalMatchedFolders = [];
+    const censoredMatchedFolders = [];
     const censoredFolderSet = new Set(
         (state.allFolders || []).filter(f => f.is_censored).map(f => f.name)
     );
-    
+
     let folderNames = Array.from(new Set([...state.allFolders.map(f => f.name), ...Object.keys(dataToRender)])).sort();
 
-    if (selectedFolder === '__normal_only__') {
-        folderNames = folderNames.filter(f => !censoredFolderSet.has(f));
-    } else if (selectedFolder === '__censored_only__') {
-        folderNames = folderNames.filter(f => censoredFolderSet.has(f));
-    } else if (selectedFolder && selectedFolder !== '__all__') {
+    if (selectedFolder && selectedFolder !== '__all__') {
         folderNames = folderNames.filter(f => f === selectedFolder);
     }
+
+    let censoredNovelCount = 0;
+    let censoredEpisodeCount = 0;
+    let censoredParagraphCount = 0;
+    let censoredMatchNovels = 0;
+    let censoredMatchParagraphs = 0;
 
     for (const folderName of folderNames) {
         const urlGroups = dataToRender[folderName] || []; // This is now an array of urlGroup objects
@@ -266,11 +267,10 @@ function renderGroupedHistory(dataToRender, selectedFolder = '') {
         for (const urlGroup of urlGroups) {
             const url = urlGroup.url;
             const translations = urlGroup.items || [];
-            const sortOrder = urlGroup.sort_order;
 
-            let filteredTranslations = translations.filter(t => {
-                const matchesSearch = !state.currentSearch || 
-                    (t.original && t.original.toLowerCase().includes(state.currentSearch)) || 
+            const filteredTranslations = translations.filter(t => {
+                const matchesSearch = !state.currentSearch ||
+                    (t.original && t.original.toLowerCase().includes(state.currentSearch)) ||
                     (t.translated && t.translated.toLowerCase().includes(state.currentSearch));
                 if (!matchesSearch) return false;
 
@@ -340,29 +340,29 @@ function renderGroupedHistory(dataToRender, selectedFolder = '') {
 
         // [사용자 요구사항] 검색 시에도 소설 폴더를 자동으로 펼치지 않고 접힘(isFolderCollapsed = true) 상태를 강제 유지하여 렉을 방지.
         // 회차 목록을 펼치는 대신, 검색 결과가 있는 소설 헤더에 네온 표시등(novel-match-lamp)을 띄워 사용자가 직접 펼치도록 유도합니다.
-        let isFolderCollapsed = true;
-        if (
-            selectedFolder &&
-            selectedFolder !== '__all__' &&
-            selectedFolder !== '__normal_only__' &&
-            selectedFolder !== '__censored_only__'
-        ) {
-            isFolderCollapsed = false;
-        } else {
-            isFolderCollapsed = true;
-        }
+        const isFolderCollapsed = !(selectedFolder && selectedFolder !== '__all__');
 
         const hasSearchMatches = Boolean(state.currentSearch && totalTranslationsInFolder > 0);
         const isSearchNoMatch = Boolean(state.currentSearch && totalTranslationsInFolder === 0);
 
+        const folderMeta = state.allFolders && state.allFolders.find(f => f.name === folderName);
+        const isCensored = Boolean((folderMeta && folderMeta.is_censored) || censoredFolderSet.has(folderName));
+
         if (hasSearchMatches) {
             folderContainer.classList.add('has-search-matches');
-            matchedFolders.push({
+            const matchEntry = {
                 folderName: folderName,
                 element: folderContainer,
                 matchCount: totalTranslationsInFolder,
                 episodeCount: validEpisodeCount
-            });
+            };
+            if (isCensored) {
+                censoredMatchedFolders.push(matchEntry);
+                censoredMatchNovels++;
+                censoredMatchParagraphs += totalTranslationsInFolder;
+            } else {
+                normalMatchedFolders.push(matchEntry);
+            }
         } else if (isSearchNoMatch) {
             folderContainer.classList.add('no-search-matches');
         }
@@ -380,10 +380,8 @@ function renderGroupedHistory(dataToRender, selectedFolder = '') {
             <span class="folder-stats-badge">${validEpisodeCount}개 회차 / ${totalTranslationsInFolder.toLocaleString()}개 단락</span>
         `;
 
-        const folderMeta = state.allFolders && state.allFolders.find(f => f.name === folderName);
-        const isCensored = Boolean(folderMeta && folderMeta.is_censored);
-        const censoredBadgeHtml = isCensored 
-            ? '<span class="folder-censorship-badge" title="검열 회피 / 수동 초벌 소설 (모든 통계에서 영구 제외 · 별도 검열 서재 표시)">🛡️ 검열</span>' 
+        const censoredBadgeHtml = isCensored
+            ? '<span class="folder-censorship-badge" title="검열 회피 / 수동 초벌 소설 (모든 통계에서 영구 제외 · 별도 검열 서재 표시)">🛡️ 검열</span>'
             : '';
         const censorToggleBtnHtml = folderName !== '미분류'
             ? `<button type="button" class="btn btn-outline btn-sm toggle-folder-censored-btn ${isCensored ? 'is-censored' : ''}" data-folder-name="${escapeHtml(folderName)}" data-censored="${isCensored ? '1' : '0'}" title="${isCensored ? '검열 서재 분류 해제 (일반 서재로 복원)' : '검열 소설로 분류 (별도 검열 서재로 이동)'}">${isCensored ? '🛡️ 검열 해제' : '🛡️ 검열 분류'}</button>`
@@ -412,10 +410,50 @@ function renderGroupedHistory(dataToRender, selectedFolder = '') {
                 ${urlGroupsHtml || '<div class="empty-folder-notice">번역된 회차가 없습니다.</div>'}
             </div>
         `;
-        fragment.appendChild(folderContainer);
+
+        if (isCensored) {
+            censoredNovelCount++;
+            censoredEpisodeCount += validEpisodeCount;
+            censoredParagraphCount += totalTranslationsInFolder;
+            censoredFragment.appendChild(folderContainer);
+        } else {
+            normalFragment.appendChild(folderContainer);
+        }
     }
+
+    if (censoredNovelCount > 0) {
+        const hasDirectlySelectedCensored = Boolean(
+            selectedFolder && selectedFolder !== '__all__' && censoredFolderSet.has(selectedFolder)
+        );
+        const isExpanded = Boolean(state.isCensoredSectionExpanded || hasDirectlySelectedCensored);
+        const censoredMatchLampHtml = censoredMatchNovels > 0 ? `
+            <span class="novel-match-lamp" title="검열 소설 ${censoredMatchNovels}개 작품에서 ${censoredMatchParagraphs.toLocaleString()}개 일치 단락 발견">
+                <span class="match-pulse-dot"></span>
+                <span class="match-lamp-text">일치 ${censoredMatchParagraphs.toLocaleString()}단락 (${censoredMatchNovels}작품)</span>
+            </span>
+        ` : '';
+
+        const masterSection = document.createElement('div');
+        masterSection.className = 'censored-novels-master-section';
+        masterSection.innerHTML = `
+            <div class="censored-novels-toggle-bar" role="button" tabindex="0" aria-expanded="${isExpanded ? 'true' : 'false'}" title="클릭하여 검열 소설 목록 보기 ON/OFF 전환">
+                <div class="censored-bar-left">
+                    <span class="censored-toggle-arrow material-icons ${isExpanded ? '' : 'collapsed'}">${isExpanded ? 'expand_more' : 'chevron_right'}</span>
+                    <span class="censored-bar-title">🛡️ 검열 소설 보관함</span>
+                    <span class="censored-bar-count-badge">${censoredNovelCount.toLocaleString()}작품 · ${censoredEpisodeCount.toLocaleString()}화 · ${censoredParagraphCount.toLocaleString()}단락</span>
+                    ${censoredMatchLampHtml}
+                </div>
+                <span class="censored-bar-toggle-pill ${isExpanded ? 'is-on' : 'is-off'}">${isExpanded ? 'ON · 목록 접기 ▲' : 'OFF · 목록 펼치기 ▼'}</span>
+            </div>
+            <div class="censored-novels-group-body ${isExpanded ? '' : 'collapsed'}"></div>
+        `;
+        masterSection.querySelector('.censored-novels-group-body').appendChild(censoredFragment);
+        fragment.appendChild(masterSection);
+    }
+
+    fragment.appendChild(normalFragment);
     dom.historyContainer.appendChild(fragment);
-    updateSearchJumpUI(matchedFolders);
+    updateSearchJumpUI([...censoredMatchedFolders, ...normalMatchedFolders]);
 }
 
 function updateSearchJumpUI(matchedFolders = []) {
@@ -461,6 +499,32 @@ function updateSearchJumpUI(matchedFolders = []) {
     }
 }
 
+function setCensoredSectionExpanded(masterSection, willExpand) {
+    if (!masterSection) return;
+    const toggleBar = masterSection.querySelector('.censored-novels-toggle-bar');
+    const body = masterSection.querySelector('.censored-novels-group-body');
+    const arrow = masterSection.querySelector('.censored-toggle-arrow');
+    const pill = masterSection.querySelector('.censored-bar-toggle-pill');
+
+    state.isCensoredSectionExpanded = Boolean(willExpand);
+
+    if (body) {
+        body.classList.toggle('collapsed', !willExpand);
+    }
+    if (toggleBar) {
+        toggleBar.setAttribute('aria-expanded', willExpand ? 'true' : 'false');
+    }
+    if (arrow) {
+        arrow.classList.toggle('collapsed', !willExpand);
+        arrow.textContent = willExpand ? 'expand_more' : 'chevron_right';
+    }
+    if (pill) {
+        pill.classList.toggle('is-on', willExpand);
+        pill.classList.toggle('is-off', !willExpand);
+        pill.textContent = willExpand ? 'ON · 목록 접기 ▲' : 'OFF · 목록 펼치기 ▼';
+    }
+}
+
 function jumpToMatchingNovel(targetIndex = 0) {
     const matched = state.matchedFolders || [];
     if (!matched || matched.length === 0) {
@@ -484,6 +548,12 @@ function jumpToMatchingNovel(targetIndex = 0) {
     state.currentMatchFolderIndex = nextIndex;
     const targetFolder = matched[nextIndex];
     if (!targetFolder || !targetFolder.element) return;
+
+    // 이동 대상 소설이 접힌 검열 소설 보관함 내부에 있다면 자동으로 펼침
+    const parentBody = targetFolder.element.closest('.censored-novels-group-body.collapsed');
+    if (parentBody) {
+        setCensoredSectionExpanded(parentBody.closest('.censored-novels-master-section'), true);
+    }
 
     // 검색 점프 시에도 폴더를 자동 전개하지 않고 접힌 채로 헤더 하이라이트 안내 (렉 방지)
 
@@ -753,6 +823,16 @@ async function handleHistoryClick(e) {
 
     // Ignore clicks on checkboxes, they are handled by a different listener
     if (target.matches('input[type="checkbox"]')) {
+        return;
+    }
+
+    // 0. Handle Censored Novels Section Master Toggle Bar (ON/OFF)
+    const censoredToggleBar = target.closest('.censored-novels-toggle-bar');
+    if (censoredToggleBar) {
+        const masterSection = censoredToggleBar.closest('.censored-novels-master-section');
+        const body = masterSection?.querySelector('.censored-novels-group-body');
+        const willExpand = body ? body.classList.contains('collapsed') : !state.isCensoredSectionExpanded;
+        setCensoredSectionExpanded(masterSection, willExpand);
         return;
     }
 
