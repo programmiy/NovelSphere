@@ -34,6 +34,7 @@
             display: flex;
             flex-direction: column;
             min-height: 100vh;
+            overflow-x: hidden;
         }
 
         .collector-navbar {
@@ -101,6 +102,7 @@
             margin: 20px auto;
             padding: 0 20px;
             width: calc(100% - 40px);
+            min-width: 0;
             box-sizing: border-box;
             flex: 1;
         }
@@ -118,6 +120,9 @@
             border-radius: 10px;
             padding: 20px;
             margin-bottom: 20px;
+            min-width: 0;
+            max-width: 100%;
+            box-sizing: border-box;
             box-shadow: 0 6px 20px rgba(0,0,0,0.3);
         }
 
@@ -125,6 +130,9 @@
             display: flex;
             align-items: center;
             justify-content: space-between;
+            gap: 12px;
+            flex-wrap: wrap;
+            min-width: 0;
             margin-bottom: 16px;
             border-bottom: 1px solid rgba(255,255,255,0.06);
             padding-bottom: 12px;
@@ -144,9 +152,14 @@
             display: flex;
             gap: 12px;
             margin-bottom: 14px;
+            min-width: 0;
+            width: 100%;
         }
         .text-input {
             flex: 1;
+            min-width: 0;
+            max-width: 100%;
+            box-sizing: border-box;
             background: var(--code-bg);
             border: 1px solid var(--border-color);
             border-radius: 6px;
@@ -155,6 +168,15 @@
             font-size: 14px;
             outline: none;
             transition: border 0.2s;
+        }
+        select.text-input {
+            width: 0;
+            flex: 1 1 0%;
+            min-width: 0;
+            max-width: 100%;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
         }
         .text-input:focus {
             border-color: var(--accent-cyan);
@@ -173,6 +195,8 @@
             display: flex;
             align-items: center;
             gap: 6px;
+            flex-shrink: 0;
+            white-space: nowrap;
             transition: all 0.2s ease;
         }
         .btn-action:hover {
@@ -194,6 +218,8 @@
             display: flex;
             gap: 10px;
             flex-wrap: wrap;
+            min-width: 0;
+            max-width: 100%;
             margin-top: 10px;
         }
         .badge-chip {
@@ -206,6 +232,25 @@
             display: inline-flex;
             align-items: center;
             gap: 6px;
+            max-width: 100%;
+            min-width: 0;
+            box-sizing: border-box;
+        }
+        #chipTitle {
+            max-width: 100%;
+            min-width: 0;
+            overflow: hidden;
+            white-space: nowrap;
+        }
+        #novelTitleText {
+            display: inline-block;
+            flex: 0 1 auto;
+            min-width: 0;
+            max-width: min(560px, 70vw);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            vertical-align: bottom;
         }
         .badge-chip strong {
             color: var(--text-main);
@@ -226,9 +271,25 @@
         .progress-header {
             display: flex;
             justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            min-width: 0;
             font-size: 13px;
             font-weight: 600;
             margin-bottom: 8px;
+        }
+        #progressEpisodeText,
+        #hdProgressEpText {
+            flex: 1;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        #progressPercentText,
+        #hdProgressPercentText {
+            flex-shrink: 0;
+            white-space: nowrap;
         }
         .progress-track {
             height: 14px;
@@ -501,10 +562,10 @@
         <div class="tab-pane" id="paneStudio">
             <!-- 상단 바: 소설 선택 및 바로가기 -->
             <div class="card" style="padding: 14px 20px; margin-bottom: 16px;">
-                <div style="display: flex; gap: 14px; align-items: center; justify-content: space-between; flex-wrap: wrap;">
-                    <div style="display: flex; gap: 10px; align-items: center; flex: 1; min-width: 300px;">
-                        <span class="material-icons" style="color: var(--accent-gold); font-size: 26px;">bolt</span>
-                        <select id="studioNovelSelect" class="text-input" style="flex: 1;" onchange="loadStudioEpisodes()">
+                <div style="display: flex; gap: 14px; align-items: center; justify-content: space-between; flex-wrap: wrap; min-width: 0; width: 100%;">
+                    <div style="display: flex; gap: 10px; align-items: center; flex: 1 1 300px; min-width: 0; max-width: 100%;">
+                        <span class="material-icons" style="color: var(--accent-gold); font-size: 26px; flex-shrink: 0;">bolt</span>
+                        <select id="studioNovelSelect" class="text-input" style="flex: 1 1 0%; min-width: 0; width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" onchange="loadStudioEpisodes()">
                             <option value="">소설을 선택하세요...</option>
                         </select>
                         <button class="btn-action" style="padding: 8px 14px;" onclick="loadStudioNovels()">
@@ -512,7 +573,7 @@
                         </button>
                     </div>
 
-                    <div style="display: flex; gap: 10px; align-items: center;">
+                    <div style="display: flex; gap: 10px; align-items: center; flex-shrink: 0;">
                         <a id="openAdminBtn" href="/admin" target="_blank" class="btn-action" style="background: rgba(229,185,95,0.15); border: 1px solid var(--accent-gold); color: var(--accent-gold); text-decoration: none; padding: 8px 16px; border-radius: 6px; font-weight: 600; display: flex; align-items: center; gap: 6px;">
                             <span class="material-icons" style="font-size: 18px;">auto_stories</span> 번역관리(/admin)에서 편집
                         </a>
@@ -586,7 +647,7 @@
 
                 <!-- 진행률 바 -->
                 <div class="progress-box" style="margin-bottom: 14px;">
-                    <div style="display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 6px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; min-width: 0; font-size: 12px; margin-bottom: 6px;">
                         <span id="hdProgressEpText" style="color: var(--text-main); font-weight: 600;">진행 대기 중</span>
                         <span id="hdProgressPercentText" style="color: var(--accent-cyan); font-weight: 700;">0.0%</span>
                     </div>
@@ -708,7 +769,12 @@
                 const newEpisodes = data.new_episodes ?? data.new_count ?? 0;
 
                 const titleEl = document.getElementById('novelTitleText');
-                if (titleEl) titleEl.textContent = novelTitle;
+                if (titleEl) {
+                    titleEl.textContent = novelTitle;
+                    titleEl.title = novelTitle;
+                }
+                const chipTitleEl = document.getElementById('chipTitle');
+                if (chipTitleEl) chipTitleEl.title = novelTitle;
                 const folderInput = document.getElementById('customFolderInput');
                 if (folderInput) folderInput.value = folderName;
                 const totalEl = document.getElementById('totalEpBadge');
@@ -854,10 +920,18 @@
             if (state.status === 'resting') {
                 if (cooldownAlert) cooldownAlert.style.display = 'flex';
                 if (cooldownTimerText) cooldownTimerText.textContent = `${state.rest_remaining_seconds}s`;
-                if (progressEpisodeText) progressEpisodeText.textContent = `⏳ 안전 쿨다운 휴식 중 (${state.rest_remaining_seconds}초 남음)`;
+                if (progressEpisodeText) {
+                    const text = `⏳ 안전 쿨다운 휴식 중 (${state.rest_remaining_seconds}초 남음)`;
+                    progressEpisodeText.textContent = text;
+                    progressEpisodeText.title = text;
+                }
             } else {
                 if (cooldownAlert) cooldownAlert.style.display = 'none';
-                if (progressEpisodeText) progressEpisodeText.textContent = state.current_episode_title ? `제 ${state.completed_episodes + state.skipped_episodes}화: ${state.current_episode_title}` : '진행 대기';
+                if (progressEpisodeText) {
+                    const text = state.current_episode_title ? `제 ${state.completed_episodes + state.skipped_episodes}화: ${state.current_episode_title}` : '진행 대기';
+                    progressEpisodeText.textContent = text;
+                    progressEpisodeText.title = text;
+                }
             }
 
             if (progressStatsText) {
@@ -908,7 +982,9 @@
                 for (const n of data.novels) {
                     const opt = document.createElement('option');
                     opt.value = n.folderName;
-                    opt.textContent = `${n.folderName} (${n.translation_percent}% 완료, ${n.total_episodes}화${n.is_book_reviewed ? ' ✅' : ''})`;
+                    const labelText = `${n.folderName} (${n.translation_percent}% 완료, ${n.total_episodes}화${n.is_book_reviewed ? ' ✅' : ''})`;
+                    opt.textContent = labelText;
+                    opt.title = labelText;
                     sel.appendChild(opt);
                 }
 
@@ -917,6 +993,8 @@
                 } else if (data.novels.length > 0) {
                     sel.value = data.novels[0].folderName;
                 }
+                const selectedOpt = sel.options[sel.selectedIndex];
+                sel.title = selectedOpt ? selectedOpt.textContent : '';
                 loadStudioEpisodes();
             } catch (err) {
                 console.error('소설 목록 로드 실패:', err);
@@ -924,7 +1002,10 @@
         }
 
         async function loadStudioEpisodes() {
-            const folder = document.getElementById('studioNovelSelect').value;
+            const sel = document.getElementById('studioNovelSelect');
+            const selectedOpt = sel.options[sel.selectedIndex];
+            sel.title = selectedOpt ? selectedOpt.textContent : '';
+            const folder = sel.value;
             const adminLink = document.getElementById('openAdminBtn');
             if (!folder) {
                 adminLink.href = '/admin';
@@ -975,8 +1056,8 @@
 
                     tr.innerHTML = `
                         <td style="padding: 10px 12px; color: var(--text-muted); white-space: nowrap;">${ep.sort_order || idx + 1}</td>
-                        <td style="padding: 10px 12px; font-weight: 500;">
-                            <div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width: 400px;" title="${escapeHtml(ep.title)}">
+                        <td style="padding: 10px 12px; font-weight: 500; max-width: 0; width: 100%;">
+                            <div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width: 100%;" title="${escapeHtml(ep.title)}">
                                 ${escapeHtml(ep.title)}
                             </div>
                         </td>
@@ -1119,12 +1200,20 @@
                 if (state.status === 'running') {
                     if (startBtn) startBtn.style.display = 'none';
                     if (stopBtn) stopBtn.style.display = 'inline-flex';
-                    if (epText) epText.textContent = `진행 중: [${state.processed_episodes}/${state.total_episodes}] ${state.current_episode_title || ''} (${state.total_paragraphs_translated}개 문단 완료)`;
+                    if (epText) {
+                        const text = `진행 중: [${state.processed_episodes}/${state.total_episodes}] ${state.current_episode_title || ''} (${state.total_paragraphs_translated}개 문단 완료)`;
+                        epText.textContent = text;
+                        epText.title = text;
+                    }
                 } else {
                     if (startBtn) startBtn.style.display = 'inline-flex';
                     if (stopBtn) stopBtn.style.display = 'none';
                     if (state.status === 'completed') {
-                        if (epText) epText.textContent = `🎉 초벌 번역 완료! (총 ${state.total_paragraphs_translated}개 문단 반영)`;
+                        if (epText) {
+                            const text = `🎉 초벌 번역 완료! (총 ${state.total_paragraphs_translated}개 문단 반영)`;
+                            epText.textContent = text;
+                            epText.title = text;
+                        }
                         if (hdPollTimer) {
                             clearInterval(hdPollTimer);
                             hdPollTimer = null;

@@ -467,3 +467,27 @@ def test_syosetu_toc_multipage_with_404_or_disabled_pager(mock_get):
     assert title_b == "다중 페이지 소설"
     assert len(eps_b) == 1
     assert eps_b[0]["title"] == "1화"
+
+
+def test_raw_collector_long_title_ui_overflow_guards(client):
+    """RAW NOVEL COLLECTOR 페이지에 긴 소설 제목 우측 오버플로우 방지 CSS/구조가 포함되는지 검증"""
+    res = client.get("/raw_collector")
+    assert res.status_code == 200
+    html = res.text
+
+    # 1. 전역 오버플로우 및 Flex/Select 축소 가드 확인
+    assert "overflow-x: hidden;" in html
+    assert "select.text-input" in html
+    assert "text-overflow: ellipsis;" in html
+    assert "min-width: 0;" in html
+    assert "flex-shrink: 0;" in html
+
+    # 2. 작품 제목 배지(#chipTitle / #novelTitleText), 소설 선택(#studioNovelSelect), 진행률 헤더 가드 확인
+    assert "#chipTitle" in html
+    assert "#novelTitleText" in html
+    assert 'id="studioNovelSelect"' in html
+    assert "flex: 1 1 0%; min-width: 0; width: 0; max-width: 100%;" in html
+    assert "#progressEpisodeText" in html
+    assert "#hdProgressEpText" in html
+    assert "max-width: 0; width: 100%;" in html
+
