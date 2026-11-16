@@ -45,11 +45,11 @@ PC 번역관리 페이지(`/admin`)에서 검열/수동 번역(`ManualTranslatio
 - **`models/book.dart` & `models/pending_upload.dart`**: `Book.isCensored` 필드 및 JSON/SQLite 매핑, 오프라인 `censored` 변경 큐 병합·요약(`PendingUploadSummary`)을 추가했습니다.
 - **`services/local_db_service.dart` & `services/sync_service.dart`**:
   - 로컬 `books` 테이블에 `is_censored INTEGER DEFAULT 0` 스키마 및 기존 DB 마이그레이션(`ALTER TABLE books ADD COLUMN is_censored INTEGER DEFAULT 0;`)을 추가했습니다.
-  - `buildBooksQueryFilter()` / `getBooks()`에서 일반 필터(`all`, `pinned`, `reading`, `unread`, `completed`, `hidden`)는 `COALESCE(is_censored, 0) = 0`, `censored` 필터는 `COALESCE(is_censored, 0) = 1 AND COALESCE(is_visible, 1) = 1`을 강제 분리했습니다.
+  - `buildBooksQueryFilter()` / `getBooks()`에 `censoredOnly` 파라미터를 도입해 일반 서재(`COALESCE(is_censored, 0) = 0`)와 검열 서재(`COALESCE(is_censored, 0) = 1`) 내부 각각에서 `all`, `pinned`, `reading`, `unread`, `completed`, `hidden` 하위 필터 및 검색이 독립적으로 동작하도록 분리했습니다.
   - `syncCensoredBooksFromPc()`, `getCensoredBookCount()`, `toggleCensoredBook()`, `updateBookCensoredOnServer()`를 구현하고 `/pull`·`/push`에 연결했습니다.
 - **`ui/library/library_screen.dart`**:
-  - **바형 스마트폰 UI**: 상단 헤더 `Icons.shield_rounded` 퀵 전환 아이콘·모드 부제목 표시, 필터 캡슐 바 `🛡️ 검열 서재 (N)` 칩, 그리드/리스트 카드 `🛡️ 검열` 배지를 추가했습니다.
-  - **태블릿(탭 S8) UI**: 좌측 사이드 네비게이션 레일 하단 `검열 서재 (N)` 원탭 버튼, 태블릿 필터 칩, 양장본 카드/와이드 리스트 배지, Hero 데스크 분리 조회를 반영했습니다.
+  - **바형 스마트폰 UI**: 기존 4개 하단 플로팅 네비게이션 독을 5개 탭(`서재 · 🛡️ 검열 서재 · 찾아바꾸기 · 검수 센터 · 설정`)으로 확장해 상단 방패 버튼/필터 칩 대신 하단 탭에서 일반↔검열 서재를 전환하도록 재구성했고, 상단 헤더 엠블럼/부제목(`🛡️ 검열 소설 별도 서재`)과 그리드/리스트 `🛡️ 검열` 배지를 연동했습니다.
+  - **태블릿(탭 S8) UI**: 좌측 메인 사이드 네비게이션 레일을 5대 탭(`전자책 서가 · 🛡️ 검열 서재 · 찾아바꾸기 · 검수 센터 · 설정`)으로 확장하고(`검열 서재` 권수 배지 포함), 각 서재 내 Hero 이어 읽기 데스크·통합 필터 칩·양장본 카드/와이드 리스트 배지가 선택된 탭(`_isCensoredTab`)에 따라 독립 표시됩니다.
   - 책 길게 누르기 액션 시트에 `검열 서재로 이동` / `일반 서재로 복원` 메뉴를 추가해 PC 서버 및 오프라인 큐와 즉시 연동됩니다.
 
 ---
@@ -59,6 +59,9 @@ PC 번역관리 페이지(`/admin`)에서 검열/수동 번역(`ManualTranslatio
 1. `.\venv\Scripts\pytest.exe tests/test_censored_library.py tests/test_snapshot_sync.py -v` → **4 passed**
 2. `.\venv\Scripts\pytest.exe tests/test_censored_library.py tests/test_sync_router.py tests/test_raw_collector.py -v` → **17 passed**
 3. `.\venv\Scripts\ruff.exe check server/ tests/test_censored_library.py` → **All checks passed!**
-4. `mobile_app` `flutter test` → **43 passed (All tests passed!)**
+4. `mobile_app` `flutter test` → **44 passed (All tests passed!)** (`censoredOnly` 하위 필터 조합 포함)
 5. `mobile_app` `flutter analyze --no-pub` → **No issues found!**
 6. `.\venv\Scripts\pytest.exe tests/test_book_toc_order.py -v` → **3 passed**
+7. **모바일 릴리즈 APK 빌드 & OTA 배포** (`v1.8.6+2026111601`):
+   - `.\venv\Scripts\python.exe .agents/skills/mobile-release-build/scripts/bump_and_build.py --version "1.8.6" --build-number "2026111601" --notes ... --build` 성공
+   - 산출물: `mobile_app\build\app\outputs\flutter-apk\app-release.apk`, `server\static\lanovel-reader-release.apk` (`27,677,111 bytes` / `26.39 MB`, `2026-11-17 00:06:47`) & Wi-Fi OTA SSE 업데이트 브로드캐스트 완료

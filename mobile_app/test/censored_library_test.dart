@@ -35,6 +35,24 @@ void main() {
       expect(q.whereSql, contains('folder_name LIKE ?'));
       expect(q.whereArgs, ['%검색어%']);
     });
+
+    test('supports censoredOnly flag across all sub-filters (all, pinned, reading, unread, completed, hidden)', () {
+      for (final filter in ['all', 'pinned', 'reading', 'unread', 'completed', 'hidden']) {
+        final q = LocalDbService.buildBooksQueryFilter(
+          filter: filter,
+          query: '검열작',
+          censoredOnly: true,
+        );
+        expect(q.whereSql, contains('COALESCE(is_censored, 0) = 1'), reason: 'filter=$filter');
+        if (filter == 'hidden') {
+          expect(q.whereSql, contains('COALESCE(is_visible, 1) = 0'));
+        } else {
+          expect(q.whereSql, contains('COALESCE(is_visible, 1) = 1'));
+        }
+        expect(q.whereSql, contains('folder_name LIKE ?'));
+        expect(q.whereArgs, ['%검열작%']);
+      }
+    });
   });
 
   group('PendingUploadSummary censored change coalescing', () {

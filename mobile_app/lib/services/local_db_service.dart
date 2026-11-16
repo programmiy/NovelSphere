@@ -355,20 +355,24 @@ class LocalDbService {
   static ({String whereSql, List<dynamic> whereArgs}) buildBooksQueryFilter({
     String filter = 'all',
     String? query,
+    bool censoredOnly = false,
   }) {
     final List<String> whereClauses = [];
     final List<dynamic> whereArgs = [];
 
     // 검열 서재 vs 일반 서재 vs 숨김 필터 (COALESCE로 NULL 안전 보장)
+    final bool isCensoredMode = censoredOnly || filter == 'censored';
+    final int censoredFlag = isCensoredMode ? 1 : 0;
+
     if (filter == 'censored') {
       whereClauses.add('COALESCE(is_visible, 1) = 1');
       whereClauses.add('COALESCE(is_censored, 0) = 1');
     } else if (filter == 'hidden') {
       whereClauses.add('COALESCE(is_visible, 1) = 0');
-      whereClauses.add('COALESCE(is_censored, 0) = 0');
+      whereClauses.add('COALESCE(is_censored, 0) = $censoredFlag');
     } else {
       whereClauses.add('COALESCE(is_visible, 1) = 1');
-      whereClauses.add('COALESCE(is_censored, 0) = 0');
+      whereClauses.add('COALESCE(is_censored, 0) = $censoredFlag');
       if (filter == 'pinned') {
         whereClauses.add('COALESCE(is_pinned, 0) = 1');
       } else if (filter == 'reading') {
@@ -395,6 +399,7 @@ class LocalDbService {
     String? query,
     String sort = 'recent', // recent, pinned, name, chapters
     bool syncIntegrity = true,
+    bool censoredOnly = false,
   }) async {
     final db = await database;
 
@@ -407,7 +412,11 @@ class LocalDbService {
       }
     }
 
-    final filterQuery = buildBooksQueryFilter(filter: filter, query: query);
+    final filterQuery = buildBooksQueryFilter(
+      filter: filter,
+      query: query,
+      censoredOnly: censoredOnly,
+    );
     final whereSql = filterQuery.whereSql;
     final whereArgs = filterQuery.whereArgs;
     
