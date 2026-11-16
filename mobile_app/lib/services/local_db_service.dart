@@ -135,6 +135,18 @@ class LocalDbService {
     for (var pFolder in backupPinned) {
       batch.update('books', {'is_pinned': 1}, where: 'folder_name = ?', whereArgs: [pFolder]);
     }
+    for (var q in backupQueue) {
+      if (q['change_type'] == 'censored') {
+        try {
+          final pMap = jsonDecode(q['payload_json'] as String? ?? '{}');
+          final fName = (pMap['folderName'] ?? pMap['folder_name'])?.toString();
+          final isCens = pMap['is_censored'] == true || pMap['is_censored'] == 1;
+          if (fName != null && fName.isNotEmpty) {
+            batch.update('books', {'is_censored': isCens ? 1 : 0}, where: 'folder_name = ?', whereArgs: [fName]);
+          }
+        } catch (_) {}
+      }
+    }
     await batch.commit(noResult: true);
 
     await healDuplicateChapters();
@@ -162,7 +174,8 @@ class LocalDbService {
             is_pinned INTEGER DEFAULT 0,
             notes TEXT,
             summary TEXT,
-            tags TEXT
+            tags TEXT,
+            is_censored INTEGER DEFAULT 0
           );
         ''');
 
@@ -237,6 +250,9 @@ class LocalDbService {
         await db.execute('CREATE INDEX IF NOT EXISTS ix_m_illu_book_url ON novel_illustrations(book_name, chapter_url);');
       },
       onOpen: (db) async {
+        try {
+          await db.execute('ALTER TABLE books ADD COLUMN is_censored INTEGER DEFAULT 0;');
+        } catch (_) {}
         try {
           await db.execute('ALTER TABLE local_glossary ADD COLUMN condition_text TEXT;');
         } catch (_) {}
@@ -335,32 +351,24 @@ class LocalDbService {
   }
 
   // --- 서재 (Books) 쿼리 ---
-  static Future<List<Book>> getBooks({
-    String filter = 'all', // all, pinned, reading, unread, completed, hidden
-    String? tag,
+  @visibleForTesting
+  static ({String whereSql, List<dynamic> whereArgs}) buildBooksQueryFilter({
+    String filter = 'all',
     String? query,
-    String sort = 'recent', // recent, pinned, name, chapters
-    bool syncIntegrity = true,
-  }) async {
-    final db = await database;
+  }) {
+    final List<String> whereClauses = [];
+    final List<dynamic> whereArgs = [];
 
-    // 조회 전 chapters 테이블 기반으로 books 테이블 자동 무결성 동기화
-    if (syncIntegrity) {
-      try {
-        await ensureBooksIntegrity();
-      } catch (e) {
-        debugPrint('[LocalDbService] ensureBooksIntegrity 경고: $e');
-      }
-    }
-
-    List<String> whereClauses = [];
-    List<dynamic> whereArgs = [];
-
-    // 숨김 필터 (COALESCE로 NULL 안전 보장)
-    if (filter == 'hidden') {
+    // 검열 서재 vs 일반 서재 vs 숨김 필터 (COALESCE로 NULL 안전 보장)
+    if (filter == 'censored') {
+      whereClauses.add('COALESCE(is_visible, 1) = 1');
+      whereClauses.add('COALESCE(is_censored, 0) = 1');
+    } else if (filter == 'hidden') {
       whereClauses.add('COALESCE(is_visible, 1) = 0');
+      whereClauses.add('COALESCE(is_censored, 0) = 0');
     } else {
       whereClauses.add('COALESCE(is_visible, 1) = 1');
+      whereClauses.add('COALESCE(is_censored, 0) = 0');
       if (filter == 'pinned') {
         whereClauses.add('COALESCE(is_pinned, 0) = 1');
       } else if (filter == 'reading') {
@@ -377,7 +385,31 @@ class LocalDbService {
       whereArgs.add('%${query.trim()}%');
     }
 
-    String whereSql = whereClauses.isNotEmpty ? 'WHERE ${whereClauses.join(' AND ')}' : '';
+    final whereSql = whereClauses.isNotEmpty ? 'WHERE ${whereClauses.join(' AND ')}' : '';
+    return (whereSql: whereSql, whereArgs: whereArgs);
+  }
+
+  static Future<List<Book>> getBooks({
+    String filter = 'all', // all, pinned, reading, unread, completed, hidden, censored
+    String? tag,
+    String? query,
+    String sort = 'recent', // recent, pinned, name, chapters
+    bool syncIntegrity = true,
+  }) async {
+    final db = await database;
+
+    // 조회 전 chapters 테이블 기반으로 books 테이블 자동 무결성 동기화
+    if (syncIntegrity) {
+      try {
+        await ensureBooksIntegrity();
+      } catch (e) {
+        debugPrint('[LocalDbService] ensureBooksIntegrity 경고: $e');
+      }
+    }
+
+    final filterQuery = buildBooksQueryFilter(filter: filter, query: query);
+    final whereSql = filterQuery.whereSql;
+    final whereArgs = filterQuery.whereArgs;
     
     String orderSql;
     switch (sort) {
@@ -494,6 +526,68 @@ class LocalDbService {
       'last_read_chapter_title': book?.lastReadChapterTitle,
       'change_reasons': ['visibility'],
     });
+  }
+
+  /// 검열 서재 분류 소설 권수 집계
+  static Future<int> getCensoredBookCount() async {
+    final db = await database;
+    try {
+      final rows = await db.rawQuery(
+        'SELECT COUNT(*) as cnt FROM books WHERE COALESCE(is_visible, 1) = 1 AND COALESCE(is_censored, 0) = 1',
+      );
+      if (rows.isEmpty) return 0;
+      return (rows.first['cnt'] as num?)?.toInt() ?? 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// PC 동기화에서 내려받은 검열 소설(manual_translation_novels) 목록 일괄 반영
+  static Future<void> syncCensoredBooksFromPc(List<String> censoredFolders) async {
+    final db = await database;
+    final batch = db.batch();
+    batch.update('books', {'is_censored': 0});
+    for (final folder in censoredFolders) {
+      final trimmed = folder.trim();
+      if (trimmed.isEmpty) continue;
+      batch.rawInsert(
+        'INSERT OR IGNORE INTO books (folder_name, total_chapters, is_visible, is_censored) VALUES (?, 0, 1, 1)',
+        [trimmed],
+      );
+      batch.update(
+        'books',
+        {'is_censored': 1},
+        where: 'folder_name = ?',
+        whereArgs: [trimmed],
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  /// 로컬 검열 서재 분류 상태 토글 (오프라인 시 큐 적재 지원)
+  static Future<void> toggleCensoredBook(
+    String folderName,
+    bool currentCensored, {
+    bool enqueueSync = true,
+  }) async {
+    final db = await database;
+    final newCensored = !currentCensored;
+    await db.rawInsert(
+      'INSERT OR IGNORE INTO books (folder_name, total_chapters, is_visible, is_censored) VALUES (?, 0, 1, ?)',
+      [folderName, newCensored ? 1 : 0],
+    );
+    await db.update(
+      'books',
+      {'is_censored': newCensored ? 1 : 0},
+      where: 'folder_name = ?',
+      whereArgs: [folderName],
+    );
+    if (enqueueSync) {
+      await _enqueueChange('censored', folderName, {
+        'folderName': folderName,
+        'is_censored': newCensored,
+      });
+    }
   }
 
   // --- 챕터 (Chapters) 쿼리 및 압축 해제 엔진 ---
@@ -1228,6 +1322,7 @@ class LocalDbService {
     final bool canCoalesce = cleanTarget.isNotEmpty &&
         (changeType == 'activity' ||
             changeType == 'pin' ||
+            changeType == 'censored' ||
             changeType == 'translation_edit' ||
             changeType == 'highlight_add' ||
             changeType == 'highlight_delete');

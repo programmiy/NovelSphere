@@ -118,9 +118,11 @@ def translate_episode_in_db(
     originals = [r.original for r in target_rows]
     translated_texts = translate_paragraphs(originals)
 
+    now_ts = int(time.time())
     for r, trans in zip(target_rows, translated_texts, strict=False):
         r.translated = trans
         r.timestamp = 0  # 통계 집계(오늘 번역 등)에서 영구 제외되도록 0 처리
+        r.updated_at = now_ts
 
     db.commit()
     return len(target_rows)

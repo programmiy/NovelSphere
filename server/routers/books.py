@@ -50,6 +50,10 @@ class BookActivityUpdate(BaseModel):
 class BookVisibilityUpdate(BaseModel):
     is_visible: bool
 
+class BookCensoredUpdate(BaseModel):
+    is_censored: bool
+    source_url: Optional[str] = None
+
 class BookReviewUpdate(BaseModel):
     is_reviewed: bool
 
@@ -174,6 +178,14 @@ def update_folder_name(folder_name: str, req: FolderUpdate):
             )
         except Exception as ie:
             logger.debug(f"Skip novel_illustrations rename update: {ie}")
+
+        try:
+            cursor.execute(
+                "UPDATE manual_translation_novels SET folderName = ? WHERE folderName = ?",
+                (new_name, old_name),
+            )
+        except Exception as me:
+            logger.debug(f"Skip manual_translation_novels rename update: {me}")
 
         conn.commit()
     except HTTPException:
@@ -543,6 +555,70 @@ def update_book_visibility(folder_name: str, req: BookVisibilityUpdate):
     finally:
         conn.close()
     return {"message": f"'{decoded_folder_name}'의 표시 상태가 변경되었습니다.", "is_visible": req.is_visible}
+
+@router.put(
+    "/api/books/{folder_name}/censored",
+    tags=["Books"],
+    summary="책 검열 소설(별도 서재) 분류 상태 업데이트",
+    description="지정된 폴더(책)를 검열/수동 번역 레지스트리(manual_translation_novels)에 등록하거나 해제합니다."
+)
+def update_book_censored_status(folder_name: str, req: BookCensoredUpdate):
+    decoded_folder_name = unquote(folder_name)
+    conn = get_sqlite_conn(as_dict=True)
+    cursor = conn.cursor()
+    try:
+        now_ts = int(time.time())
+        if req.is_censored:
+            cursor.execute(
+                "SELECT id, source_url FROM manual_translation_novels WHERE folderName = ?",
+                (decoded_folder_name,),
+            )
+            existing = cursor.fetchone()
+            if not existing:
+                source_url = (req.source_url or "").strip() or None
+                if not source_url:
+                    cursor.execute(
+                        "SELECT summary_source_url FROM book_activity WHERE folderName = ?",
+                        (decoded_folder_name,),
+                    )
+                    act_row = cursor.fetchone()
+                    if act_row and act_row.get("summary_source_url"):
+                        source_url = act_row["summary_source_url"]
+                cursor.execute(
+                    """
+                    INSERT OR IGNORE INTO manual_translation_novels
+                        (folderName, source_url, created_at, is_completed)
+                    VALUES (?, ?, ?, 0)
+                    """,
+                    (decoded_folder_name, source_url, now_ts),
+                )
+            elif req.source_url and not existing.get("source_url"):
+                cursor.execute(
+                    "UPDATE manual_translation_novels SET source_url = ? WHERE folderName = ?",
+                    (req.source_url.strip(), decoded_folder_name),
+                )
+        else:
+            cursor.execute(
+                "DELETE FROM manual_translation_novels WHERE folderName = ?",
+                (decoded_folder_name,),
+            )
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        raise HTTPException(status_code=500, detail=f"데이터베이스 오류: {e}")
+    finally:
+        conn.close()
+
+    return {
+        "success": True,
+        "folder_name": decoded_folder_name,
+        "is_censored": req.is_censored,
+        "message": (
+            f"'{decoded_folder_name}' 소설이 검열 서재로 분류되었습니다."
+            if req.is_censored
+            else f"'{decoded_folder_name}' 소설이 일반 서재로 복원되었습니다."
+        ),
+    }
 
 @router.get(
     "/api/books/{folder_name}/activity",

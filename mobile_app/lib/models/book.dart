@@ -10,6 +10,7 @@ class Book {
   final bool isVisible;
   final bool isBookmarked;
   final bool isPinned;
+  final bool isCensored;
   final String? notes;
   final String? summary;
   final List<String> tags;
@@ -24,6 +25,7 @@ class Book {
     this.isVisible = true,
     this.isBookmarked = false,
     this.isPinned = false,
+    this.isCensored = false,
     this.notes,
     this.summary,
     this.tags = const [],
@@ -85,6 +87,7 @@ class Book {
       isVisible: parseBool(map['is_visible'], true),
       isBookmarked: parseBool(map['is_bookmarked'], false),
       isPinned: parseBool(map['is_pinned'], false),
+      isCensored: parseBool(map['is_censored'], false),
       notes: map['notes']?.toString(),
       summary: map['summary']?.toString(),
       tags: parsedTags,
@@ -102,6 +105,7 @@ class Book {
       'is_visible': isVisible ? 1 : 0,
       'is_bookmarked': isBookmarked ? 1 : 0,
       'is_pinned': isPinned ? 1 : 0,
+      'is_censored': isCensored ? 1 : 0,
       'notes': notes,
       'summary': summary,
       'tags': jsonEncode(tags),
@@ -118,6 +122,7 @@ class Book {
     bool? isVisible,
     bool? isBookmarked,
     bool? isPinned,
+    bool? isCensored,
     String? notes,
     String? summary,
     List<String>? tags,
@@ -132,6 +137,7 @@ class Book {
       isVisible: isVisible ?? this.isVisible,
       isBookmarked: isBookmarked ?? this.isBookmarked,
       isPinned: isPinned ?? this.isPinned,
+      isCensored: isCensored ?? this.isCensored,
       notes: notes ?? this.notes,
       summary: summary ?? this.summary,
       tags: tags ?? this.tags,

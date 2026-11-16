@@ -59,6 +59,8 @@ class PushPayload(BaseModel):
     activities: Optional[List[ActivitySyncItem]] = []
     reading_logs: Optional[List[ReadingLogItem]] = []
     pinned_books: Optional[List[str]] = None
+    censored_books: Optional[List[str]] = None
+    censored_updates: Optional[List[Dict[str, Any]]] = None
     glossary_rules: Optional[List[Dict[str, Any]]] = []
     highlights: Optional[List[Dict[str, Any]]] = []
     deleted_highlights: Optional[List[Dict[str, Any]]] = []
@@ -131,11 +133,13 @@ def _build_mobile_optimized_db(temp_db_path: str):
             is_pinned INTEGER DEFAULT 0,
             notes TEXT,
             summary TEXT,
-            tags TEXT
+            tags TEXT,
+            is_censored INTEGER DEFAULT 0
         );
         CREATE INDEX ix_books_pinned ON books(is_pinned);
         CREATE INDEX ix_books_visible ON books(is_visible);
         CREATE INDEX ix_books_last_read ON books(last_read_timestamp);
+        CREATE INDEX ix_books_censored ON books(is_censored);
 
         -- 챕터 목록 및 본문 압축 BLOB 테이블
         CREATE TABLE chapters (
@@ -227,7 +231,13 @@ def _build_mobile_optimized_db(temp_db_path: str):
     """)
     book_chap_counts = {row['folderName']: row['chap_count'] for row in src_cursor.fetchall()}
 
-    all_books_set = set(book_chap_counts.keys()).union(set(activity_map.keys()))
+    try:
+        src_cursor.execute("SELECT folderName FROM manual_translation_novels")
+        censored_set = {row['folderName'] for row in src_cursor.fetchall() if row.get('folderName')}
+    except Exception:
+        censored_set = set()
+
+    all_books_set = set(book_chap_counts.keys()).union(set(activity_map.keys())).union(censored_set)
 
     book_rows = []
     for f in all_books_set:
@@ -245,11 +255,12 @@ def _build_mobile_optimized_db(temp_db_path: str):
             1 if f in pinned_set else 0,
             act.get('notes'),
             act.get('summary'),
-            json.dumps(tag_list, ensure_ascii=False)
+            json.dumps(tag_list, ensure_ascii=False),
+            1 if f in censored_set else 0,
         ))
 
     dst_cursor.executemany("""
-        INSERT INTO books VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+        INSERT INTO books VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
     """, book_rows)
 
     # 3. 챕터별 문장 추출 및 Zlib BLOB 압축 패킹
@@ -518,7 +529,32 @@ def pull_changes_from_pc(since: int = 0, last_id: int = 0, limit: int = 10000):
 
     # 2. 이번 배치에 포함된 회차들의 완전한 챕터 BLOB 패킹
     import base64
-    updated_url_tuples = list({(t['folderName'], t['url']) for t in new_translations if t.get('folderName') and t.get('url')})
+    updated_url_set = {(t['folderName'], t['url']) for t in new_translations if t.get('folderName') and t.get('url')}
+
+    # 검열/수동 소설의 과거 timestamp=0 / updated_at=None 회차도 신규 분류 시 증분 패킹 보장
+    if last_id == 0 and since > 0:
+        try:
+            cursor.execute(
+                "SELECT folderName FROM manual_translation_novels WHERE created_at > ?",
+                (since,),
+            )
+            recent_censored_folders = [r['folderName'] for r in cursor.fetchall() if r.get('folderName')]
+            if recent_censored_folders:
+                placeholders = ','.join('?' for _ in recent_censored_folders)
+                cursor.execute(
+                    f"""
+                    SELECT DISTINCT folderName, url
+                    FROM translations
+                    WHERE folderName IN ({placeholders}) AND url IS NOT NULL AND url != ''
+                    """,
+                    tuple(recent_censored_folders),
+                )
+                for cr in cursor.fetchall():
+                    updated_url_set.add((cr['folderName'], cr['url']))
+        except Exception as ce:
+            logger.debug(f"Skip checking recent censored chapters for pull: {ce}")
+
+    updated_url_tuples = list(updated_url_set)
     updated_chapters = []
     for f_name, c_url in updated_url_tuples:
         cursor.execute("""
@@ -564,6 +600,7 @@ def pull_changes_from_pc(since: int = 0, last_id: int = 0, limit: int = 10000):
     # 3. 책 활동 정보 및 메타데이터 (첫 번째 배치일 때만 전송하여 대역폭 최적화)
     activities = []
     pinned = []
+    censored_books: Optional[List[str]] = None
     book_tags = defaultdict(list)
 
     if last_id == 0:
@@ -575,6 +612,12 @@ def pull_changes_from_pc(since: int = 0, last_id: int = 0, limit: int = 10000):
 
         cursor.execute("SELECT folderName FROM pinned_books")
         pinned = [row['folderName'] for row in cursor.fetchall()]
+
+        try:
+            cursor.execute("SELECT folderName FROM manual_translation_novels ORDER BY id ASC")
+            censored_books = [row['folderName'] for row in cursor.fetchall() if row.get('folderName')]
+        except Exception:
+            censored_books = []
 
         cursor.execute("SELECT bt.book_folderName, t.name FROM book_tags bt JOIN tags t ON bt.tag_id = t.id")
         for row in cursor.fetchall():
@@ -683,6 +726,7 @@ def pull_changes_from_pc(since: int = 0, last_id: int = 0, limit: int = 10000):
         "illustrations": illustrations,
         "activities": activities,
         "pinned_books": pinned,
+        "censored_books": censored_books,
         "book_tags": dict(book_tags)
     }
 
@@ -802,6 +846,39 @@ async def push_changes_to_pc(request: Request, db: Session = Depends(get_db)):
             cursor.execute("DELETE FROM pinned_books")
             for pf in payload.pinned_books:
                 cursor.execute("INSERT OR IGNORE INTO pinned_books (folderName) VALUES (?)", (pf,))
+
+        # 2-2b. 검열 소설(manual_translation_novels) 분류 동기화 반영
+        updated_censored_count = 0
+        if payload.censored_books is not None:
+            now_ts = int(time.time())
+            target_set = {str(cf).strip() for cf in payload.censored_books if cf and str(cf).strip()}
+            cursor.execute("SELECT folderName FROM manual_translation_novels")
+            current_set = {row[0] for row in cursor.fetchall() if row[0]}
+            for to_add in (target_set - current_set):
+                cursor.execute(
+                    "INSERT OR IGNORE INTO manual_translation_novels (folderName, source_url, created_at, is_completed) VALUES (?, NULL, ?, 0)",
+                    (to_add, now_ts),
+                )
+                updated_censored_count += 1
+            for to_remove in (current_set - target_set):
+                cursor.execute("DELETE FROM manual_translation_novels WHERE folderName = ?", (to_remove,))
+                updated_censored_count += 1
+
+        if payload.censored_updates:
+            now_ts = int(time.time())
+            for item in payload.censored_updates:
+                f_name = (item.get("folderName") or item.get("folder_name") or "").strip()
+                if not f_name:
+                    continue
+                is_cens = bool(item.get("is_censored"))
+                if is_cens:
+                    cursor.execute(
+                        "INSERT OR IGNORE INTO manual_translation_novels (folderName, source_url, created_at, is_completed) VALUES (?, NULL, ?, 0)",
+                        (f_name, now_ts),
+                    )
+                else:
+                    cursor.execute("DELETE FROM manual_translation_novels WHERE folderName = ?", (f_name,))
+                updated_censored_count += 1
 
         # 2-3. 독서 통계 및 캘린더 히트맵(reading_logs) 동기화
         if payload.reading_logs:
@@ -959,6 +1036,7 @@ async def push_changes_to_pc(request: Request, db: Session = Depends(get_db)):
             "server_ack_time": int(time.time()),
             "updated_translations": updated_trans_count,
             "updated_activities": updated_act_count,
+            "updated_censored": updated_censored_count,
             "applied_glossary_rules": applied_rules_count,
             "applied_highlights": applied_highlights_count,
             "deleted_highlights": deleted_highlights_count,

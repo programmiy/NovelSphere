@@ -56,6 +56,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const countCompleted = document.getElementById('countCompleted');
     const countReviewed = document.getElementById('countReviewed');
     const countHidden = document.getElementById('countHidden');
+    const countCensored = document.getElementById('countCensored');
+    const headerCountCensored = document.getElementById('headerCountCensored');
+    const toggleCensoredLibraryBtn = document.getElementById('toggle-censored-library-btn');
+    const censoredShelfBtnText = document.getElementById('censoredShelfBtnText');
+    const libraryModeHeaderBadge = document.getElementById('libraryModeHeaderBadge');
 
     // Task & Action Elements
     const fetchMissingTitlesBtn = document.getElementById('fetch-missing-titles-btn');
@@ -69,11 +74,13 @@ document.addEventListener('DOMContentLoaded', () => {
     const tagModal = document.getElementById('tag-editor-modal');
     const tagModalBookName = document.getElementById('tag-editor-book-name');
     const isVisibleToggle = document.getElementById('book-is-visible-toggle');
+    const isCensoredToggle = document.getElementById('book-is-censored-toggle');
     const isCompletedToggle = document.getElementById('book-is-completed-toggle');
     const isReviewedToggle = document.getElementById('book-is-reviewed-toggle');
     const completedStatusBadge = document.getElementById('completed-status-badge');
     const reviewedStatusBadge = document.getElementById('reviewed-status-badge');
     const visibleStatusBadge = document.getElementById('visible-status-badge');
+    const censoredStatusBadge = document.getElementById('censored-status-badge');
     const tagCheckboxForm = document.getElementById('tag-checkbox-form');
     const newTagForm = document.getElementById('new-tag-form');
     const newTagNameInput = document.getElementById('new-tag-name');
@@ -211,8 +218,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // --- Stats Bar Update (Difference Engine Manometer Rack) ---
     function updateStatsBar() {
-        const visibleBooks = allBooks.filter(b => b.is_visible !== 0);
-        const hiddenCount = allBooks.filter(b => b.is_visible === 0).length;
+        // 검열 소설은 별도 서재로 분리되므로 일반 서재 통계/게이지에서는 완전히 제외
+        const normalBooks = allBooks.filter(b => !b.is_censored);
+        const censoredBooks = allBooks.filter(b => Boolean(b.is_censored));
+
+        const visibleBooks = normalBooks.filter(b => b.is_visible !== 0);
+        const hiddenCount = normalBooks.filter(b => b.is_visible === 0).length;
 
         const total = visibleBooks.length;
         const pinned = visibleBooks.filter(b => b.pinned).length;
@@ -220,6 +231,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const reading = visibleBooks.filter(b => !(b.activity && (b.activity.is_completed === 1 || b.activity.is_completed === true)) && (b.activity && (b.activity.last_read_pid || b.activity.last_read_chapter_title))).length;
         const unread = visibleBooks.filter(b => !(b.activity && (b.activity.is_completed === 1 || b.activity.is_completed === true)) && (!b.activity || (!b.activity.last_read_pid && !b.activity.last_read_chapter_title))).length;
         const reviewed = visibleBooks.filter(b => b.is_reviewed).length;
+        const censoredCount = censoredBooks.length;
 
         if (statTotalBooks) statTotalBooks.textContent = total;
         if (statPinnedBooks) statPinnedBooks.textContent = pinned;
@@ -234,6 +246,8 @@ document.addEventListener('DOMContentLoaded', () => {
         if (countCompleted) countCompleted.textContent = completed;
         if (countReviewed) countReviewed.textContent = reviewed;
         if (countHidden) countHidden.textContent = hiddenCount;
+        if (countCensored) countCensored.textContent = censoredCount;
+        if (headerCountCensored) headerCountCensored.textContent = censoredCount;
 
         // Dynamic needle deflection with realistic damping physics
         const maxVal = Math.max(total, 1);
@@ -320,8 +334,14 @@ document.addEventListener('DOMContentLoaded', () => {
     function renderHeroContinueReading() {
         if (!heroContinueReading) return;
 
-        // 최근 읽은 이력이 있는 책 중 timestamp 최신 1위 선택
-        const readBooks = allBooks.filter(b => b.activity && b.activity.last_read_timestamp && (b.activity.last_read_chapter_title || b.activity.last_read_pid));
+        // 일반 서재와 검열 서재를 완전히 분리하여 최근 읽던 작품 선택
+        const isCensoredShelf = activeStatusFilter === 'censored';
+        const scopedBooks = allBooks.filter(b =>
+            isCensoredShelf
+                ? Boolean(b.is_censored)
+                : (!b.is_censored && b.is_visible !== 0)
+        );
+        const readBooks = scopedBooks.filter(b => b.activity && b.activity.last_read_timestamp && (b.activity.last_read_chapter_title || b.activity.last_read_pid));
         if (readBooks.length === 0) {
             heroContinueReading.style.display = 'none';
             heroContinueReading.innerHTML = '';
@@ -359,7 +379,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     <div class="hero-console-header">
                         <span class="hero-plaque font-typewriter">
                             <span class="material-icons" style="font-size: 15px; vertical-align: middle;">history_edu</span>
-                            ROYAL LECTERN ARCHIVE
+                            ${isCensoredShelf ? 'CENSORED ARCHIVE &bull; ' : ''}ROYAL LECTERN ARCHIVE
                         </span>
                         <span class="hero-reading-time font-typewriter">${escapeHtml(timeAgo)} 열람</span>
                     </div>
@@ -423,10 +443,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // --- Tag Filters ---
     function renderTagFilters() {
+        const isCensoredShelf = activeStatusFilter === 'censored';
+        const scopedBooks = allBooks.filter(b =>
+            isCensoredShelf
+                ? Boolean(b.is_censored)
+                : (!b.is_censored && b.is_visible !== 0)
+        );
         const allTags = new Map();
-        allBooks.forEach(book => {
+        scopedBooks.forEach(book => {
             (book.tags || []).forEach(tag => allTags.set(tag.name, tag));
         });
+        if (activeTagFilter && !allTags.has(activeTagFilter)) {
+            activeTagFilter = null;
+        }
         const sortedTags = [...allTags.values()].sort((a, b) => a.name.localeCompare(b.name, 'ko'));
 
         let filtersHtml = `
@@ -448,11 +477,13 @@ document.addEventListener('DOMContentLoaded', () => {
     function getFilteredAndSortedBooks() {
         let list = [...allBooks];
 
-        // 1. Status Filter
-        if (activeStatusFilter === 'hidden') {
-            list = list.filter(b => b.is_visible === 0);
+        // 1. Status Filter (검열 서재와 일반 서재 완전 분리)
+        if (activeStatusFilter === 'censored') {
+            list = list.filter(b => Boolean(b.is_censored));
+        } else if (activeStatusFilter === 'hidden') {
+            list = list.filter(b => !b.is_censored && b.is_visible === 0);
         } else {
-            list = list.filter(b => b.is_visible !== 0);
+            list = list.filter(b => !b.is_censored && b.is_visible !== 0);
 
             if (activeStatusFilter === 'pinned') {
                 list = list.filter(b => b.pinned);
@@ -519,11 +550,12 @@ document.addEventListener('DOMContentLoaded', () => {
         const booksToRender = getFilteredAndSortedBooks();
 
         if (booksToRender.length === 0) {
+            const isCensoredTab = activeStatusFilter === 'censored';
             bookShelf.innerHTML = `
                 <div class="empty-shelf-notice">
-                    <span class="material-icons">menu_book</span>
-                    <p style="font-size: 15px; font-weight: 600; color: var(--text-secondary);">표시할 책이 없습니다.</p>
-                    <p style="font-size: 13px; margin-top: 6px;">검색어 또는 선택한 필터 조건을 확인해보세요.</p>
+                    <span class="material-icons">${isCensoredTab ? 'shield' : 'menu_book'}</span>
+                    <p style="font-size: 15px; font-weight: 600; color: var(--text-secondary);">${isCensoredTab ? '검열 서재로 분류된 작품이 없습니다.' : '표시할 책이 없습니다.'}</p>
+                    <p style="font-size: 13px; margin-top: 6px;">${isCensoredTab ? '번역 관리 페이지나 책 설정에서 검열 소설로 분류할 수 있습니다.' : '검색어 또는 선택한 필터 조건을 확인해보세요.'}</p>
                 </div>
             `;
             return;
@@ -594,6 +626,7 @@ document.addEventListener('DOMContentLoaded', () => {
             <div class="card-top-bar">
                 <div class="badge-group">
                     <span class="status-badge ${badgeClass}">${badgeText}</span>
+                    ${book.is_censored ? `<span class="status-badge censored font-typewriter" title="번역 관리에서 검열 소설로 분류됨">🛡️ 검열</span>` : ''}
                     ${book.is_reviewed ? `<span class="status-badge reviewed font-typewriter" title="원문 및 번역문 수정 잠금 완료">✅ 검수완료</span>` : ''}
                     <span class="chapter-count-badge font-typewriter">VOL.${chapter_count}</span>
                 </div>
@@ -704,6 +737,7 @@ document.addEventListener('DOMContentLoaded', () => {
             <!-- Status Badge -->
             <div class="book-list-status">
                 <span class="status-badge ${badgeClass}">${badgeText}</span>
+                ${book.is_censored ? `<span class="status-badge censored font-typewriter" style="margin-left: 4px;" title="번역 관리에서 검열 소설로 분류됨">🛡️ 검열</span>` : ''}
                 ${book.is_reviewed ? `<span class="status-badge reviewed font-typewriter" style="margin-left: 4px;" title="원문 및 번역문 수정 잠금 완료">✅ 검수완료</span>` : ''}
             </div>
 
@@ -994,11 +1028,21 @@ document.addEventListener('DOMContentLoaded', () => {
                 reviewedStatusBadge.className = 'completed-pill status-review-pending';
             }
         }
+        if (censoredStatusBadge && isCensoredToggle) {
+            if (isCensoredToggle.checked) {
+                censoredStatusBadge.textContent = '🛡️ 검열 서재';
+                censoredStatusBadge.className = 'completed-pill status-censored-shelf';
+            } else {
+                censoredStatusBadge.textContent = '📚 일반 서재';
+                censoredStatusBadge.className = 'completed-pill status-normal-shelf';
+            }
+        }
     }
 
     if (isCompletedToggle) isCompletedToggle.addEventListener('change', updateModalStatusBadges);
     if (isVisibleToggle) isVisibleToggle.addEventListener('change', updateModalStatusBadges);
     if (isReviewedToggle) isReviewedToggle.addEventListener('change', updateModalStatusBadges);
+    if (isCensoredToggle) isCensoredToggle.addEventListener('change', updateModalStatusBadges);
 
     function switchModalTab(tabKey) {
         const modalTabBtns = document.querySelectorAll('.modal-tab-btn');
@@ -1050,6 +1094,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const isVisibleFlag = currentEditingBook.is_visible !== 0 && activity?.is_visible !== 0;
         if (isVisibleToggle) isVisibleToggle.checked = isVisibleFlag;
+        if (isCensoredToggle) isCensoredToggle.checked = Boolean(currentEditingBook.is_censored);
 
         updateModalStatusBadges();
 
@@ -1083,6 +1128,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 isCompleted: isCompletedToggle.checked,
                 isReviewed: isReviewedToggle ? isReviewedToggle.checked : false,
                 isVisible: isVisibleToggle ? isVisibleToggle.checked : true,
+                isCensored: isCensoredToggle ? isCensoredToggle.checked : false,
                 summary: currentSummary,
                 sourceUrl: currentSourceUrl,
             };
@@ -1116,12 +1162,13 @@ document.addEventListener('DOMContentLoaded', () => {
         const completedChanged = initialModalState.isCompleted !== isCompletedToggle.checked;
         const reviewedChanged = isReviewedToggle && (initialModalState.isReviewed !== isReviewedToggle.checked);
         const visibleChanged = isVisibleToggle && (initialModalState.isVisible !== isVisibleToggle.checked);
+        const censoredChanged = isCensoredToggle && (initialModalState.isCensored !== isCensoredToggle.checked);
         const tagsChanged = initialModalState.tags && (
             initialModalState.tags.size !== currentTags.size ||
             [...initialModalState.tags].some(id => !currentTags.has(id))
         );
 
-        if (tagsChanged || summaryChanged || sourceUrlChanged || completedChanged || reviewedChanged || visibleChanged) {
+        if (tagsChanged || summaryChanged || sourceUrlChanged || completedChanged || reviewedChanged || visibleChanged || censoredChanged) {
             if (confirm('저장하지 않은 변경사항이 있습니다. 정말로 닫으시겠습니까?')) {
                 closeEditModal();
             }
@@ -1137,6 +1184,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const is_reviewed = isReviewedToggle ? isReviewedToggle.checked : false;
         const reviewedChanged = isReviewedToggle && (initialModalState.isReviewed !== is_reviewed);
         const is_visible = isVisibleToggle ? isVisibleToggle.checked : true;
+        const is_censored = isCensoredToggle ? isCensoredToggle.checked : Boolean(currentEditingBook.is_censored);
+        const censoredChanged = isCensoredToggle && (initialModalState.isCensored !== is_censored);
         const selectedCheckboxes = [...tagCheckboxForm.querySelectorAll('input[type="checkbox"]:checked')];
         let selectedTagIds = selectedCheckboxes.map(cb => parseInt(cb.value)).filter(id => !isNaN(id));
 
@@ -1187,6 +1236,16 @@ document.addEventListener('DOMContentLoaded', () => {
             );
         }
 
+        if (censoredChanged) {
+            updatePromises.push(
+                fetch(`/api/books/${encodeURIComponent(currentEditingBook.name)}/censored`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ is_censored: is_censored }),
+                })
+            );
+        }
+
         try {
             const responses = await Promise.all(updatePromises);
             for (const res of responses) {
@@ -1201,6 +1260,7 @@ document.addEventListener('DOMContentLoaded', () => {
             currentEditingBook.activity.is_visible = is_visible ? 1 : 0;
             currentEditingBook.is_visible = is_visible ? 1 : 0;
             currentEditingBook.is_reviewed = is_reviewed;
+            currentEditingBook.is_censored = is_censored;
             currentEditingBook.activity.summary = summary;
             currentEditingBook.activity.notes = summary;
             currentEditingBook.activity.summary_source_url = summary_source_url;
@@ -1838,11 +1898,24 @@ document.addEventListener('DOMContentLoaded', () => {
     function setStatusFilter(filterStatus, triggerBounce = true) {
         if (!filterStatus) return;
         activeStatusFilter = filterStatus;
+        const isCensoredMode = filterStatus === 'censored';
 
         // 1. Sync Status Tab Buttons
         statusTabBtns.forEach(btn => {
             btn.classList.toggle('active', btn.dataset.status === filterStatus);
         });
+
+        // 1.5 Sync Header Censored Library Quick Toggle & Badge
+        if (toggleCensoredLibraryBtn) {
+            toggleCensoredLibraryBtn.classList.toggle('active', isCensoredMode);
+        }
+        if (censoredShelfBtnText) {
+            censoredShelfBtnText.textContent = isCensoredMode ? '일반 서재로' : '검열 서재';
+        }
+        if (libraryModeHeaderBadge) {
+            libraryModeHeaderBadge.style.display = isCensoredMode ? 'inline-flex' : 'none';
+        }
+        document.body.classList.toggle('censored-library-mode', isCensoredMode);
 
         // 2. Sync 5-Gauge Manometer Rack Cards
         const manometerCards = document.querySelectorAll('.manometer-gauge-card.interactive-gauge');
@@ -1865,7 +1938,15 @@ document.addEventListener('DOMContentLoaded', () => {
             window.SteampunkSound.playKeyClick();
         }
 
+        renderTagFilters();
         renderBooks();
+    }
+
+    if (toggleCensoredLibraryBtn) {
+        toggleCensoredLibraryBtn.addEventListener('click', () => {
+            const nextFilter = activeStatusFilter === 'censored' ? 'all' : 'censored';
+            setStatusFilter(nextFilter, true);
+        });
     }
 
     // --- Main Steam Valve & Difference Engine Accelerated Gear Rig ---

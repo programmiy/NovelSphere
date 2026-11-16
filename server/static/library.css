@@ -4227,3 +4227,108 @@ body.dark-mode .tome-inner-parchment {
     font-size: 13px;
 }
 
+/* ==========================================================================
+   검열 소설 별도 서재 (Censored Archive) 스타일
+   ========================================================================== */
+.library-mode-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: 10px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-family: var(--font-primary);
+    font-size: 12px;
+    font-weight: 700;
+    vertical-align: middle;
+    background: linear-gradient(135deg, rgba(185, 28, 28, 0.16), rgba(153, 27, 27, 0.28));
+    color: #fca5a5;
+    border: 1px solid rgba(239, 68, 68, 0.55);
+    box-shadow: 0 0 10px rgba(239, 68, 68, 0.22);
+}
+
+body:not(.dark-mode) .library-mode-badge {
+    color: #991b1b;
+    background: linear-gradient(135deg, rgba(254, 226, 226, 0.95), rgba(254, 202, 202, 0.9));
+    border-color: #ef4444;
+}
+
+.censored-shelf-toggle-btn {
+    border-color: rgba(220, 38, 38, 0.45) !important;
+    color: #b91c1c !important;
+}
+
+body.dark-mode .censored-shelf-toggle-btn {
+    color: #fca5a5 !important;
+    border-color: rgba(248, 113, 113, 0.45) !important;
+}
+
+.censored-shelf-toggle-btn:hover {
+    background: rgba(220, 38, 38, 0.1) !important;
+    border-color: #ef4444 !important;
+}
+
+.censored-shelf-toggle-btn.active {
+    background: linear-gradient(135deg, #b91c1c, #7f1d1d) !important;
+    color: #ffffff !important;
+    border-color: #f87171 !important;
+    box-shadow: 0 0 14px rgba(239, 68, 68, 0.42), 0 2px 0 #7f1d1d !important;
+}
+
+.status-tab-btn.censored-tab-btn {
+    border-color: rgba(220, 38, 38, 0.4);
+    color: #b91c1c;
+}
+
+body.dark-mode .status-tab-btn.censored-tab-btn {
+    color: #fca5a5;
+    border-color: rgba(248, 113, 113, 0.4);
+}
+
+.status-tab-btn.censored-tab-btn.active {
+    background: linear-gradient(135deg, #dc2626 0%, #991b1b 100%);
+    color: #ffffff;
+    border-color: #f87171;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+    box-shadow: 0 0 12px rgba(220, 38, 38, 0.35), inset 0 2px 5px rgba(0, 0, 0, 0.35);
+}
+
+.status-badge.censored {
+    background: linear-gradient(135deg, #dc2626, #991b1b);
+    color: #ffffff;
+    border: 1px solid #f87171;
+    box-shadow: 0 1px 4px rgba(220, 38, 38, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+    font-weight: 700;
+}
+
+.censored-setting-box {
+    border-left: 3px solid #dc2626 !important;
+}
+
+.completed-pill.status-censored-shelf {
+    background: rgba(220, 38, 38, 0.16);
+    color: #dc2626;
+    border: 1px solid rgba(220, 38, 38, 0.45);
+}
+
+body.dark-mode .completed-pill.status-censored-shelf {
+    color: #fca5a5;
+}
+
+.completed-pill.status-normal-shelf {
+    background: rgba(100, 116, 139, 0.12);
+    color: var(--text-secondary);
+    border: 1px solid var(--border-color);
+}
+
+.toggle-switch input:checked + .slider.slider-crimson {
+    background: linear-gradient(135deg, #dc2626, #991b1b);
+    border-color: #f87171;
+    box-shadow: 0 0 12px rgba(220, 38, 38, 0.45);
+}
+
+body.censored-library-mode .brass-panel-frame {
+    border-color: rgba(220, 38, 38, 0.5);
+    box-shadow: 0 4px 18px rgba(185, 28, 28, 0.18);
+}
+

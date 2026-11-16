@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600;700&family=Orbitron:wght@500;700;900&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
     <link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet">
-    <link rel="stylesheet" href="/static/admin.css?v=3.3">
+    <link rel="stylesheet" href="/static/admin.css?v=3.4">
     <link rel="manifest" href="/static/manifest.json">
     <script defer src="/static/vendor/alpine.min.js"></script>
 </head>
@@ -165,6 +165,8 @@
                         -->
                         <select id="folderFilterDropdown" class="form-select cyber-select" title="소설/작품별 필터">
                             <option value="">📁 모든 폴더</option>
+                            <option value="__normal_only__">📚 일반 소설만 보기 (검열 제외)</option>
+                            <option value="__censored_only__">🛡️ 검열 소설만 모아보기</option>
                         </select>
                         <div class="folder-create-box">
                             <input type="text" id="newFolderNameInput" placeholder="새 폴더 이름..." class="form-input">
@@ -1574,7 +1576,7 @@
 
     <!-- <script type="module" src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.esm.js"></script> -->
     <script src="/static/admin-fx.js?v=3.3"></script>
-    <script type="module" src="/static/admin/admin-main.js?v=4.8"></script>
+    <script type="module" src="/static/admin/admin-main.js?v=4.9"></script>
     <script>
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', () => {

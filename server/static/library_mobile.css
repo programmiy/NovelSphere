@@ -217,6 +217,21 @@ html, body {
     color: var(--primary-color);
 }
 
+.m-stat-chip.censored-chip {
+    border-color: rgba(239, 68, 68, 0.35);
+    color: var(--danger-color);
+}
+
+.m-stat-chip.censored-chip .chip-val {
+    color: var(--danger-color);
+}
+
+.m-stat-chip.censored-chip.active {
+    background-color: var(--danger-light);
+    border-color: var(--danger-color);
+    color: var(--danger-color);
+}
+
 /* ==========================================================================
    4. Compact Hero Continue Reading Banner (높이 ~80px 슬림 카드)
    ========================================================================== */
@@ -586,6 +601,12 @@ html, body {
 .m-badge.unread {
     background: var(--border-light);
     color: var(--text-muted);
+}
+
+.m-badge.censored {
+    background: var(--danger-light);
+    color: var(--danger-color);
+    border: 1px solid rgba(239, 68, 68, 0.35);
 }
 
 .m-pin-btn {
@@ -1011,6 +1032,14 @@ input:checked + .slider {
 
 input:checked + .slider:before {
     transform: translateX(20px);
+}
+
+.m-censored-toggle-box {
+    border-left: 3px solid var(--danger-color);
+}
+
+input:checked + .slider.slider-crimson {
+    background-color: var(--danger-color);
 }
 
 .m-form-section {

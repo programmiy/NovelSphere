@@ -433,6 +433,11 @@ class SyncService {
           await pinBatch.commit(noResult: true);
         }
 
+        if (pullData['censored_books'] != null) {
+          final serverCensored = (pullData['censored_books'] as List<dynamic>).map((e) => e.toString()).toList();
+          await LocalDbService.syncCensoredBooksFromPc(serverCensored);
+        }
+
         final highlights = pullData['highlights'] as List? ?? [];
         if (highlights.isNotEmpty) {
           await LocalDbService.syncHighlightsFromPc(highlights);
@@ -535,6 +540,7 @@ class SyncService {
       List<Map<String, dynamic>> modifiedTrans = [];
       List<Map<String, dynamic>> activities = [];
       List<Map<String, dynamic>> glossaryRules = [];
+      List<Map<String, dynamic>> censoredUpdates = [];
       final Map<String, Map<String, dynamic>> highlightsToAdd = {};
       final Map<String, Map<String, dynamic>> highlightsToDelete = {};
       List<int> processedQueueIds = [];
@@ -556,6 +562,8 @@ class SyncService {
           activities.add(payload);
         } else if (type == 'glossary_rule') {
           glossaryRules.add(payload);
+        } else if (type == 'censored') {
+          censoredUpdates.add(payload);
         } else if (type == 'highlight_add') {
           final key = '${payload['url'] ?? ''}#${payload['pid'] ?? ''}';
           highlightsToDelete.remove(key);
@@ -604,6 +612,7 @@ class SyncService {
         'activities': activities,
         'reading_logs': readingLogsPayload,
         'pinned_books': pinnedPayload,
+        if (censoredUpdates.isNotEmpty) 'censored_updates': censoredUpdates,
         'glossary_rules': glossaryRules,
         'highlights': highlightsPayload,
         'deleted_highlights': deletedHighlightsPayload,
@@ -630,6 +639,7 @@ class SyncService {
       final pushData = jsonDecode(pushRes.body);
       final pushedTransCount = (pushData['updated_translations'] as num?)?.toInt() ?? 0;
       final pushedActCount = (pushData['updated_activities'] as num?)?.toInt() ?? 0;
+      final pushedCensoredCount = (pushData['updated_censored'] as num?)?.toInt() ?? 0;
       final pushedRulesCount = (pushData['applied_glossary_rules'] as num?)?.toInt() ?? 0;
       final pushedHlCount = (pushData['applied_highlights'] as num?)?.toInt() ?? 0;
       final deletedHlCount = (pushData['deleted_highlights'] as num?)?.toInt() ?? 0;
@@ -641,6 +651,7 @@ class SyncService {
       if (pushedTransCount > 0) resultParts.add('문장 수정 $pushedTransCount건');
       if (pushedRulesCount > 0) resultParts.add('찾아바꾸기 $pushedRulesCount건');
       if (pushedActCount > 0) resultParts.add('진도·상태 $pushedActCount건');
+      if (pushedCensoredCount > 0) resultParts.add('검열 분류 $pushedCensoredCount건');
       if (pinnedPayload != null) resultParts.add('상단고정 ${pinnedPayload.length}권 반영');
       if (pushedHlCount > 0) resultParts.add('마킹 추가 $pushedHlCount건');
       if (deletedHlCount > 0) resultParts.add('마킹 해제 $deletedHlCount건');
@@ -691,6 +702,27 @@ class SyncService {
       RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
       (m) => '${m[1]},',
     );
+  }
+
+  /// [즉시 서버 동기화 헬퍼] 도서의 검열 서재 분류 상태를 PC 서버(`PUT /api/books/{folder}/censored`)에 반영합니다.
+  static Future<bool> updateBookCensoredOnServer(String folderName, bool isCensored) async {
+    final serverUrl = PreferencesService.normalizeServerUrl(PreferencesService.serverUrl);
+    final encodedName = Uri.encodeComponent(folderName);
+    try {
+      final res = await http
+          .put(
+            Uri.parse('$serverUrl/api/books/$encodedName/censored'),
+            headers: {
+              'Content-Type': 'application/json',
+              ...PreferencesService.authHeaders,
+            },
+            body: jsonEncode({'is_censored': isCensored}),
+          )
+          .timeout(const Duration(seconds: 5));
+      return res.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// [모바일 -> PC 긴급 역복구]

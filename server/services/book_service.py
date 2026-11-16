@@ -27,7 +27,13 @@ def get_all_folders(include_hidden: bool = False) -> List[Dict[str, Any]]:
         cursor.execute("SELECT DISTINCT folderName FROM book_activity WHERE folderName IS NOT NULL")
         activity_folders = {row['folderName'] for row in cursor.fetchall()}
 
-        all_folders_set = translation_folders.union(activity_folders)
+        try:
+            cursor.execute("SELECT folderName FROM manual_translation_novels")
+            censored_set = {row['folderName'] for row in cursor.fetchall() if row.get('folderName')}
+        except Exception:
+            censored_set = set()
+
+        all_folders_set = translation_folders.union(activity_folders).union(censored_set)
 
         # 숨김 처리된 폴더 (is_visible == 0) 필터링
         hidden_folders = {
@@ -40,9 +46,6 @@ def get_all_folders(include_hidden: bool = False) -> List[Dict[str, Any]]:
 
         cursor.execute("SELECT folderName, COUNT(DISTINCT title) as chapter_count FROM translations WHERE folderName IS NOT NULL AND title IS NOT NULL GROUP BY folderName")
         chapter_counts = {row['folderName']: row['chapter_count'] for row in cursor.fetchall()}
-
-        cursor.execute("SELECT folderName FROM manual_translation_novels")
-        censored_set = {row['folderName'] for row in cursor.fetchall()}
 
         from server.services.reviewed_service import reviewed_service
 

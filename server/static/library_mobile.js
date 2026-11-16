@@ -41,6 +41,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const statUnreadBooks = document.getElementById('statUnreadBooks');
     const statCompletedBooks = document.getElementById('statCompletedBooks');
     const statHiddenBooks = document.getElementById('statHiddenBooks');
+    const statCensoredBooks = document.getElementById('statCensoredBooks');
     const mStatChips = document.querySelectorAll('.m-stat-chip');
 
     // Tag Editor Modal Elements
@@ -48,6 +49,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const tagModalBookName = document.getElementById('m-tag-editor-book-name');
     const isVisibleToggle = document.getElementById('m-book-is-visible-toggle');
     const isCompletedToggle = document.getElementById('m-book-is-completed-toggle');
+    const isCensoredToggle = document.getElementById('m-book-is-censored-toggle');
     const tagCheckboxForm = document.getElementById('m-tag-checkbox-form');
     const newTagForm = document.getElementById('m-new-tag-form');
     const newTagNameInput = document.getElementById('m-new-tag-name');
@@ -270,8 +272,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // --- Stats Bar Update ---
     function updateStatsBar() {
-        const visibleBooks = allBooks.filter(b => b.is_visible !== 0);
-        const hiddenCount = allBooks.filter(b => b.is_visible === 0).length;
+        const normalBooks = allBooks.filter(b => !b.is_censored);
+        const censoredBooks = allBooks.filter(b => Boolean(b.is_censored));
+
+        const visibleBooks = normalBooks.filter(b => b.is_visible !== 0);
+        const hiddenCount = normalBooks.filter(b => b.is_visible === 0).length;
 
         const total = visibleBooks.length;
         const pinned = visibleBooks.filter(b => b.pinned).length;
@@ -285,14 +290,24 @@ document.addEventListener('DOMContentLoaded', () => {
         if (statUnreadBooks) statUnreadBooks.textContent = unread;
         if (statCompletedBooks) statCompletedBooks.textContent = completed;
         if (statHiddenBooks) statHiddenBooks.textContent = hiddenCount;
+        if (statCensoredBooks) statCensoredBooks.textContent = censoredBooks.length;
     }
 
     // --- Tag Filters ---
     function renderTagFilters() {
+        const isCensoredShelf = activeStatusFilter === 'censored';
+        const scopedBooks = allBooks.filter(b =>
+            isCensoredShelf
+                ? Boolean(b.is_censored)
+                : (!b.is_censored && b.is_visible !== 0)
+        );
         const allTags = new Map();
-        allBooks.forEach(book => {
+        scopedBooks.forEach(book => {
             (book.tags || []).forEach(tag => allTags.set(tag.name, tag));
         });
+        if (activeTagFilter && !allTags.has(activeTagFilter)) {
+            activeTagFilter = null;
+        }
         const sortedTags = [...allTags.values()].sort((a, b) => a.name.localeCompare(b.name, 'ko'));
 
         let filtersHtml = `
@@ -312,11 +327,13 @@ document.addEventListener('DOMContentLoaded', () => {
     function getFilteredAndSortedBooks() {
         let list = [...allBooks];
 
-        // 1. Status Filter
-        if (activeStatusFilter === 'hidden') {
-            list = list.filter(b => b.is_visible === 0);
+        // 1. Status Filter (검열 서재와 일반 서재 완전 분리)
+        if (activeStatusFilter === 'censored') {
+            list = list.filter(b => Boolean(b.is_censored));
+        } else if (activeStatusFilter === 'hidden') {
+            list = list.filter(b => !b.is_censored && b.is_visible === 0);
         } else {
-            list = list.filter(b => b.is_visible !== 0);
+            list = list.filter(b => !b.is_censored && b.is_visible !== 0);
 
             if (activeStatusFilter === 'pinned') {
                 list = list.filter(b => b.pinned);
@@ -378,7 +395,13 @@ document.addEventListener('DOMContentLoaded', () => {
     function renderHeroSection() {
         if (!mHeroContinue) return;
 
-        const readBooks = allBooks.filter(b => b.activity && b.activity.last_read_timestamp && (b.activity.last_read_chapter_title || b.activity.last_read_pid));
+        const isCensoredShelf = activeStatusFilter === 'censored';
+        const scopedBooks = allBooks.filter(b =>
+            isCensoredShelf
+                ? Boolean(b.is_censored)
+                : (!b.is_censored && b.is_visible !== 0)
+        );
+        const readBooks = scopedBooks.filter(b => b.activity && b.activity.last_read_timestamp && (b.activity.last_read_chapter_title || b.activity.last_read_pid));
         if (readBooks.length === 0) {
             mHeroContinue.style.display = 'none';
             mHeroContinue.innerHTML = '';
@@ -401,7 +424,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     <div class="m-hero-info">
                         <div class="m-hero-tag">
                             <span class="material-icons" style="font-size: 11px;">history_edu</span>
-                            <span>최근 읽던 책 • ${escapeHtml(timeAgo)}</span>
+                            <span>${isCensoredShelf ? '🛡️ 검열 서재 • ' : ''}최근 읽던 책 • ${escapeHtml(timeAgo)}</span>
                         </div>
                         <div class="m-hero-title" data-action="read" data-book-name="${escapeHtml(heroBook.name)}">
                             ${escapeHtml(heroBook.name)}
@@ -432,11 +455,12 @@ document.addEventListener('DOMContentLoaded', () => {
         const booksToRender = getFilteredAndSortedBooks();
 
         if (booksToRender.length === 0) {
+            const isCensoredTab = activeStatusFilter === 'censored';
             mBookShelf.innerHTML = `
                 <div class="m-empty-shelf">
-                    <span class="material-icons">menu_book</span>
-                    <p style="font-size: 13px; font-weight: 700;">표시할 책이 없습니다.</p>
-                    <p style="font-size: 11px; margin-top: 3px; color: var(--text-muted);">검색어 또는 선택한 필터를 확인해보세요.</p>
+                    <span class="material-icons">${isCensoredTab ? 'shield' : 'menu_book'}</span>
+                    <p style="font-size: 13px; font-weight: 700;">${isCensoredTab ? '검열 서재로 분류된 책이 없습니다.' : '표시할 책이 없습니다.'}</p>
+                    <p style="font-size: 11px; margin-top: 3px; color: var(--text-muted);">${isCensoredTab ? '번역 관리 페이지나 책 설정에서 검열 소설로 분류할 수 있습니다.' : '검색어 또는 선택한 필터를 확인해보세요.'}</p>
                 </div>
             `;
             return;
@@ -469,7 +493,10 @@ document.addEventListener('DOMContentLoaded', () => {
         <div class="m-book-card" data-book-name="${escapeHtml(name)}">
             <div class="m-card-spine ${progress.isCompleted ? 'completed' : ''}"></div>
             <div class="m-card-top">
-                <span class="m-badge ${badgeClass}">${badgeText}</span>
+                <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap;">
+                    <span class="m-badge ${badgeClass}">${badgeText}</span>
+                    ${book.is_censored ? '<span class="m-badge censored">🛡️ 검열</span>' : ''}
+                </div>
                 <button class="m-pin-btn ${pinned ? 'pinned' : ''}" data-action="pin" data-book-name="${escapeHtml(name)}">
                     <span class="material-icons">${pinned ? 'star' : 'star_border'}</span>
                 </button>
@@ -540,6 +567,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 <div class="m-list-title">${escapeHtml(name)}</div>
                 <div class="m-list-sub">
                     <span class="m-badge ${badgeClass}">${badgeText}</span>
+                    ${book.is_censored ? '<span class="m-badge censored">🛡️ 검열</span>' : ''}
                     <span>${escapeHtml(progress.displayChapter)}</span>
                     ${!progress.isUnread ? `
                     <div class="m-list-progress-bar">
@@ -617,6 +645,7 @@ document.addEventListener('DOMContentLoaded', () => {
         isCompletedToggle.checked = activity?.is_completed === 1 || activity?.is_completed === true;
         const isVisibleFlag = currentEditingBook.is_visible !== 0 && activity?.is_visible !== 0;
         if (isVisibleToggle) isVisibleToggle.checked = isVisibleFlag;
+        if (isCensoredToggle) isCensoredToggle.checked = Boolean(currentEditingBook.is_censored);
         notesSummaryTextarea.value = activity?.summary || activity?.notes || '';
         if (mBookSummarySourceUrl) mBookSummarySourceUrl.value = '';
         if (mBookTocSourceUrl) mBookTocSourceUrl.value = '';
@@ -639,6 +668,7 @@ document.addEventListener('DOMContentLoaded', () => {
             initialModalState = {
                 isCompleted: isCompletedToggle.checked,
                 isVisible: isVisibleToggle ? isVisibleToggle.checked : true,
+                isCensored: isCensoredToggle ? isCensoredToggle.checked : false,
                 summary: notesSummaryTextarea.value
             };
         } catch (e) {
@@ -809,6 +839,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const is_completed = isCompletedToggle.checked;
         const is_visible = isVisibleToggle ? isVisibleToggle.checked : true;
+        const is_censored = isCensoredToggle ? isCensoredToggle.checked : Boolean(currentEditingBook.is_censored);
+        const censoredChanged = isCensoredToggle && (initialModalState.isCensored !== is_censored);
         const selectedCheckboxes = [...tagCheckboxForm.querySelectorAll('input[type="checkbox"]:checked')];
         let selectedTagIds = selectedCheckboxes.map(cb => parseInt(cb.value));
 
@@ -844,8 +876,17 @@ document.addEventListener('DOMContentLoaded', () => {
             })
         });
 
+        const promises = [tagsPromise, actPromise];
+        if (censoredChanged) {
+            promises.push(fetch(`/api/books/${encodeURIComponent(currentEditingBook.name)}/censored`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ is_censored: is_censored })
+            }));
+        }
+
         try {
-            const responses = await Promise.all([tagsPromise, actPromise]);
+            const responses = await Promise.all(promises);
             for (const r of responses) {
                 if (!r.ok) throw new Error(r.statusText);
             }
@@ -855,6 +896,7 @@ document.addEventListener('DOMContentLoaded', () => {
             currentEditingBook.activity.is_completed = is_completed ? 1 : 0;
             currentEditingBook.activity.is_visible = is_visible ? 1 : 0;
             currentEditingBook.is_visible = is_visible ? 1 : 0;
+            currentEditingBook.is_censored = is_censored;
             currentEditingBook.activity.summary = summary;
             currentEditingBook.activity.notes = summary;
 
@@ -1065,6 +1107,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (statChip) {
             activeStatusFilter = statChip.dataset.status;
             mStatChips.forEach(c => c.classList.toggle('active', c === statChip));
+            renderTagFilters();
             renderBooks();
             return;
         }

@@ -769,6 +769,7 @@ class RawCollectorRunner:
                     # 기존 레코드 제거 후 신규 적재 (단락 순서 정돈)
                     db.query(Translation).filter_by(url=ep_url).delete()
 
+                    now_ts = int(time.time())
                     for p_item in paragraphs:
                         rec = Translation(
                             url=ep_url,
@@ -776,6 +777,7 @@ class RawCollectorRunner:
                             original=p_item["text"],
                             translated="",  # 사용자 지정 빈칸 유지!
                             timestamp=0,  # 검열 소설 원문은 통계(오늘 번역 등)에서 영구 제외
+                            updated_at=now_ts,
                             folderName=folder_name,
                             title=save_title,
                             toc_sort_order=ep["sort_order"]

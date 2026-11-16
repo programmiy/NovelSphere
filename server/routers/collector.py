@@ -346,6 +346,7 @@ def save_manual_translations(req: SaveManualTranslationRequest, db: Session = De
             record.translated = trans_text
             record.folderName = folder_name  # 미분류 방지 영구 귀속
             record.timestamp = now
+            record.updated_at = now
             updated_count += 1
 
     db.commit()

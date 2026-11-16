@@ -37,8 +37,9 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
   Book? _recentBook;
   bool _isLoading = true;
   Map<String, int> _highlightCounts = {};
+  int _censoredCount = 0;
 
-  String _filter = 'all'; // all, pinned, reading, unread, completed, hidden
+  String _filter = 'all'; // all, pinned, reading, unread, completed, hidden, censored, marked
   String _sort = 'recent';
   String _searchQuery = '';
   bool _isGridView = true;
@@ -113,7 +114,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
         // PC 서버가 켜져 있으면 별도 터치 없이 자동으로 최신 챕터 및 수정사항을 당겨옵니다.
         if (triggerAutoSync && !SyncService.isSyncingNotifier.value) {
           SyncService.performIncrementalDownload(silent: true).then((result) {
-            if (result.success && result.updatedTranslations > 0 && mounted) {
+            if (result.success && mounted) {
               _loadLibrary();
               _loadHighlightCounts();
             }
@@ -133,14 +134,16 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
   Future<void> _loadLibrary() async {
     setState(() => _isLoading = true);
     final books = await LocalDbService.getBooks(
-      filter: _filter,
+      filter: _filter == 'marked' ? 'all' : _filter,
       query: _searchQuery,
       sort: _sort,
     );
+    final censoredCount = await LocalDbService.getCensoredBookCount();
 
     Book? recent;
-    final allBooks = await LocalDbService.getBooks(sort: 'recent', syncIntegrity: false);
-    final readingBooks = allBooks.where((b) => (b.lastReadTimestamp ?? 0) > 0 && !b.isCompleted).toList();
+    final scopeFilter = (_filter == 'censored') ? 'censored' : 'all';
+    final scopedBooks = await LocalDbService.getBooks(filter: scopeFilter, sort: 'recent', syncIntegrity: false);
+    final readingBooks = scopedBooks.where((b) => (b.lastReadTimestamp ?? 0) > 0 && !b.isCompleted).toList();
     if (readingBooks.isNotEmpty) {
       recent = readingBooks.first;
     }
@@ -149,6 +152,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
     setState(() {
       _books = books;
       _recentBook = recent;
+      _censoredCount = censoredCount;
       _isLoading = false;
     });
   }
@@ -714,6 +718,32 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
     );
   }
 
+  Future<void> _toggleBookCensored(Book book) async {
+    final nextCensored = !book.isCensored;
+    bool synced = false;
+    if (_isServerOnline) {
+      synced = await SyncService.updateBookCensoredOnServer(book.folderName, nextCensored);
+    }
+    await LocalDbService.toggleCensoredBook(
+      book.folderName,
+      book.isCensored,
+      enqueueSync: !synced,
+    );
+    await _loadLibrary();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          nextCensored
+              ? "'${book.folderName}' 검열 서재로 이동했습니다."
+              : "'${book.folderName}' 일반 서재로 복원했습니다.",
+        ),
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+    );
+  }
+
   void _showBookActionSheet(Book book, ReaderThemeData theme) {
     final isTablet = DeviceUtils.isTablet(context);
     HapticFeedback.heavyImpact();
@@ -961,6 +991,34 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                     Navigator.pop(ctx);
                     await LocalDbService.toggleVisibilityBook(book.folderName, book.isVisible);
                     _loadLibrary();
+                  },
+                ),
+                ListTile(
+                  leading: Container(
+                    padding: const EdgeInsets.all(9),
+                    decoration: BoxDecoration(
+                      color: (book.isCensored ? Colors.teal : Colors.redAccent).withOpacity(0.15),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      book.isCensored ? Icons.menu_book_rounded : Icons.shield_rounded,
+                      color: book.isCensored ? Colors.teal : Colors.redAccent,
+                      size: 20,
+                    ),
+                  ),
+                  title: Text(
+                    book.isCensored ? '일반 서재로 복원' : '검열 서재로 이동',
+                    style: TextStyle(color: theme.textColor, fontWeight: FontWeight.bold, fontSize: 14),
+                  ),
+                  subtitle: Text(
+                    book.isCensored
+                        ? '별도 검열 서재에서 해제하고 일반 서재에 표시합니다.'
+                        : '일반 서재에서 분리하여 별도 검열 서재에만 표시합니다.',
+                    style: TextStyle(color: theme.subTextColor, fontSize: 11),
+                  ),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    await _toggleBookCensored(book);
                   },
                 ),
               ],
@@ -1389,12 +1447,70 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
 
             Divider(height: 1, color: theme.borderColor.withOpacity(0.5)),
 
-            // 하단 태블릿 유틸리티 독 (마킹 요약 / 리모컨 / 알림 / 동기화)
+            // 하단 태블릿 유틸리티 독 (검열 서재 / 마킹 요약 / 리모컨 / 알림 / 동기화)
             Padding(
               padding: EdgeInsets.fromLTRB(isExpanded ? 12 : 8, 10, isExpanded ? 12 : 8, 14),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  InkWell(
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        _currentNavIndex = 0;
+                        _filter = _filter == 'censored' ? 'all' : 'censored';
+                      });
+                      _loadLibrary();
+                    },
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      width: double.infinity,
+                      padding: EdgeInsets.symmetric(
+                        horizontal: isExpanded ? 10 : 4,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.redAccent.withOpacity(_filter == 'censored' ? 0.28 : 0.12),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: Colors.redAccent.withOpacity(_filter == 'censored' ? 0.85 : 0.4),
+                        ),
+                      ),
+                      child: isExpanded
+                          ? Row(
+                              children: [
+                                const Icon(Icons.shield_rounded, color: Colors.redAccent, size: 17),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    _filter == 'censored'
+                                        ? '일반 서재로 복귀'
+                                        : '검열 서재 ($_censoredCount)',
+                                    style: const TextStyle(
+                                      color: Colors.redAccent,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            )
+                          : Column(
+                              children: [
+                                const Icon(Icons.shield_rounded, color: Colors.redAccent, size: 17),
+                                Text(
+                                  '검열 $_censoredCount',
+                                  style: const TextStyle(
+                                    color: Colors.redAccent,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ],
+                            ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
                   if (totalHighlights > 0) ...[
                     InkWell(
                       onTap: () {
@@ -1706,7 +1822,9 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
           ),
           const SizedBox(height: 14),
           Text(
-            '표시할 소설이 없습니다.',
+            _filter == 'censored'
+                ? '검열 서재로 분류된 소설이 없습니다.'
+                : '표시할 소설이 없습니다.',
             style: TextStyle(
               color: theme.subTextColor,
               fontSize: 15,
@@ -1717,9 +1835,12 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
           Text(
             _filter == 'marked'
                 ? '수정 대기 마킹이 등록된 소설이 없습니다.'
-                : (_searchQuery.isNotEmpty
-                    ? '검색어와 일치하는 소설이 없습니다.'
-                    : 'PC에서 번역한 소설을 동기화하여 서재를 채워보세요.'),
+                : (_filter == 'censored'
+                    ? 'PC 번역관리/서재에서 검열 소설로 분류하거나 책 길게 누르기로 이동할 수 있습니다.'
+                    : (_searchQuery.isNotEmpty
+                        ? '검색어와 일치하는 소설이 없습니다.'
+                        : 'PC에서 번역한 소설을 동기화하여 서재를 채워보세요.')),
+            textAlign: TextAlign.center,
             style: TextStyle(
               color: theme.subTextColor.withOpacity(0.7),
               fontSize: 12,
@@ -1802,13 +1923,13 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                               decoration: BoxDecoration(
-                                color: primary.withOpacity(0.15),
+                                color: (_filter == 'censored' ? Colors.redAccent : primary).withOpacity(0.15),
                                 borderRadius: BorderRadius.circular(8),
                               ),
                               child: Text(
-                                '이어 읽기 데스크',
+                                _filter == 'censored' ? '🛡️ 검열 서재 · 이어 읽기' : '이어 읽기 데스크',
                                 style: TextStyle(
-                                  color: primary,
+                                  color: _filter == 'censored' ? Colors.redAccent : primary,
                                   fontSize: 10.5,
                                   fontWeight: FontWeight.bold,
                                 ),
@@ -1922,7 +2043,9 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    '소설 ${_books.length}권 보관 중 · 아래 책장에서 읽을 작품을 선택하세요.',
+                    _filter == 'censored'
+                        ? '🛡️ 검열 서재 ${_books.length}권 보관 중 · 아래 책장에서 읽을 작품을 선택하세요.'
+                        : '소설 ${_books.length}권 보관 중 · 아래 책장에서 읽을 작품을 선택하세요.',
                     style: TextStyle(color: theme.subTextColor, fontSize: 12.5),
                   ),
                 ],
@@ -2132,7 +2255,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
     );
   }
 
-  /// 태블릿 전용 필터 칩 ('🖊️ 마킹 있음' 포함)
+  /// 태블릿 전용 필터 칩 ('🖊️ 마킹 있음' 및 '🛡️ 검열 서재' 포함)
   Widget _buildTabletFilterChips(ReaderThemeData theme, int totalHighlights) {
     final filters = [
       {'id': 'all', 'label': '전체'},
@@ -2142,6 +2265,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
       {'id': 'unread', 'label': '미독'},
       {'id': 'completed', 'label': '완독'},
       {'id': 'hidden', 'label': '보관함'},
+      {'id': 'censored', 'label': _censoredCount > 0 ? '🛡️ 검열 서재 ($_censoredCount)' : '🛡️ 검열 서재'},
     ];
 
     final primary = HyperAestheticTheme.getAmbientPrimary(theme);
@@ -2155,7 +2279,10 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
           final id = f['id']!;
           final isSelected = (_filter == id);
           final isMarkedChip = id == 'marked';
-          final activeColor = isMarkedChip ? Colors.amber.shade700 : primary;
+          final isCensoredChip = id == 'censored';
+          final activeColor = isCensoredChip
+              ? Colors.redAccent.shade700
+              : (isMarkedChip ? Colors.amber.shade700 : primary);
 
           return Padding(
             padding: const EdgeInsets.only(right: 8),
@@ -2179,18 +2306,22 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                     border: Border.all(
                       color: isSelected
                           ? activeColor
-                          : (isMarkedChip && totalHighlights > 0
-                              ? Colors.amber.withOpacity(0.55)
-                              : theme.borderColor.withOpacity(0.85)),
+                          : (isCensoredChip && _censoredCount > 0
+                              ? Colors.redAccent.withOpacity(0.55)
+                              : (isMarkedChip && totalHighlights > 0
+                                  ? Colors.amber.withOpacity(0.55)
+                                  : theme.borderColor.withOpacity(0.85))),
                       width: 1.0,
                     ),
                   ),
                   child: Text(
                     f['label']!,
                     style: TextStyle(
-                      color: isSelected ? Colors.white : theme.textColor,
+                      color: isSelected
+                          ? Colors.white
+                          : (isCensoredChip ? Colors.redAccent : theme.textColor),
                       fontSize: 12,
-                      fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                      fontWeight: isSelected || isCensoredChip ? FontWeight.bold : FontWeight.w500,
                     ),
                   ),
                 ),
@@ -2337,6 +2468,28 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                             ),
                           ),
                         ),
+                        // 검열 서재 분류 뱃지
+                        if (book.isCensored)
+                          Positioned(
+                            bottom: 14,
+                            left: 14,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: Colors.red.shade800.withOpacity(0.92),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: Colors.redAccent.shade100, width: 0.7),
+                              ),
+                              child: const Text(
+                                '🛡️ 검열',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ),
                         // 수정 대기 하이라이트 골드 뱃지 (탭 시 마킹 모아보기 시트 오픈)
                         if (hlCount > 0)
                           Positioned(
@@ -2557,15 +2710,40 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                             crossAxisAlignment: CrossAxisAlignment.start,
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              Text(
-                                book.folderName,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: theme.textColor,
-                                  fontSize: 14.5,
-                                  fontWeight: FontWeight.bold,
-                                ),
+                              Row(
+                                children: [
+                                  if (book.isCensored) ...[
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      margin: const EdgeInsets.only(right: 6),
+                                      decoration: BoxDecoration(
+                                        color: Colors.redAccent.withOpacity(0.16),
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(color: Colors.redAccent.withOpacity(0.45)),
+                                      ),
+                                      child: const Text(
+                                        '🛡️ 검열',
+                                        style: TextStyle(
+                                          color: Colors.redAccent,
+                                          fontSize: 9.5,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                  Expanded(
+                                    child: Text(
+                                      book.folderName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: theme.textColor,
+                                        fontSize: 14.5,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                               const SizedBox(height: 3),
                               Text(
@@ -2680,7 +2858,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
             ),
 
             // 3. Hero 앰비언트 쇼케이스 카드 (최근 읽던 소설)
-            if (_recentBook != null && _searchQuery.isEmpty && _filter == 'all')
+            if (_recentBook != null && _searchQuery.isEmpty && (_filter == 'all' || _filter == 'censored'))
               SliverToBoxAdapter(
                 child: _buildHeroContinueCard(theme, _recentBook!),
               ),
@@ -2706,13 +2884,13 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       Icon(
-                        Icons.auto_stories_outlined,
+                        _filter == 'censored' ? Icons.shield_outlined : Icons.auto_stories_outlined,
                         size: 56,
                         color: theme.subTextColor.withOpacity(0.4),
                       ),
                       const SizedBox(height: 14),
                       Text(
-                        '표시할 소설이 없습니다.',
+                        _filter == 'censored' ? '검열 서재로 분류된 소설이 없습니다.' : '표시할 소설이 없습니다.',
                         style: TextStyle(
                           color: theme.subTextColor,
                           fontSize: 15,
@@ -2817,13 +2995,13 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                         ],
                       ),
                       Text(
-                        '독립 오프라인 전자책 서재',
+                        _filter == 'censored' ? '🛡️ 검열 소설 별도 서재' : '독립 오프라인 전자책 서재',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          color: theme.subTextColor,
+                          color: _filter == 'censored' ? Colors.redAccent : theme.subTextColor,
                           fontSize: 11,
-                          fontWeight: FontWeight.w500,
+                          fontWeight: _filter == 'censored' ? FontWeight.bold : FontWeight.w500,
                         ),
                       ),
                     ],
@@ -2838,24 +3016,41 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
             mainAxisSize: MainAxisSize.min,
             children: [
               IconButton(
-                icon: Icon(Icons.tablet_mac_rounded, color: theme.subTextColor, size: 20),
+                icon: Icon(
+                  Icons.shield_rounded,
+                  color: _filter == 'censored' ? Colors.redAccent : theme.subTextColor,
+                  size: 19,
+                ),
+                tooltip: '검열 서재 전환',
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 38),
+                padding: const EdgeInsets.all(4),
+                onPressed: () {
+                  HapticFeedback.selectionClick();
+                  setState(() {
+                    _filter = _filter == 'censored' ? 'all' : 'censored';
+                  });
+                  _loadLibrary();
+                },
+              ),
+              IconButton(
+                icon: Icon(Icons.tablet_mac_rounded, color: theme.subTextColor, size: 19),
                 tooltip: 'UI 모드 전환 (폰/태블릿)',
-                constraints: const BoxConstraints(minWidth: 36, minHeight: 40),
-                padding: const EdgeInsets.all(6),
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 38),
+                padding: const EdgeInsets.all(4),
                 onPressed: () => _showUiModeSwitchSheet(theme),
               ),
               IconButton(
-                icon: Icon(Icons.settings_remote_rounded, color: primary, size: 21),
+                icon: Icon(Icons.settings_remote_rounded, color: primary, size: 20),
                 tooltip: '번역 리모컨',
-                constraints: const BoxConstraints(minWidth: 38, minHeight: 40),
-                padding: const EdgeInsets.all(6),
+                constraints: const BoxConstraints(minWidth: 34, minHeight: 38),
+                padding: const EdgeInsets.all(4),
                 onPressed: () {
                   HapticFeedback.lightImpact();
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const RemoteControlScreen()));
                 },
               ),
               _buildNotificationBell(theme),
-              const SizedBox(width: 4),
+              const SizedBox(width: 2),
               _buildSyncStatusBadge(theme),
             ],
           ),
@@ -3169,13 +3364,20 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                               Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                                 decoration: BoxDecoration(
-                                  color: primary.withOpacity(0.14),
+                                  color: (book.isCensored ? Colors.redAccent : primary).withOpacity(0.14),
                                   borderRadius: BorderRadius.circular(6),
-                                  border: Border.all(color: primary.withOpacity(0.3), width: 0.8),
+                                  border: Border.all(
+                                    color: (book.isCensored ? Colors.redAccent : primary).withOpacity(0.3),
+                                    width: 0.8,
+                                  ),
                                 ),
                                 child: Text(
-                                  '계속 읽기',
-                                  style: TextStyle(color: primary, fontSize: 10, fontWeight: FontWeight.bold),
+                                  book.isCensored ? '🛡️ 검열 서재' : '계속 읽기',
+                                  style: TextStyle(
+                                    color: book.isCensored ? Colors.redAccent : primary,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                  ),
                                 ),
                               ),
                               const SizedBox(width: 8),
@@ -3259,6 +3461,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
       {'id': 'unread', 'label': '미독'},
       {'id': 'completed', 'label': '완독'},
       {'id': 'hidden', 'label': '보관함'},
+      {'id': 'censored', 'label': _censoredCount > 0 ? '🛡️ 검열 서재 ($_censoredCount)' : '🛡️ 검열 서재'},
     ];
 
     final primary = HyperAestheticTheme.getAmbientPrimary(theme);
@@ -3269,13 +3472,17 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
       child: Row(
         children: filters.map((f) {
-          final isSelected = (_filter == f['id']);
+          final id = f['id']!;
+          final isSelected = (_filter == id);
+          final isCensoredChip = id == 'censored';
+          final chipColor = isCensoredChip ? Colors.redAccent.shade700 : primary;
+
           return Padding(
             padding: const EdgeInsets.only(right: 8),
             child: InkWell(
               onTap: () {
                 HapticFeedback.selectionClick();
-                setState(() => _filter = f['id']!);
+                setState(() => _filter = id);
                 _loadLibrary();
               },
               borderRadius: BorderRadius.circular(18),
@@ -3285,20 +3492,20 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                   duration: const Duration(milliseconds: 180),
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                   decoration: BoxDecoration(
-                    color: isSelected
-                        ? primary
-                        : theme.surfaceColor,
+                    color: isSelected ? chipColor : theme.surfaceColor,
                     borderRadius: BorderRadius.circular(18),
                     border: Border.all(
                       color: isSelected
-                          ? primary
-                          : theme.borderColor.withOpacity(0.85),
+                          ? chipColor
+                          : (isCensoredChip && _censoredCount > 0
+                              ? Colors.redAccent.withOpacity(0.55)
+                              : theme.borderColor.withOpacity(0.85)),
                       width: 1.0,
                     ),
                     boxShadow: [
                       if (isSelected)
                         BoxShadow(
-                          color: primary.withOpacity(0.28),
+                          color: chipColor.withOpacity(0.28),
                           blurRadius: 8,
                           offset: const Offset(0, 2),
                         )
@@ -3313,9 +3520,11 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                   child: Text(
                     f['label']!,
                     style: TextStyle(
-                      color: isSelected ? Colors.white : theme.textColor,
+                      color: isSelected
+                          ? Colors.white
+                          : (isCensoredChip ? Colors.redAccent : theme.textColor),
                       fontSize: 12,
-                      fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                      fontWeight: isSelected || isCensoredChip ? FontWeight.bold : FontWeight.w500,
                     ),
                   ),
                 ),
@@ -3436,6 +3645,27 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                                     color: Colors.white.withOpacity(0.9),
                                   ),
                                 ),
+                                if (book.isCensored)
+                                  Positioned(
+                                    top: 6,
+                                    left: 10,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: Colors.red.shade800.withOpacity(0.92),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(color: Colors.redAccent.shade100, width: 0.7),
+                                      ),
+                                      child: const Text(
+                                        '🛡️ 검열',
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 9,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                                 // 즐겨찾기 별 뱃지 (안전한 터치 타깃)
                                 Positioned(
                                   top: 4,
@@ -3598,6 +3828,25 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                                     if (book.isPinned) ...[
                                       const Icon(Icons.star_rounded, color: Colors.amber, size: 16),
                                       const SizedBox(width: 4),
+                                    ],
+                                    if (book.isCensored) ...[
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                                        margin: const EdgeInsets.only(right: 5),
+                                        decoration: BoxDecoration(
+                                          color: Colors.redAccent.withOpacity(0.16),
+                                          borderRadius: BorderRadius.circular(6),
+                                          border: Border.all(color: Colors.redAccent.withOpacity(0.4)),
+                                        ),
+                                        child: const Text(
+                                          '🛡️ 검열',
+                                          style: TextStyle(
+                                            color: Colors.redAccent,
+                                            fontSize: 9,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ),
                                     ],
                                     Expanded(
                                       child: Text(

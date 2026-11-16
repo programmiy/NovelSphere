@@ -154,6 +154,9 @@ class PendingUploadSummary {
       } else if (type == 'pin') {
         final folder = (payload['folder_name'] as String? ?? payload['folderName'] as String? ?? targetId ?? '').trim();
         slotKey = 'pin:${folder.isNotEmpty ? folder : (row['id'] ?? glossarySeq++)}';
+      } else if (type == 'censored') {
+        final folder = (payload['folderName'] as String? ?? payload['folder_name'] as String? ?? targetId ?? '').trim();
+        slotKey = 'censored:${folder.isNotEmpty ? folder : (row['id'] ?? glossarySeq++)}';
       } else {
         slotKey = 'other:$type:${targetId ?? row['id'] ?? glossarySeq++}';
       }
@@ -340,6 +343,23 @@ class PendingUploadSummary {
           changeType: slot.changeType,
           title: folder,
           subtitle: isPinned ? '서재 최상단 고정 ON' : '서재 최상단 고정 해제',
+          bookName: folder,
+          timestamp: ts,
+          mergedCount: slot.mergedCount,
+          rawPayload: p,
+        );
+
+      case 'censored':
+        final folder = _nonEmptyString(p['folderName']) ??
+            _nonEmptyString(p['folder_name']) ??
+            _nonEmptyString(slot.targetId) ??
+            '소설';
+        final isCensored = (p['is_censored'] == 1) || (p['is_censored'] == true);
+        return PendingUploadItem(
+          category: PendingUploadCategory.activity,
+          changeType: slot.changeType,
+          title: folder,
+          subtitle: isCensored ? '🛡️ 검열 서재로 분류' : '📚 일반 서재로 복원',
           bookName: folder,
           timestamp: ts,
           mergedCount: slot.mergedCount,

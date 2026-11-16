@@ -11,7 +11,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;900&family=Special+Elite&family=Courier+Prime:ital,wght@0,400;0,700;1,400&family=Gowun+Batang:wght@400;700&family=Noto+Serif+KR:wght@400;600;700&display=swap" rel="stylesheet">
     <link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet">
-    <link rel="stylesheet" href="/static/library.css?v=3.9">
+    <link rel="stylesheet" href="/static/library.css?v=4.0">
 </head>
 <body>
     <div class="library-container">
@@ -46,7 +46,7 @@
                         <span class="material-icons">local_library</span>
                     </div>
                     <div class="brand-text">
-                        <h1 class="font-display">나의 서재</h1>
+                        <h1 class="font-display">나의 서재 <span id="libraryModeHeaderBadge" class="library-mode-badge" style="display: none;">🛡️ 검열 서재</span></h1>
                         <p class="subtitle font-typewriter">DIFFERENCE ENGINE ARCHIVE & BIBLIOTHECA</p>
                     </div>
                 </div>
@@ -70,6 +70,9 @@
                     <a href="/raw_collector" class="btn btn-outline nav-btn" title="검열 회피 및 수동 번역용 원문 일괄 수집기">
                         <span class="material-icons">file_download</span> 원문 수집기
                     </a>
+                    <button type="button" id="toggle-censored-library-btn" class="btn btn-outline nav-btn censored-shelf-toggle-btn" title="번역 관리에서 검열 소설로 분류된 별도 서재로 전환합니다.">
+                        <span class="material-icons">shield</span> <span id="censoredShelfBtnText">검열 서재</span> (<span id="headerCountCensored">0</span>)
+                    </button>
                     <button class="btn btn-icon theme-toggle-btn" id="darkModeToggle" title="다크 모드 토글">
                         <span class="material-icons">dark_mode</span>
                     </button>
@@ -265,6 +268,9 @@
                 <button class="status-tab-btn" data-status="hidden" id="tabHiddenBooks" title="서재에서 숨겨진 소설 목록">
                     👁️ 숨김 (<span id="countHidden">0</span>)
                 </button>
+                <button class="status-tab-btn censored-tab-btn" data-status="censored" id="tabCensoredBooks" title="번역 관리에서 검열 소설로 분류된 별도 서재">
+                    🛡️ 검열 서재 (<span id="countCensored">0</span>)
+                </button>
             </div>
 
             <!-- 태그 필터 바 -->
@@ -360,6 +366,21 @@
                         <label class="toggle-switch">
                             <input type="checkbox" id="book-is-visible-toggle" checked>
                             <span class="slider"></span>
+                        </label>
+                    </div>
+
+                    <!-- 검열 서재 분류 토글 -->
+                    <div class="setting-toggle-row censored-setting-box">
+                        <div class="toggle-info">
+                            <div class="toggle-title-wrap">
+                                <label for="book-is-censored-toggle" class="toggle-title">검열 서재 분류 (별도 서재)</label>
+                                <span id="censored-status-badge" class="completed-pill status-normal-shelf">📚 일반 서재</span>
+                            </div>
+                            <span class="toggle-desc">활성화하면 일반 서재 목록에서 분리되어 '🛡️ 검열 서재' 별도 서재에만 표시됩니다.</span>
+                        </div>
+                        <label class="toggle-switch">
+                            <input type="checkbox" id="book-is-censored-toggle">
+                            <span class="slider slider-crimson"></span>
                         </label>
                     </div>
                 </div>
@@ -610,7 +631,7 @@
     </div>
 
     <script src="/static/steampunk-sound.js?v=2.0"></script>
-    <script type="module" src="/static/library.js?v=3.9"></script>
+    <script type="module" src="/static/library.js?v=4.0"></script>
     <script>
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', () => {
