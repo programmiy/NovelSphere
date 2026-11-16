@@ -62,6 +62,6 @@ PC 번역관리 페이지(`/admin`)에서 검열/수동 번역(`ManualTranslatio
 4. `mobile_app` `flutter test` → **44 passed (All tests passed!)** (`censoredOnly` 하위 필터 조합 포함)
 5. `mobile_app` `flutter analyze --no-pub` → **No issues found!**
 6. `.\venv\Scripts\pytest.exe tests/test_book_toc_order.py -v` → **3 passed**
-7. **모바일 릴리즈 APK 빌드 & OTA 배포** (`v1.8.6+2026111601`):
-   - `.\venv\Scripts\python.exe .agents/skills/mobile-release-build/scripts/bump_and_build.py --version "1.8.6" --build-number "2026111601" --notes ... --build` 성공
-   - 산출물: `mobile_app\build\app\outputs\flutter-apk\app-release.apk`, `server\static\lanovel-reader-release.apk` (`27,677,111 bytes` / `26.39 MB`, `2026-11-17 00:06:47`) & Wi-Fi OTA SSE 업데이트 브로드캐스트 완료
+7. **모바일 릴리즈 APK 빌드 & OTA 배포** (`v1.8.7+2026111701`):
+   - `.\venv\Scripts\python.exe .agents/skills/mobile-release-build/scripts/bump_and_build.py --version "1.8.7" --notes ... --build` 성공
+   - 산출물: `mobile_app\build\app\outputs\flutter-apk\app-release.apk`, `server\static\lanovel-reader-release.apk` (`26.39 MB`, `2026-11-17 00:14:04`) & Wi-Fi OTA SSE 업데이트 브로드캐스트 완료
