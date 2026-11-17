@@ -686,6 +686,7 @@ button, input, select, textarea {
     display: flex;
     align-items: center;
     gap: 12px;
+    min-width: 0;
     backdrop-filter: blur(12px);
     position: relative;
     box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
@@ -724,8 +725,8 @@ body:not(.dark-mode) .hud-deck {
     position: relative;
     display: flex;
     align-items: center;
-    flex: 1 1 340px;
-    min-width: 280px;
+    flex: 1 1 260px;
+    min-width: 220px;
 }
 
 .search-input-wrapper .search-icon {
@@ -909,6 +910,12 @@ body:not(.dark-mode) .btn-jump-novel {
 
 .cyber-select {
     min-width: 210px;
+    width: 220px;
+    max-width: 100%;
+    flex: 0 1 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     height: 48px;
     font-size: 14px;
     font-weight: 600;
@@ -2422,6 +2429,10 @@ body.dark-mode .translated-cell-container {
     border-radius: 20px !important;
     font-size: 12px !important;
     padding: 5px 12px !important;
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .btn-bulk-exclude {
