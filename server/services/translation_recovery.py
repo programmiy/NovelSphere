@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from server.models import Translation, TranslationTrash, CleanupNotification
 from server.quota import record_api_call
-from server.notifications import notify_verbatim_cleanup
+from server.notifications import notify_api_error, notify_verbatim_cleanup
 from server.settings import settings
 from server.services.rpm_manager import (
     recycle_gemini_session,
@@ -376,12 +376,32 @@ def _recover_verbatim_items(
     return [v for v in verbatim_detected_items if str(v["id"]) not in recovered_ids]
 
 
+def _split_sub_batch(
+    items: List[TranslationItemInput],
+    api_url: str,
+    wait_time_on_block: int,
+    depth: int,
+    overload_state: Optional[Dict[str, int]] = None,
+) -> Tuple[Dict[str, str], Set[str]]:
+    """하위 배치 2분할 및 결과 병합 공통 헬퍼."""
+    mid = len(items) // 2
+    res1, cens1 = _translate_sub_batch_with_safety_split(
+        items[:mid], api_url, wait_time_on_block, depth + 1, overload_state=overload_state
+    )
+    time.sleep(1.0)
+    res2, cens2 = _translate_sub_batch_with_safety_split(
+        items[mid:], api_url, wait_time_on_block, depth + 1, overload_state=overload_state
+    )
+    return {**res1, **res2}, cens1.union(cens2)
+
+
 def _fallback_hdtrans_or_split(
     items: List[TranslationItemInput],
     reason: str,
     depth: int,
     api_url: str,
-    wait_time_on_block: int
+    wait_time_on_block: int,
+    overload_state: Optional[Dict[str, int]] = None,
 ) -> Tuple[Dict[str, str], Set[str]]:
     """
     검열 발생 시 hdTrans(오프라인 번역 엔진)를 우선 사용하여 대체 번역을 수행하고,
@@ -406,17 +426,7 @@ def _fallback_hdtrans_or_split(
             f"{wait_time_on_block}초 대기 후 추가 2분할을 시도합니다."
         )
         time.sleep(wait_time_on_block)
-        mid = len(items) // 2
-        first_half = items[:mid]
-        second_half = items[mid:]
-
-        res1, cens1 = _translate_sub_batch_with_safety_split(first_half, api_url, wait_time_on_block, depth + 1)
-        time.sleep(1.0)
-        res2, cens2 = _translate_sub_batch_with_safety_split(second_half, api_url, wait_time_on_block, depth + 1)
-
-        combined_map = {**res1, **res2}
-        combined_cens = cens1.union(cens2)
-        return combined_map, combined_cens
+        return _split_sub_batch(items, api_url, wait_time_on_block, depth, overload_state=overload_state)
     else:
         # Single item blocked -> Fast-Fail
         single_item = items[0]
@@ -431,53 +441,82 @@ def _translate_sub_batch_with_safety_split(
     items: List[TranslationItemInput],
     api_url: str,
     wait_time_on_block: int = 5,
-    depth: int = 1
+    depth: int = 1,
+    overload_state: Optional[Dict[str, int]] = None,
+    max_consecutive_503: int = 2,
+    retry_delay_on_503: float = 3.0,
 ) -> Tuple[Dict[str, str], Set[str]]:
     """
     검열 발생 또는 파싱 실패 시 재귀적 2분할 번역을 수행합니다.
     - len(items) > 1: 분할하여 안전한 문장들 번역 계속 진행 (검열 감지 시 hdTrans 우선 대체 번역)
     - len(items) == 1: Fast-Fail 적용 (hdTrans 우선 대체 번역, 실패 시 '[검열로 인해 번역 생략]' 처리 후 다음으로 진행)
+    - overload_state 전달 시(검열 배치 분할): 503 과부하 발생 시 재분할을 금지하고,
+      1회 재시도 후 max_consecutive_503(기본 2)회 연속 발생 시 HTTP 503으로 즉시 중단합니다.
     반환값: (translated_map: dict, censored_ids: set)
     """
     if not items:
         return {}, set()
 
     sub_prompt = _build_translation_prompt(items)
-    try:
-        sub_data = call_gemini_api(api_url, sub_prompt)
-    except requests.exceptions.HTTPError as e:
-        if e.response.status_code == 429:
-            recycle_gemini_session()
-            raise HTTPException(status_code=429, detail="API 요청 한도 초과. 잠시 후 다시 시도해주세요.")
-        logger.warning(f"분할 번역 중 HTTP 오류 ({e}). 하위 분할을 시도합니다.")
-        sub_data = None
-    except Exception as e:
-        logger.warning(f"분할 번역 중 오류 ({e}). 하위 분할을 시도합니다.")
-        sub_data = None
+    sub_data = None
+    while True:
+        try:
+            sub_data = call_gemini_api(api_url, sub_prompt)
+            if overload_state is not None:
+                overload_state["consecutive_503"] = 0
+            break
+        except requests.exceptions.HTTPError as e:
+            status_code = getattr(getattr(e, "response", None), "status_code", None)
+            if status_code == 429:
+                recycle_gemini_session()
+                raise HTTPException(status_code=429, detail="API 요청 한도 초과. 잠시 후 다시 시도해주세요.")
+            if status_code == 503 and overload_state is not None:
+                overload_state["consecutive_503"] = overload_state.get("consecutive_503", 0) + 1
+                count_503 = overload_state["consecutive_503"]
+                if count_503 >= max_consecutive_503:
+                    logger.error(
+                        f"[검열 분할 번역 503 중단] 검열 배치 분할 중 503 과부하가 {count_503}회 연속 발생하여 즉시 중단합니다."
+                    )
+                    notify_api_error(
+                        error_title="검열 분할 번역 과부하 (503)",
+                        message=f"검열 배치 분할 번역 중 503 과부하가 {count_503}회 연속 발생하여 번역을 일시 중지했습니다.",
+                        error_type="503 OVERLOAD",
+                    )
+                    raise HTTPException(
+                        status_code=503,
+                        detail=f"검열 분할 번역 중 API 과부하(503)가 {count_503}회 연속 발생하여 번역을 일시 중지합니다.",
+                    )
+                logger.warning(
+                    f"[검열 분할 번역 503 감지] {count_503}/{max_consecutive_503}회 발생. "
+                    f"하위 분할 없이 {retry_delay_on_503}초 대기 후 동일 묶음을 재시도합니다."
+                )
+                time.sleep(retry_delay_on_503)
+                continue
+            logger.warning(f"분할 번역 중 HTTP 오류 ({e}). 하위 분할을 시도합니다.")
+            sub_data = None
+            break
+        except Exception as e:
+            logger.warning(f"분할 번역 중 오류 ({e}). 하위 분할을 시도합니다.")
+            sub_data = None
+            break
 
     if sub_data is None:
         if len(items) > 1:
-            mid = len(items) // 2
-            res1, cens1 = _translate_sub_batch_with_safety_split(items[:mid], api_url, wait_time_on_block, depth + 1)
-            time.sleep(1.0)
-            res2, cens2 = _translate_sub_batch_with_safety_split(items[mid:], api_url, wait_time_on_block, depth + 1)
-            return {**res1, **res2}, cens1.union(cens2)
+            return _split_sub_batch(items, api_url, wait_time_on_block, depth, overload_state=overload_state)
         else:
             single_item = items[0]
             return {str(single_item.id): single_item.text}, set()
 
     blocked, reason = is_safety_blocked(sub_data)
     if blocked:
-        return _fallback_hdtrans_or_split(items, reason, depth, api_url, wait_time_on_block)
+        return _fallback_hdtrans_or_split(
+            items, reason, depth, api_url, wait_time_on_block, overload_state=overload_state
+        )
 
     # Parse response
     if not sub_data.get('candidates') or not sub_data['candidates']:
         if len(items) > 1:
-            mid = len(items) // 2
-            res1, cens1 = _translate_sub_batch_with_safety_split(items[:mid], api_url, wait_time_on_block, depth + 1)
-            time.sleep(1.0)
-            res2, cens2 = _translate_sub_batch_with_safety_split(items[mid:], api_url, wait_time_on_block, depth + 1)
-            return {**res1, **res2}, cens1.union(cens2)
+            return _split_sub_batch(items, api_url, wait_time_on_block, depth, overload_state=overload_state)
         else:
             logger.warning(f"[단일 문장 번역 실패] ID: {items[0].id}. 원문 오염을 방지하기 위해 빈 번역문으로 처리합니다.")
             return {str(items[0].id): ""}, set()
@@ -486,13 +525,11 @@ def _translate_sub_batch_with_safety_split(
     finish_reason = candidate.get('finishReason')
     if finish_reason and finish_reason != 'STOP':
         if finish_reason in ('SAFETY', 'BLOCKLIST', 'PROHIBITED_CONTENT'):
-            return _fallback_hdtrans_or_split(items, finish_reason, depth, api_url, wait_time_on_block)
+            return _fallback_hdtrans_or_split(
+                items, finish_reason, depth, api_url, wait_time_on_block, overload_state=overload_state
+            )
         if len(items) > 1:
-            mid = len(items) // 2
-            res1, cens1 = _translate_sub_batch_with_safety_split(items[:mid], api_url, wait_time_on_block, depth + 1)
-            time.sleep(1.0)
-            res2, cens2 = _translate_sub_batch_with_safety_split(items[mid:], api_url, wait_time_on_block, depth + 1)
-            return {**res1, **res2}, cens1.union(cens2)
+            return _split_sub_batch(items, api_url, wait_time_on_block, depth, overload_state=overload_state)
         else:
             return {str(items[0].id): ""}, set()
 
@@ -504,21 +541,13 @@ def _translate_sub_batch_with_safety_split(
         except Exception as e:
             logger.warning(f"분할 번역 JSON 파싱 실패 ({e}), 원본: '{raw_text[:100]}...'. 추가 분할을 시도합니다.")
             if len(items) > 1:
-                mid = len(items) // 2
-                res1, cens1 = _translate_sub_batch_with_safety_split(items[:mid], api_url, wait_time_on_block, depth + 1)
-                time.sleep(1.0)
-                res2, cens2 = _translate_sub_batch_with_safety_split(items[mid:], api_url, wait_time_on_block, depth + 1)
-                return {**res1, **res2}, cens1.union(cens2)
+                return _split_sub_batch(items, api_url, wait_time_on_block, depth, overload_state=overload_state)
             else:
                 single_item = items[0]
                 logger.warning(f"[Fast-Fail] 단일 문장(ID: {single_item.id}) 파싱 실패로 빈 번역문으로 처리합니다.")
                 return {str(single_item.id): ""}, set()
     else:
         if len(items) > 1:
-            mid = len(items) // 2
-            res1, cens1 = _translate_sub_batch_with_safety_split(items[:mid], api_url, wait_time_on_block, depth + 1)
-            time.sleep(1.0)
-            res2, cens2 = _translate_sub_batch_with_safety_split(items[mid:], api_url, wait_time_on_block, depth + 1)
-            return {**res1, **res2}, cens1.union(cens2)
+            return _split_sub_batch(items, api_url, wait_time_on_block, depth, overload_state=overload_state)
         else:
             return {str(items[0].id): ""}, set()

@@ -221,3 +221,130 @@ def test_translate_endpoint_prohibited_content_with_hdtrans():
             assert t["censored"] is False
             assert len(t["translated"]) > 0
 
+
+def _make_http_503_error():
+    import requests
+    from unittest.mock import MagicMock
+
+    resp = MagicMock()
+    resp.status_code = 503
+    err = requests.exceptions.HTTPError("503 Server Error: Service Unavailable")
+    err.response = resp
+    return err
+
+
+def test_censored_batch_split_503_retries_once_without_splitting_and_succeeds():
+    """검열 배치 분할 중 503 1회 발생 시 추가 2분할 없이 동일 묶음 재시도 후 성공하면 정상 완료되는지 검증"""
+    payload = {
+        "url": "https://ncode.syosetu.com/n1234/2/",
+        "items": [
+            {"id": "p1", "text": "文1"},
+            {"id": "p2", "text": "文2"},
+            {"id": "p3", "text": "文3"},
+            {"id": "p4", "text": "文4"},
+        ],
+    }
+
+    call_prompts = []
+    sequence = [
+        {"promptFeedback": {"blockReason": "PROHIBITED_CONTENT"}},
+        _make_http_503_error(),
+        {
+            "candidates": [{
+                "finishReason": "STOP",
+                "content": {"parts": [{"text": '[{"id":"p1","translated":"문1"},{"id":"p2","translated":"문2"}]'}]},
+            }]
+        },
+        {
+            "candidates": [{
+                "finishReason": "STOP",
+                "content": {"parts": [{"text": '[{"id":"p3","translated":"문3"},{"id":"p4","translated":"문4"}]'}]},
+            }]
+        },
+    ]
+
+    def mock_call_gemini(url, prompt):
+        call_prompts.append(prompt)
+        val = sequence.pop(0)
+        if isinstance(val, Exception):
+            raise val
+        return val
+
+    with patch("server.routers.translation.time.sleep", return_value=None), \
+         patch("server.services.translation_recovery.time.sleep", return_value=None), \
+         patch("server.routers.translation.call_gemini_api", side_effect=mock_call_gemini), \
+         patch("server.services.translation_recovery.call_gemini_api", side_effect=mock_call_gemini):
+        response = client.post("/translate", json=payload)
+
+    assert response.status_code == 200
+    assert len(call_prompts) == 4  # 전체(검열) + first_half(503) + first_half재시도(200) + second_half(200)
+    trans_map = {t["id"]: t["translated"] for t in response.json()["translations"]}
+    assert trans_map == {"p1": "문1", "p2": "문2", "p3": "문3", "p4": "문4"}
+
+
+def test_censored_batch_split_stops_immediately_on_two_consecutive_503s():
+    """검열 배치 분할 중 503이 2회 연속 발생하면 추가 분할 없이 즉시 HTTP 503으로 중단되는지 검증"""
+    payload = {
+        "url": "https://ncode.syosetu.com/n1234/3/",
+        "items": [
+            {"id": "p1", "text": "文1"},
+            {"id": "p2", "text": "文2"},
+            {"id": "p3", "text": "文3"},
+            {"id": "p4", "text": "文4"},
+        ],
+    }
+
+    call_prompts = []
+    sequence = [
+        {"promptFeedback": {"blockReason": "PROHIBITED_CONTENT"}},
+        _make_http_503_error(),
+        _make_http_503_error(),
+    ]
+
+    def mock_call_gemini(url, prompt):
+        call_prompts.append(prompt)
+        if sequence:
+            val = sequence.pop(0)
+            if isinstance(val, Exception):
+                raise val
+            return val
+        raise AssertionError("2회 연속 503 이후 추가 호출이 발생하면 안 됩니다.")
+
+    with patch("server.routers.translation.time.sleep", return_value=None), \
+         patch("server.services.translation_recovery.time.sleep", return_value=None), \
+         patch("server.services.translation_recovery.notify_api_error") as mock_notify, \
+         patch("server.routers.translation.call_gemini_api", side_effect=mock_call_gemini), \
+         patch("server.services.translation_recovery.call_gemini_api", side_effect=mock_call_gemini):
+        response = client.post("/translate", json=payload)
+
+    assert response.status_code == 503
+    assert "검열 분할 번역 중" in response.json()["detail"]
+    assert len(call_prompts) == 3  # 전체(검열) + 503 1차 + 503 2차 즉시 중단 (second_half나 하위 분할 호출 없음)
+    assert mock_notify.called
+
+
+def test_non_censored_split_preserves_existing_http_error_fallback():
+    """비검열(파싱 오류 등 overload_state=None) 분할 시에는 기존 HTTP 오류 하위 분할 동작이 유지되는지 검증"""
+    items = [
+        TranslationItemInput(id="1", text="文1"),
+        TranslationItemInput(id="2", text="文2"),
+    ]
+    calls = [
+        _make_http_503_error(),
+        {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": '[{"id":"1","translated":"문1"}]'}]}}]},
+        {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": '[{"id":"2","translated":"문2"}]'}]}}]},
+    ]
+
+    def mock_call_gemini(url, prompt):
+        val = calls.pop(0)
+        if isinstance(val, Exception):
+            raise val
+        return val
+
+    with patch("server.services.translation_recovery.time.sleep", return_value=None), \
+         patch("server.services.translation_recovery.call_gemini_api", side_effect=mock_call_gemini):
+        t_map, cens = _translate_sub_batch_with_safety_split(items, "https://mock.gemini/api", wait_time_on_block=0, depth=1)
+
+    assert t_map == {"1": "문1", "2": "문2"}
+    assert len(cens) == 0
+

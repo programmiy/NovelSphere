@@ -5254,9 +5254,27 @@
     }
     return err;
   }
+  function extractErrorMessage(error) {
+    if (typeof error === "string") return error;
+    if (!error || typeof error !== "object") return "";
+    const errObj = error;
+    if (typeof errObj.message === "string") return errObj.message;
+    if (typeof errObj.error === "string") return errObj.error;
+    return "";
+  }
+  function isCensoredSplitOverload503Error(error) {
+    if (!isServiceUnavailable503Error(error)) return false;
+    return /검열 분할 번역 중/.test(extractErrorMessage(error));
+  }
   function decideChunkRetryAction(attempt, error, randomFn = Math.random) {
     const safeRandom = Math.max(0, Math.min(1, randomFn()));
     if (isServiceUnavailable503Error(error)) {
+      if (isCensoredSplitOverload503Error(error)) {
+        return {
+          action: "pause_503",
+          maxAttempts: 2
+        };
+      }
       if (attempt < MAX_503_ATTEMPTS - 1) {
         return {
           action: "retry",

@@ -67,6 +67,23 @@ export function createResponseError(message: string, status?: number): Error & {
   return err;
 }
 
+function extractErrorMessage(error: unknown): string {
+  if (typeof error === 'string') return error;
+  if (!error || typeof error !== 'object') return '';
+  const errObj = error as { message?: unknown; error?: unknown };
+  if (typeof errObj.message === 'string') return errObj.message;
+  if (typeof errObj.error === 'string') return errObj.error;
+  return '';
+}
+
+/**
+ * 검열 분할 번역 도중 서버에서 이미 연속 503 과부하로 중단된 응답인지 판별합니다.
+ */
+export function isCensoredSplitOverload503Error(error: unknown): boolean {
+  if (!isServiceUnavailable503Error(error)) return false;
+  return /검열 분할 번역 중/.test(extractErrorMessage(error));
+}
+
 /**
  * 현재 시도 횟수(0-based)와 오류 유형에 따라 다음 행동(재시도 / 503 일시중지 / 반갈 분할)을 결정합니다.
  */
@@ -78,6 +95,12 @@ export function decideChunkRetryAction(
   const safeRandom = Math.max(0, Math.min(1, randomFn()));
 
   if (isServiceUnavailable503Error(error)) {
+    if (isCensoredSplitOverload503Error(error)) {
+      return {
+        action: 'pause_503',
+        maxAttempts: 2,
+      };
+    }
     if (attempt < MAX_503_ATTEMPTS - 1) {
       return {
         action: 'retry',

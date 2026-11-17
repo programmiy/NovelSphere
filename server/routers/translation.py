@@ -405,9 +405,14 @@ def translate_texts(req: TranslateRequest, db: Session = Depends(get_db)):
                 first_half = items_to_translate[:mid]
                 second_half = items_to_translate[mid:]
 
-                res1, cens1 = _translate_sub_batch_with_safety_split(first_half, api_url, wait_time_on_block=40, depth=1)
+                censored_overload_state = {"consecutive_503": 0}
+                res1, cens1 = _translate_sub_batch_with_safety_split(
+                    first_half, api_url, wait_time_on_block=40, depth=1, overload_state=censored_overload_state
+                )
                 time.sleep(2.0)
-                res2, cens2 = _translate_sub_batch_with_safety_split(second_half, api_url, wait_time_on_block=40, depth=1)
+                res2, cens2 = _translate_sub_batch_with_safety_split(
+                    second_half, api_url, wait_time_on_block=40, depth=1, overload_state=censored_overload_state
+                )
 
                 translated_map = {**res1, **res2}
                 censored_ids = cens1.union(cens2)

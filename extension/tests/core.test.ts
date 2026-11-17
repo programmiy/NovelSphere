@@ -772,6 +772,17 @@ test('retry_policy: caps 503 overload retries at 3 consecutive attempts and disa
   // 어떤 이후 시도 단계에서도 503은 split_fallback(반갈 분할)로 전환되지 않아야 함
   const fallback503 = decideChunkRetryAction(4, new Error('Gemini API 오류 (503)'), () => 0);
   assert.strictEqual(fallback503.action, 'pause_503');
+
+  // 검열 분할 번역 중 서버에서 2회 연속 503으로 중단된 응답은 attempt=0에서도 재요청 없이 즉시 일시정지
+  const censoredSplit503 = createResponseError(
+    '검열 분할 번역 중 API 과부하(503)가 2회 연속 발생하여 번역을 일시 중지합니다.',
+    503
+  );
+  const censoredDecision = decideChunkRetryAction(0, censoredSplit503, () => 0);
+  assert.deepStrictEqual(censoredDecision, {
+    action: 'pause_503',
+    maxAttempts: 2,
+  });
 });
 
 test('retry_policy: preserves 5-attempt backoff and split_fallback for generic communication errors', () => {
