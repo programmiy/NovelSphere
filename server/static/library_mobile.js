@@ -49,7 +49,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const tagModalBookName = document.getElementById('m-tag-editor-book-name');
     const isVisibleToggle = document.getElementById('m-book-is-visible-toggle');
     const isCompletedToggle = document.getElementById('m-book-is-completed-toggle');
-    const isCensoredToggle = document.getElementById('m-book-is-censored-toggle');
     const tagCheckboxForm = document.getElementById('m-tag-checkbox-form');
     const newTagForm = document.getElementById('m-new-tag-form');
     const newTagNameInput = document.getElementById('m-new-tag-name');
@@ -645,7 +644,6 @@ document.addEventListener('DOMContentLoaded', () => {
         isCompletedToggle.checked = activity?.is_completed === 1 || activity?.is_completed === true;
         const isVisibleFlag = currentEditingBook.is_visible !== 0 && activity?.is_visible !== 0;
         if (isVisibleToggle) isVisibleToggle.checked = isVisibleFlag;
-        if (isCensoredToggle) isCensoredToggle.checked = Boolean(currentEditingBook.is_censored);
         notesSummaryTextarea.value = activity?.summary || activity?.notes || '';
         if (mBookSummarySourceUrl) mBookSummarySourceUrl.value = '';
         if (mBookTocSourceUrl) mBookTocSourceUrl.value = '';
@@ -668,7 +666,6 @@ document.addEventListener('DOMContentLoaded', () => {
             initialModalState = {
                 isCompleted: isCompletedToggle.checked,
                 isVisible: isVisibleToggle ? isVisibleToggle.checked : true,
-                isCensored: isCensoredToggle ? isCensoredToggle.checked : false,
                 summary: notesSummaryTextarea.value
             };
         } catch (e) {
@@ -839,8 +836,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const is_completed = isCompletedToggle.checked;
         const is_visible = isVisibleToggle ? isVisibleToggle.checked : true;
-        const is_censored = isCensoredToggle ? isCensoredToggle.checked : Boolean(currentEditingBook.is_censored);
-        const censoredChanged = isCensoredToggle && (initialModalState.isCensored !== is_censored);
         const selectedCheckboxes = [...tagCheckboxForm.querySelectorAll('input[type="checkbox"]:checked')];
         let selectedTagIds = selectedCheckboxes.map(cb => parseInt(cb.value));
 
@@ -877,13 +872,6 @@ document.addEventListener('DOMContentLoaded', () => {
         });
 
         const promises = [tagsPromise, actPromise];
-        if (censoredChanged) {
-            promises.push(fetch(`/api/books/${encodeURIComponent(currentEditingBook.name)}/censored`, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ is_censored: is_censored })
-            }));
-        }
 
         try {
             const responses = await Promise.all(promises);
@@ -896,7 +884,6 @@ document.addEventListener('DOMContentLoaded', () => {
             currentEditingBook.activity.is_completed = is_completed ? 1 : 0;
             currentEditingBook.activity.is_visible = is_visible ? 1 : 0;
             currentEditingBook.is_visible = is_visible ? 1 : 0;
-            currentEditingBook.is_censored = is_censored;
             currentEditingBook.activity.summary = summary;
             currentEditingBook.activity.notes = summary;
 

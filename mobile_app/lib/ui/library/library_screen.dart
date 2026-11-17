@@ -726,32 +726,6 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
     );
   }
 
-  Future<void> _toggleBookCensored(Book book) async {
-    final nextCensored = !book.isCensored;
-    bool synced = false;
-    if (_isServerOnline) {
-      synced = await SyncService.updateBookCensoredOnServer(book.folderName, nextCensored);
-    }
-    await LocalDbService.toggleCensoredBook(
-      book.folderName,
-      book.isCensored,
-      enqueueSync: !synced,
-    );
-    await _loadLibrary();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          nextCensored
-              ? "'${book.folderName}' 검열 서재로 이동했습니다."
-              : "'${book.folderName}' 일반 서재로 복원했습니다.",
-        ),
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      ),
-    );
-  }
-
   void _showBookActionSheet(Book book, ReaderThemeData theme) {
     final isTablet = DeviceUtils.isTablet(context);
     HapticFeedback.heavyImpact();
@@ -999,34 +973,6 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                     Navigator.pop(ctx);
                     await LocalDbService.toggleVisibilityBook(book.folderName, book.isVisible);
                     _loadLibrary();
-                  },
-                ),
-                ListTile(
-                  leading: Container(
-                    padding: const EdgeInsets.all(9),
-                    decoration: BoxDecoration(
-                      color: (book.isCensored ? Colors.teal : Colors.redAccent).withOpacity(0.15),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Icon(
-                      book.isCensored ? Icons.menu_book_rounded : Icons.shield_rounded,
-                      color: book.isCensored ? Colors.teal : Colors.redAccent,
-                      size: 20,
-                    ),
-                  ),
-                  title: Text(
-                    book.isCensored ? '일반 서재로 복원' : '검열 서재로 이동',
-                    style: TextStyle(color: theme.textColor, fontWeight: FontWeight.bold, fontSize: 14),
-                  ),
-                  subtitle: Text(
-                    book.isCensored
-                        ? '별도 검열 서재에서 해제하고 일반 서재에 표시합니다.'
-                        : '일반 서재에서 분리하여 별도 검열 서재에만 표시합니다.',
-                    style: TextStyle(color: theme.subTextColor, fontSize: 11),
-                  ),
-                  onTap: () async {
-                    Navigator.pop(ctx);
-                    await _toggleBookCensored(book);
                   },
                 ),
               ],
@@ -1829,7 +1775,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
             _filter == 'marked'
                 ? '수정 대기 마킹이 등록된 소설이 없습니다.'
                 : (_isCensoredTab
-                    ? 'PC 번역관리/서재에서 검열 소설로 분류하거나 책 길게 누르기로 이동할 수 있습니다.'
+                    ? '원문 수집기(Raw Collector)에서 수집한 검열 소설을 동기화하면 여기에 표시됩니다.'
                     : (_searchQuery.isNotEmpty
                         ? '검색어와 일치하는 소설이 없습니다.'
                         : 'PC에서 번역한 소설을 동기화하여 서재를 채워보세요.')),

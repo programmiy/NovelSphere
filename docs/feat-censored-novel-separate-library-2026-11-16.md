@@ -31,38 +31,34 @@ PC 번역관리 페이지(`/admin`)에서 검열/수동 번역(`ManualTranslatio
 ### 2.2 PC 서재 & 번역관리 대시보드 (`server/templates/`, `server/static/`)
 - **PC 서재 (`server/templates/library.html`, `server/static/library.js`, `server/static/library.css`)**:
   - 상단 헤더 빠른 전환 버튼(`#toggle-censored-library-btn`), 상태 탭(`🛡️ 검열 서재`, `data-status="censored"`), 헤더 모드 배지(`#libraryModeHeaderBadge`)를 추가했습니다.
-  - `updateStatsBar()`, `getFilteredAndSortedBooks()`, `renderHeroContinueReading()`, `renderTagFilters()`에서 일반 서재(`!b.is_censored`)와 검열 서재(`Boolean(b.is_censored)`)를 완전히 분리해, 일반 서재 통계/게이지/이어보기 Hero/태그 바에 검열 소설이 노출되지 않도록 처리했습니다.
-  - 책 설정 모달에 `#book-is-censored-toggle` 스위치를 추가해 `/api/books/{folder_name}/censored`와 연동했습니다.
-- **PC 번역관리 (`/admin`, `server/templates/admin.html`, `server/static/admin/admin-state.js`, `server/static/admin/admin-tree.js`, `server/static/admin.css`)**:
-  - 별도 서재/드롭다운 분리(`__normal_only__`/`__censored_only__`) 대신, 검열 소설들을 한곳에 모아 보여주는 접이식 토글바 섹션(`.censored-novels-master-section` > `.censored-novels-toggle-bar` + `.censored-novels-group-body`)을 추가했습니다 (`state.isCensoredSectionExpanded` 기본 `false` OFF 상태, 클릭 시 `ON/OFF` 토글).
+  - `updateStatsBar()`, `getFilteredAndSortedBooks()`, `renderHeroContinueReading()`, `renderTagFilters()`에서 일반 서재(`!b.is_censored`)와 검열 서재(`Boolean(b.is_censored)`)를 완전히 분리해, 일반 서재 통계/게이지/이어보기 Hero/태그 바에 검열 소설이 노출되지 않도록 처리했습니다. (검열 여부는 `/raw_collector` 등록 기준으로만 결정되며 책 설정 모달의 수동 토글 UI는 노출하지 않습니다.)
+- **PC 번역관리 (`/admin`, `server/templates/admin.html`, `server/static/admin/admin-state.js`, `server/static/admin/admin-main.js`, `server/static/admin/admin-tree.js`, `server/static/admin.css`)**:
+  - 별도 서재/드롭다운 분리(`__normal_only__`/`__censored_only__`) 대신, 원문 수집기(`/raw_collector`)로 등록된 검열 소설(`is_censored`)만 상단의 접이식 토글바 섹션(`.censored-novels-master-section` > `.censored-novels-toggle-bar` + `.censored-novels-group-body`)에 모아 보여주는 ON/OFF 토글 UI를 구현했습니다 (`state.isCensoredSectionExpanded` 기본 `false` OFF 상태).
   - 토글바 헤더에 작품/회차/단락 집계 배지 및 검색 일치 표시등을 제공하고, 검색 결과 점프(`jumpToMatchingNovel`) 또는 드롭다운 직접 선택 시 검열 토글바를 자동 전개합니다.
-  - 각 소설 폴더 헤더에 `🛡️ 검열 분류` / `🛡️ 검열 해제`(`.toggle-folder-censored-btn`) 원클릭 전환 버튼을 유지해 즉시 보관함으로 모으거나 일반 목록으로 복원할 수 있습니다.
+  - 일반 번역 소설에 불필요한 검열 분류/해제 버튼(`.toggle-folder-censored-btn`)은 전부 제거했습니다.
 
 ### 2.3 모바일 웹 서재 (`/m`, `server/templates/library_mobile.html`, `server/static/library_mobile.js`, `server/static/library_mobile.css`)
-- 상단 가로 스크롤 통계 스트립(`#mStatsStrip`)에 `🛡️ 검열 서재` 칩(`#mTabCensoredBooks`, `#statCensoredBooks`)을 추가하고, 일반 칩·Hero 배너·태그 필터·목록에서 검열 소설을 완전 분리했습니다.
-- 모바일 책 설정 바텀시트에 `#m-book-is-censored-toggle` 토글 스위치를 추가했습니다.
+- 상단 가로 스크롤 통계 스트립(`#mStatsStrip`)에 `🛡️ 검열 서재` 칩(`#mTabCensoredBooks`, `#statCensoredBooks`)을 추가하고, 일반 칩·Hero 배너·태그 필터·목록에서 원문 수집기 기반 검열 소설을 완전 분리했습니다 (바텀시트 수동 토글 제거).
 
 ### 2.4 모바일/태블릿 Flutter 앱 (`mobile_app/lib/`)
-- **`models/book.dart` & `models/pending_upload.dart`**: `Book.isCensored` 필드 및 JSON/SQLite 매핑, 오프라인 `censored` 변경 큐 병합·요약(`PendingUploadSummary`)을 추가했습니다.
+- **`models/book.dart` & `models/pending_upload.dart`**: `Book.isCensored` 필드 및 JSON/SQLite 매핑, 오프라인 `censored` 변경 큐 요약(`PendingUploadSummary`)을 추가했습니다.
 - **`services/local_db_service.dart` & `services/sync_service.dart`**:
   - 로컬 `books` 테이블에 `is_censored INTEGER DEFAULT 0` 스키마 및 기존 DB 마이그레이션(`ALTER TABLE books ADD COLUMN is_censored INTEGER DEFAULT 0;`)을 추가했습니다.
   - `buildBooksQueryFilter()` / `getBooks()`에 `censoredOnly` 파라미터를 도입해 일반 서재(`COALESCE(is_censored, 0) = 0`)와 검열 서재(`COALESCE(is_censored, 0) = 1`) 내부 각각에서 `all`, `pinned`, `reading`, `unread`, `completed`, `hidden` 하위 필터 및 검색이 독립적으로 동작하도록 분리했습니다.
-  - `syncCensoredBooksFromPc()`, `getCensoredBookCount()`, `toggleCensoredBook()`, `updateBookCensoredOnServer()`를 구현하고 `/pull`·`/push`에 연결했습니다.
+  - `syncCensoredBooksFromPc()`, `getCensoredBookCount()`, `/pull` `censored_books` 반영을 연결했습니다.
 - **`ui/library/library_screen.dart`**:
-  - **바형 스마트폰 UI**: 기존 4개 하단 플로팅 네비게이션 독을 5개 탭(`서재 · 🛡️ 검열 서재 · 찾아바꾸기 · 검수 센터 · 설정`)으로 확장해 상단 방패 버튼/필터 칩 대신 하단 탭에서 일반↔검열 서재를 전환하도록 재구성했고, 상단 헤더 엠블럼/부제목(`🛡️ 검열 소설 별도 서재`)과 그리드/리스트 `🛡️ 검열` 배지를 연동했습니다.
-  - **태블릿(탭 S8) UI**: 좌측 메인 사이드 네비게이션 레일을 5대 탭(`전자책 서가 · 🛡️ 검열 서재 · 찾아바꾸기 · 검수 센터 · 설정`)으로 확장하고(`검열 서재` 권수 배지 포함), 각 서재 내 Hero 이어 읽기 데스크·통합 필터 칩·양장본 카드/와이드 리스트 배지가 선택된 탭(`_isCensoredTab`)에 따라 독립 표시됩니다.
-  - 책 길게 누르기 액션 시트에 `검열 서재로 이동` / `일반 서재로 복원` 메뉴를 추가해 PC 서버 및 오프라인 큐와 즉시 연동됩니다.
+  - **바형 스마트폰 UI**: 기존 4개 하단 플로팅 네비게이션 독을 5개 탭(`서재 · 🛡️ 검열 서재 · 찾아바꾸기 · 검수 센터 · 설정`)으로 확장해 하단 탭에서 일반↔검열 서재를 전환하도록 재구성했고, 상단 헤더 엠블럼/부제목(`🛡️ 검열 소설 별도 서재`)과 그리드/리스트 `🛡️ 검열` 배지를 연동했습니다.
+  - **태블릿(탭 S8) UI**: 좌측 메인 사이드 네비게이션 레일을 5대 탭(`전자책 서가 · 🛡️ 검열 서재 · 찾아바꾸기 · 검수 센터 · 설정`)으로 확장하고(`검열 서재` 권수 배지 포함), 각 서재 내 Hero 이어 읽기 데스크·통합 필터 칩·양장본 카드/와이드 리스트 배지가 선택된 탭(`_isCensoredTab`)에 따라 독립 표시됩니다. (일반 작품의 길게 누르기 수동 검열 이동 메뉴는 노출하지 않습니다.)
 
 ---
 
 ## 3. 검증 결과 (`venv` 사용)
 
-1. `.\venv\Scripts\pytest.exe tests/test_censored_library.py -v` → **3 passed** (토글바 반영 이후 재검증; 직전 전체 조합: `tests/test_censored_library.py tests/test_snapshot_sync.py` 4 passed, `tests/test_censored_library.py tests/test_sync_router.py tests/test_raw_collector.py` 17 passed)
-2. `.\venv\Scripts\pytest.exe tests/test_app_release.py -v` → **7 passed**
-3. `.\venv\Scripts\ruff.exe check server/ tests/test_censored_library.py` → **All checks passed!** (`admin-state.js` / `admin-tree.js` `node --check` 구문 검사 통과)
-4. `mobile_app` `flutter test` → **44 passed (All tests passed!)** (`censoredOnly` 하위 필터 조합 포함)
-5. `mobile_app` `flutter analyze --no-pub` → **No issues found!**
-6. `.\venv\Scripts\pytest.exe tests/test_book_toc_order.py -v` → **3 passed**
-7. **모바일 릴리즈 APK 빌드 & OTA 배포** (`v1.8.7+2026111701`):
+1. `.\venv\Scripts\pytest.exe tests/test_censored_library.py tests/test_app_release.py -v` → **10 passed** (수동 검열 토글 UI 제거 및 `raw_collector` 전용 판별 정적 검증 포함)
+2. `.\venv\Scripts\ruff.exe check server/ tests/test_censored_library.py` → **All checks passed!** (`admin-state.js`, `admin-tree.js`, `admin-main.js`, `library.js`, `library_mobile.js` `node --check` 구문 검사 통과)
+3. `mobile_app` `flutter test` → **44 passed (All tests passed!)** (`censoredOnly` 하위 필터 조합 포함)
+4. `mobile_app` `flutter analyze --no-pub` → **No issues found!**
+5. `.\venv\Scripts\pytest.exe tests/test_book_toc_order.py -v` → **3 passed**
+6. **모바일 릴리즈 APK 빌드 & OTA 배포** (`v1.8.7+2026111702`):
    - `.\venv\Scripts\python.exe .agents/skills/mobile-release-build/scripts/bump_and_build.py --version "1.8.7" --notes ... --build` 성공
-   - 산출물: `mobile_app\build\app\outputs\flutter-apk\app-release.apk`, `server\static\lanovel-reader-release.apk` (`26.39 MB`, `2026-11-17 00:14:04`) & Wi-Fi OTA SSE 업데이트 브로드캐스트 완료
+   - 산출물: `mobile_app\build\app\outputs\flutter-apk\app-release.apk`, `server\static\lanovel-reader-release.apk` (`27,670,038 bytes` / `26.39 MB`, `2026-11-17 10:15:38`) & Wi-Fi OTA SSE 업데이트 브로드캐스트 완료

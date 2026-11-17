@@ -4852,17 +4852,6 @@ body:not(.dark-mode) .novel-match-lamp {
     box-shadow: 0 0 8px rgba(239, 68, 68, 0.2);
 }
 
-.toggle-folder-censored-btn {
-    border-color: rgba(239, 68, 68, 0.45) !important;
-    color: #f87171 !important;
-}
-
-.toggle-folder-censored-btn.is-censored {
-    background: rgba(239, 68, 68, 0.18) !important;
-    border-color: #ef4444 !important;
-    color: #fca5a5 !important;
-}
-
 /* 번역 관리 페이지 검열 소설 모아보기 토글바 */
 .censored-novels-master-section {
     margin-bottom: 18px;

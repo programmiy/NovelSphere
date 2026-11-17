@@ -26,7 +26,7 @@ import {
     createFolder,
     renderGroupedHistory,
     jumpToMatchingNovel
-} from './admin-tree.js';
+} from './admin-tree.js?v=5.1';
 
 import {
     closeRecommendPanel,

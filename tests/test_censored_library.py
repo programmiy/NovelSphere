@@ -232,18 +232,18 @@ def test_web_library_and_admin_censored_shelf_markers():
 
     assert 'data-status="censored"' in pc_html
     assert 'id="toggle-censored-library-btn"' in pc_html
-    assert 'id="book-is-censored-toggle"' in pc_html
+    assert 'id="book-is-censored-toggle"' not in pc_html
 
     assert "activeStatusFilter === 'censored'" in pc_js
     assert "!b.is_censored" in pc_js
-    assert "/censored" in pc_js
+    assert "/censored" not in pc_js
 
     assert 'data-status="censored"' in mob_html
-    assert 'id="m-book-is-censored-toggle"' in mob_html
+    assert 'id="m-book-is-censored-toggle"' not in mob_html
 
     assert "activeStatusFilter === 'censored'" in mob_js
     assert "!b.is_censored" in mob_js
-    assert "/censored" in mob_js
+    assert "/censored" not in mob_js
 
     assert "__censored_only__" not in admin_html
     assert "__normal_only__" not in admin_html
@@ -252,5 +252,5 @@ def test_web_library_and_admin_censored_shelf_markers():
     assert "censored-novels-toggle-bar" in admin_js
     assert "censored-novels-group-body" in admin_js
     assert "censored-bar-toggle-pill" in admin_js
-    assert "toggle-folder-censored-btn" in admin_js
+    assert "toggle-folder-censored-btn" not in admin_js
     assert "isCensoredSectionExpanded" in admin_state_js

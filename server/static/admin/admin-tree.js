@@ -381,10 +381,7 @@ function renderGroupedHistory(dataToRender, selectedFolder = '') {
         `;
 
         const censoredBadgeHtml = isCensored
-            ? '<span class="folder-censorship-badge" title="검열 회피 / 수동 초벌 소설 (모든 통계에서 영구 제외 · 별도 검열 서재 표시)">🛡️ 검열</span>'
-            : '';
-        const censorToggleBtnHtml = folderName !== '미분류'
-            ? `<button type="button" class="btn btn-outline btn-sm toggle-folder-censored-btn ${isCensored ? 'is-censored' : ''}" data-folder-name="${escapeHtml(folderName)}" data-censored="${isCensored ? '1' : '0'}" title="${isCensored ? '검열 서재 분류 해제 (일반 서재로 복원)' : '검열 소설로 분류 (별도 검열 서재로 이동)'}">${isCensored ? '🛡️ 검열 해제' : '🛡️ 검열 분류'}</button>`
+            ? '<span class="folder-censorship-badge" title="원문 수집기(Raw Collector) 검열 소설 (모든 통계 제외 · 검열 서재 표시)">🛡️ 검열</span>'
             : '';
 
         folderContainer.innerHTML = `
@@ -397,7 +394,6 @@ function renderGroupedHistory(dataToRender, selectedFolder = '') {
                     ${statsBadgeHtml}
                 </div>
                 <div class="list-group-actions">
-                    ${censorToggleBtnHtml}
                     <button class="btn btn-outline btn-sm toggle-all-episodes-btn" title="이 소설의 모든 회차를 한 번에 펼치거나 접습니다.">모든 회차 펼치기</button>
                     <label class="checkbox-container select-all-label">
                         <input type="checkbox" class="folder-select-all-checkbox">
@@ -1110,45 +1106,6 @@ async function handleHistoryClick(e) {
     if (folderHeader) {
         if (target.closest('.folder-select-all-checkbox') || target.closest('.checkbox-container')) {
             return; // Handled by change listener
-        }
-
-        // Toggle censored shelf classification for this novel folder
-        const toggleCensoredBtn = target.closest('.toggle-folder-censored-btn');
-        if (toggleCensoredBtn) {
-            const folderName = toggleCensoredBtn.dataset.folderName || folderHeader.closest('.history-folder-group')?.dataset?.folderName;
-            if (!folderName) return;
-            const currentCensored = toggleCensoredBtn.dataset.censored === '1';
-            const nextCensored = !currentCensored;
-            toggleCensoredBtn.disabled = true;
-            try {
-                const res = await fetch(`/api/books/${encodeURIComponent(folderName)}/censored`, {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ is_censored: nextCensored })
-                });
-                if (!res.ok) {
-                    const errData = await res.json().catch(() => ({}));
-                    throw new Error(errData.detail || `HTTP ${res.status}`);
-                }
-                const targetFolder = (state.allFolders || []).find(f => f.name === folderName);
-                if (targetFolder) {
-                    targetFolder.is_censored = nextCensored;
-                }
-                populateFolderDropdowns(state.allFolders);
-                const selectedFolder = dom.folderFilterDropdown ? dom.folderFilterDropdown.value : '';
-                renderGroupedHistory(getCurrentDataSource(), selectedFolder);
-                showToast(
-                    nextCensored
-                        ? `'${folderName}' 검열 서재로 분류되었습니다.`
-                        : `'${folderName}' 일반 서재로 복원되었습니다.`,
-                    'success'
-                );
-            } catch (err) {
-                console.error('Failed to toggle censored status:', err);
-                showToast(`검열 분류 변경 실패: ${err.message}`, 'error');
-                toggleCensoredBtn.disabled = false;
-            }
-            return;
         }
 
         // Toggle all episodes button in this folder

@@ -368,21 +368,6 @@
                             <span class="slider"></span>
                         </label>
                     </div>
-
-                    <!-- 검열 서재 분류 토글 -->
-                    <div class="setting-toggle-row censored-setting-box">
-                        <div class="toggle-info">
-                            <div class="toggle-title-wrap">
-                                <label for="book-is-censored-toggle" class="toggle-title">검열 서재 분류 (별도 서재)</label>
-                                <span id="censored-status-badge" class="completed-pill status-normal-shelf">📚 일반 서재</span>
-                            </div>
-                            <span class="toggle-desc">활성화하면 일반 서재 목록에서 분리되어 '🛡️ 검열 서재' 별도 서재에만 표시됩니다.</span>
-                        </div>
-                        <label class="toggle-switch">
-                            <input type="checkbox" id="book-is-censored-toggle">
-                            <span class="slider slider-crimson"></span>
-                        </label>
-                    </div>
                 </div>
 
                 <!-- 탭 2: 분류 태그 -->
@@ -631,7 +616,7 @@
     </div>
 
     <script src="/static/steampunk-sound.js?v=2.0"></script>
-    <script type="module" src="/static/library.js?v=4.0"></script>
+    <script type="module" src="/static/library.js?v=4.1"></script>
     <script>
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', () => {

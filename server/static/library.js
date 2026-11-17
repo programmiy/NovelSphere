@@ -74,13 +74,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const tagModal = document.getElementById('tag-editor-modal');
     const tagModalBookName = document.getElementById('tag-editor-book-name');
     const isVisibleToggle = document.getElementById('book-is-visible-toggle');
-    const isCensoredToggle = document.getElementById('book-is-censored-toggle');
     const isCompletedToggle = document.getElementById('book-is-completed-toggle');
     const isReviewedToggle = document.getElementById('book-is-reviewed-toggle');
     const completedStatusBadge = document.getElementById('completed-status-badge');
     const reviewedStatusBadge = document.getElementById('reviewed-status-badge');
     const visibleStatusBadge = document.getElementById('visible-status-badge');
-    const censoredStatusBadge = document.getElementById('censored-status-badge');
     const tagCheckboxForm = document.getElementById('tag-checkbox-form');
     const newTagForm = document.getElementById('new-tag-form');
     const newTagNameInput = document.getElementById('new-tag-name');
@@ -1028,21 +1026,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 reviewedStatusBadge.className = 'completed-pill status-review-pending';
             }
         }
-        if (censoredStatusBadge && isCensoredToggle) {
-            if (isCensoredToggle.checked) {
-                censoredStatusBadge.textContent = '🛡️ 검열 서재';
-                censoredStatusBadge.className = 'completed-pill status-censored-shelf';
-            } else {
-                censoredStatusBadge.textContent = '📚 일반 서재';
-                censoredStatusBadge.className = 'completed-pill status-normal-shelf';
-            }
-        }
     }
 
     if (isCompletedToggle) isCompletedToggle.addEventListener('change', updateModalStatusBadges);
     if (isVisibleToggle) isVisibleToggle.addEventListener('change', updateModalStatusBadges);
     if (isReviewedToggle) isReviewedToggle.addEventListener('change', updateModalStatusBadges);
-    if (isCensoredToggle) isCensoredToggle.addEventListener('change', updateModalStatusBadges);
 
     function switchModalTab(tabKey) {
         const modalTabBtns = document.querySelectorAll('.modal-tab-btn');
@@ -1094,7 +1082,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const isVisibleFlag = currentEditingBook.is_visible !== 0 && activity?.is_visible !== 0;
         if (isVisibleToggle) isVisibleToggle.checked = isVisibleFlag;
-        if (isCensoredToggle) isCensoredToggle.checked = Boolean(currentEditingBook.is_censored);
 
         updateModalStatusBadges();
 
@@ -1128,7 +1115,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 isCompleted: isCompletedToggle.checked,
                 isReviewed: isReviewedToggle ? isReviewedToggle.checked : false,
                 isVisible: isVisibleToggle ? isVisibleToggle.checked : true,
-                isCensored: isCensoredToggle ? isCensoredToggle.checked : false,
                 summary: currentSummary,
                 sourceUrl: currentSourceUrl,
             };
@@ -1162,13 +1148,12 @@ document.addEventListener('DOMContentLoaded', () => {
         const completedChanged = initialModalState.isCompleted !== isCompletedToggle.checked;
         const reviewedChanged = isReviewedToggle && (initialModalState.isReviewed !== isReviewedToggle.checked);
         const visibleChanged = isVisibleToggle && (initialModalState.isVisible !== isVisibleToggle.checked);
-        const censoredChanged = isCensoredToggle && (initialModalState.isCensored !== isCensoredToggle.checked);
         const tagsChanged = initialModalState.tags && (
             initialModalState.tags.size !== currentTags.size ||
             [...initialModalState.tags].some(id => !currentTags.has(id))
         );
 
-        if (tagsChanged || summaryChanged || sourceUrlChanged || completedChanged || reviewedChanged || visibleChanged || censoredChanged) {
+        if (tagsChanged || summaryChanged || sourceUrlChanged || completedChanged || reviewedChanged || visibleChanged) {
             if (confirm('저장하지 않은 변경사항이 있습니다. 정말로 닫으시겠습니까?')) {
                 closeEditModal();
             }
@@ -1184,8 +1169,6 @@ document.addEventListener('DOMContentLoaded', () => {
         const is_reviewed = isReviewedToggle ? isReviewedToggle.checked : false;
         const reviewedChanged = isReviewedToggle && (initialModalState.isReviewed !== is_reviewed);
         const is_visible = isVisibleToggle ? isVisibleToggle.checked : true;
-        const is_censored = isCensoredToggle ? isCensoredToggle.checked : Boolean(currentEditingBook.is_censored);
-        const censoredChanged = isCensoredToggle && (initialModalState.isCensored !== is_censored);
         const selectedCheckboxes = [...tagCheckboxForm.querySelectorAll('input[type="checkbox"]:checked')];
         let selectedTagIds = selectedCheckboxes.map(cb => parseInt(cb.value)).filter(id => !isNaN(id));
 
@@ -1236,16 +1219,6 @@ document.addEventListener('DOMContentLoaded', () => {
             );
         }
 
-        if (censoredChanged) {
-            updatePromises.push(
-                fetch(`/api/books/${encodeURIComponent(currentEditingBook.name)}/censored`, {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ is_censored: is_censored }),
-                })
-            );
-        }
-
         try {
             const responses = await Promise.all(updatePromises);
             for (const res of responses) {
@@ -1260,7 +1233,6 @@ document.addEventListener('DOMContentLoaded', () => {
             currentEditingBook.activity.is_visible = is_visible ? 1 : 0;
             currentEditingBook.is_visible = is_visible ? 1 : 0;
             currentEditingBook.is_reviewed = is_reviewed;
-            currentEditingBook.is_censored = is_censored;
             currentEditingBook.activity.summary = summary;
             currentEditingBook.activity.notes = summary;
             currentEditingBook.activity.summary_source_url = summary_source_url;
