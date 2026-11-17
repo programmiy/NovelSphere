@@ -26,10 +26,10 @@
     - 하위 2분할로 쪼개지 않고 `3.0`초 대기 후 동일 묶음을 1회 재시도합니다. (재시도 성공 시 `consecutive_503` 0으로 리셋)
     - **2회 연속 `503`**(`consecutive_503 >= 2`) 도달 시 `notify_api_error` 기록 후 즉시 `HTTPException(status_code=503, detail="검열 분할 번역 중 API 과부하(503)가 2회 연속 발생하여 번역을 일시 중지합니다.")`를 발생시켜 중단합니다.
 
-### 2.2 확장 프로그램 중복 재시도 방지
+### 2.2 확장 프로그램 중복 재시도 방지 및 일반 503 점진 백오프
 - **`extension/src/core/retry_policy.ts`**
   - `isCensoredSplitOverload503Error()`를 추가해 서버가 검열 분할 번역 중 연속 503으로 중단시킨 응답(`"검열 분할 번역 중"`)을 받으면, 확장이 40초 검열 대기 루프를 2회 더 반복하지 않고 `attempt === 0`에서 즉시 `pause_503`(`pauseTranslationForManualResume`)으로 일시정지하도록 처리했습니다.
-  - 일반(비검열) 503 오류는 기존 `MAX_503_ATTEMPTS = 3` 정책을 그대로 유지합니다.
+  - 일반(비검열) 503 오류는 최대 시도 상한(`MAX_503_ATTEMPTS = 3`)을 유지하면서, 재시도 대기 시간을 고정 `5초`에서 `OVERLOAD_503_RETRY_DELAYS_MS = [5000, 15000]`(`1차 5초 → 2차 15초` 점진 백오프 + 0~500ms 지터)으로 조정했습니다(`getOverload503RetryDelayMs`).
 - `extension` 번들(`content.js`, `content.js.map`) 재빌드 완료.
 
 ---

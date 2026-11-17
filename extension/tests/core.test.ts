@@ -722,6 +722,7 @@ import {
   MAX_COMMUNICATION_RETRIES,
   MAX_503_ATTEMPTS,
   OVERLOAD_503_RETRY_DELAY_MS,
+  OVERLOAD_503_RETRY_DELAYS_MS,
   createResponseError,
   decideChunkRetryAction,
   isServiceUnavailable503Error,
@@ -756,7 +757,7 @@ test('retry_policy: caps 503 overload retries at 3 consecutive attempts and disa
   const secondDecision = decideChunkRetryAction(1, err503, () => 0);
   assert.deepStrictEqual(secondDecision, {
     action: 'retry',
-    delayMs: OVERLOAD_503_RETRY_DELAY_MS,
+    delayMs: OVERLOAD_503_RETRY_DELAYS_MS[1],
     attempt: 2,
     maxAttempts: 3,
     isOverload503: true,

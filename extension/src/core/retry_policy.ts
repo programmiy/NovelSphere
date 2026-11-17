@@ -8,6 +8,12 @@ export const MAX_COMMUNICATION_RETRIES = 5;
  */
 export const MAX_503_ATTEMPTS = 3;
 export const OVERLOAD_503_RETRY_DELAY_MS = 5000;
+export const OVERLOAD_503_RETRY_DELAYS_MS = [OVERLOAD_503_RETRY_DELAY_MS, 15000] as const;
+
+export function getOverload503RetryDelayMs(attempt: number): number {
+  const idx = Math.max(0, Math.min(attempt, OVERLOAD_503_RETRY_DELAYS_MS.length - 1));
+  return OVERLOAD_503_RETRY_DELAYS_MS[idx];
+}
 
 export type RetryDecision =
   | {
@@ -104,7 +110,7 @@ export function decideChunkRetryAction(
     if (attempt < MAX_503_ATTEMPTS - 1) {
       return {
         action: 'retry',
-        delayMs: OVERLOAD_503_RETRY_DELAY_MS + Math.floor(safeRandom * 500),
+        delayMs: getOverload503RetryDelayMs(attempt) + Math.floor(safeRandom * 500),
         attempt: attempt + 1,
         maxAttempts: MAX_503_ATTEMPTS,
         isOverload503: true,

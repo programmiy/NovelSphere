@@ -5234,6 +5234,10 @@
   });
 
   // src/core/retry_policy.ts
+  function getOverload503RetryDelayMs(attempt) {
+    const idx = Math.max(0, Math.min(attempt, OVERLOAD_503_RETRY_DELAYS_MS.length - 1));
+    return OVERLOAD_503_RETRY_DELAYS_MS[idx];
+  }
   function isServiceUnavailable503Error(error) {
     if (!error || typeof error !== "object") {
       if (typeof error === "string") {
@@ -5278,7 +5282,7 @@
       if (attempt < MAX_503_ATTEMPTS - 1) {
         return {
           action: "retry",
-          delayMs: OVERLOAD_503_RETRY_DELAY_MS + Math.floor(safeRandom * 500),
+          delayMs: getOverload503RetryDelayMs(attempt) + Math.floor(safeRandom * 500),
           attempt: attempt + 1,
           maxAttempts: MAX_503_ATTEMPTS,
           isOverload503: true
@@ -5303,13 +5307,14 @@
       maxAttempts: MAX_COMMUNICATION_RETRIES
     };
   }
-  var MAX_COMMUNICATION_RETRIES, MAX_503_ATTEMPTS, OVERLOAD_503_RETRY_DELAY_MS;
+  var MAX_COMMUNICATION_RETRIES, MAX_503_ATTEMPTS, OVERLOAD_503_RETRY_DELAY_MS, OVERLOAD_503_RETRY_DELAYS_MS;
   var init_retry_policy = __esm({
     "src/core/retry_policy.ts"() {
       "use strict";
       MAX_COMMUNICATION_RETRIES = 5;
       MAX_503_ATTEMPTS = 3;
       OVERLOAD_503_RETRY_DELAY_MS = 5e3;
+      OVERLOAD_503_RETRY_DELAYS_MS = [OVERLOAD_503_RETRY_DELAY_MS, 15e3];
     }
   });
 
