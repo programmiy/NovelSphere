@@ -1,7 +1,7 @@
 # LANOVEL 종합 코드베이스 기능 및 함수 레퍼런스 (Architectural & Functional Reference)
 
 > **문서 목적**: AI 어시스턴트가 사용자 요구사항 및 구어체 지시를 입력받았을 때, 혼선이나 회귀(Regression) 없이 전체 아키텍처와 1:1 타깃 코드를 즉시 파악할 수 있도록 압축 정리한 단일 진실 공급원(SSOT) 기술 레퍼런스입니다.
-> **최신 동기화 일자**: 2026-11-19 (Gemini Decisions API 성인 도메인 URL 제외 + `prohibited_content` 배치 재귀 이진 분할 및 1건 영구 격리 적용)
+> **최신 동기화 일자**: 2026-11-19 (Gemini Decisions API `prohibited_content` 배치 재귀 이진 분할 및 1건 영구 격리 적용 · 검열 서재(`ManualTranslationNovel`)만 제외)
 
 ## 📚 레퍼런스 문서 구성 (반드시 함께 확인)
 
@@ -27,7 +27,7 @@
 | **보안 코어** | `server/security.py` | PBKDF2-HMAC-SHA256 (10만 회 솔트 해시), `verify_token` 상수 시간 비교, `is_safe_external_url` SSRF 사설망 방어 |
 | **DB 코어** | `server/database.py` | SQLite WAL 모드, `busy_timeout=5000`, `REGEXP`, `TO_QUOTA_DATE`, `TO_QUOTA_HOUR`(`TO_KST_HOUR`), `TO_QUOTA_DOW` 주입, `PROTECTED_TABLES` (`novel_illustrations`, `decision_call_logs`, `decision_evaluations` 포함), SQLAlchemy 세션 제너레이터 |
 | **ORM 모델** | `server/models.py` | `Translation`, `DeletedRecord`, `BookActivity`(`is_visible` 포함), `ManualTranslationNovel`(**원문 수집기 `/raw_collector` 전용 검열·별도 서재 레지스트리**), `SentenceHighlight`(**태블릿 전용 원문 대조 수정 대기 마킹**), `NovelIllustration`(**회차 본문 인라인 삽화 메타데이터**), `NovelSeparatorSetting`, `TranslationTrash`, `ExcludedSentence`, `SpecialBatchQueue`, `ApiCallLog`, `DecisionCallLog`, `DecisionEvaluation`, `CleanupNotification` 등 26개 모델 클래스 |
-| **Decisions 허브** | `server/routers/decisions.py`<br>`server/services/decision_client.py`<br>`server/services/decision_modules.py`<br>`server/templates/decisions.html` | **Gemini Decisions API (`gemini-decision-1`) 전용 관제 허브(`/decisions`)**: 1~4번 7대 모듈(`ai_review_triage`, `separator_detect`, `semantic_audit`, `reretranslate_routing`, `character_disambig`, `book_tagging`, `illustration_match`) 실시간 ROI 효율순 자동 정렬, `DecisionRateLimiter`(60s `180 RPM`/`42,000 TPM`), `reserve_rpd` 기반 남는 RPD 효율순 백그라운드 Auto-Sweep(`run_decisions_sweep_bg`), **검열 서재 및 성인 도메인 URL(`novel18/noc/mid/mnlt`) 통합 제외(`_get_excluded_decision_folders`, `_apply_safe_translation_filter`)**, **`prohibited_content`/안전 차단 시 재귀 이진 분할 및 1건 영구 격리(`_execute_with_safety_split`, `safety_blocked`)**, 호출별 API 사용량 로그 및 판정 결과 수동/일괄 DB 반영 |
+| **Decisions 허브** | `server/routers/decisions.py`<br>`server/services/decision_client.py`<br>`server/services/decision_modules.py`<br>`server/templates/decisions.html` | **Gemini Decisions API (`gemini-decision-1`) 전용 관제 허브(`/decisions`)**: 1~4번 7대 모듈(`ai_review_triage`, `separator_detect`, `semantic_audit`, `reretranslate_routing`, `character_disambig`, `book_tagging`, `illustration_match`) 실시간 ROI 효율순 자동 정렬, `DecisionRateLimiter`(60s `180 RPM`/`42,000 TPM`), `reserve_rpd` 기반 남는 RPD 효율순 백그라운드 Auto-Sweep(`run_decisions_sweep_bg`), **검열 서재(`ManualTranslationNovel`, 원문수집기 등록 소설)만 제외(`_get_excluded_decision_folders`, `_apply_safe_translation_filter`)**, **`prohibited_content`/안전 차단 시 재귀 이진 분할로 정상 문장 보존 및 문제 1건만 영구 격리(`_execute_with_safety_split`, `safety_blocked`)**, 호출별 API 사용량 로그 및 판정 결과 수동/일괄 DB 반영 |
 | **RPD 이력 허브** | `server/routers/rpd.py`<br>`server/templates/rpd_history.html` | **확정 실측 RPD 일별 이력 전용 허브(`/rpd`)**: `GET /rpd`, `GET /api/rpd/history`(`days`/`month`/`status_filter`), `GET /api/rpd/day/{quota_date}` (24시간대별·모델별 드릴다운), 현재/직전 마감 주기·누적 실측 요약 카드, 일별 스택 바 차트(`200`/`503`/`429`), CSV 내보내기 |
 | **본문 삽화** | `server/routers/illustrations.py`<br>`server/services/illustration_service.py` | **소설 회차 인라인 삽화 API & 이미지 저장소**: `GET/POST /api/illustrations` (Base64 업로드 + 루프백 전용 `source_path`), `PUT/DELETE /api/illustrations/{id}` (`DeletedRecord(entity_type="illustration")` 기록), `GET /api/illustrations/book/{book}/chapters|pids`, `GET /api/illustrations/{id}/image` (`FileResponse`, Pillow 검증/20MB 상한/경로 탈출 차단) |
 | **하이라이트/마킹** | `server/routers/highlights.py` | **태블릿 원문 대조 수정 대기 마킹 라우터**: `GET /api/highlights` (미해결 마킹 목록 조회), `GET /api/highlights/counts` (소설별 미해결 마킹 건수 딕셔너리), `POST /api/highlights` (단건/일괄 하이라이트 생성), `POST /api/highlights/resolve` (수정 완료 마킹 해제), `DELETE /api/highlights/{id}` |
@@ -80,7 +80,7 @@
            │ HTTP (POST /translate, GET /api/rpm_status, GET /api/novel_info, GET /api/urls/apply_status, POST /api/check_translated_urls, POST /api/import-toc, WS /api/remote/ws)
            ▼
 [ FastAPI 백엔드 서버 (server/server.py: 8001 포트, 25개 라우터) ]
-     - server/routers/decisions.py & services/decision_client.py & decision_modules.py: Gemini Decisions Studio(/decisions), 1~4번 7대 모듈 ROI 효율순 정렬, 성인도메인·검열 제외, prohibited_content 이진 분할 격리, 남는 RPD Auto-Sweep, RPD/RPM/TPM 계측 분리
+     - server/routers/decisions.py & services/decision_client.py & decision_modules.py: Gemini Decisions Studio(/decisions), 1~4번 7대 모듈 ROI 효율순 정렬, 검열 서재(`ManualTranslationNovel`) 전용 제외, prohibited_content 이진 분할 격리, 남는 RPD Auto-Sweep, RPD/RPM/TPM 계측 분리
      - server/routers/rpd.py & server/quota.py: 확정 실측 RPD 누적·직전/현재 주기·일자별/24시간별 이력(/rpd, /api/rpd/*) 및 /admin/analytics 통계 통합
      - server/routers/books.py & services/book_service.py: 도서 목록(is_censored)·줄거리 크롤링
      - server/routers/toc_importer.py: Kakuyomu / Syosetu / NovelUp+ / Alphapolis(#app-cover-data) 통합 목차 임포트

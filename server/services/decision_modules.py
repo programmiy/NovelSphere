@@ -40,12 +40,6 @@ from server.settings import settings
 
 logger = logging.getLogger(__name__)
 
-ADULT_DOMAIN_KEYWORDS = (
-    "novel18.syosetu.com",
-    "noc.syosetu.com",
-    "mid.syosetu.com",
-    "mnlt.syosetu.com",
-)
 
 STANDARD_NOVEL_TAGS = [
     "판타지", "이세계", "전생/회귀", "학원", "러브코미디",
@@ -123,17 +117,10 @@ MODULE_SPECS: Dict[str, Dict[str, Any]] = {
 
 # 빠른 상태 조회용 경량 TTL 캐시 (폴링 부하 방지)
 _NORMAL_EP_CACHE: Dict[str, Any] = {"ts": 0.0, "count": 0}
-_EXCLUDED_FOLDERS_CACHE: Dict[str, Any] = {"ts": 0.0, "folders": set()}
 
 
 def invalidate_overview_cache() -> None:
     _NORMAL_EP_CACHE["ts"] = 0.0
-    _EXCLUDED_FOLDERS_CACHE["ts"] = 0.0
-
-
-def _is_adult_url(url: Optional[str]) -> bool:
-    u = (url or "").lower()
-    return any(dom in u for dom in ADULT_DOMAIN_KEYWORDS)
 
 
 def _get_censored_folders(db: Session) -> Set[str]:
@@ -144,40 +131,12 @@ def _get_censored_folders(db: Session) -> Set[str]:
 
 
 def _get_excluded_decision_folders(db: Session) -> Set[str]:
-    """
-    Decisions API 호출에서 제외할 소설 폴더 집합:
-    1) ManualTranslationNovel (검열 서재 등록 소설)
-    2) 성인 도메인(novel18 / noc / mid / mnlt) URL을 가진 소설
-    """
-    now = time.monotonic()
-    if (now - _EXCLUDED_FOLDERS_CACHE["ts"]) < 60.0 and _EXCLUDED_FOLDERS_CACHE["ts"] > 0:
-        return set(_EXCLUDED_FOLDERS_CACHE["folders"])
-
-    excluded = _get_censored_folders(db)
-    book_rows = (
-        db.query(Translation.folderName)
-        .filter(Translation.folderName.isnot(None), Translation.folderName != "")
-        .distinct()
-        .all()
-    )
-    for (folder,) in book_rows:
-        if not folder or folder in excluded:
-            continue
-        sample = (
-            db.query(Translation.url)
-            .filter(Translation.folderName == folder, Translation.url.isnot(None))
-            .first()
-        )
-        if sample and _is_adult_url(sample[0]):
-            excluded.add(folder)
-
-    _EXCLUDED_FOLDERS_CACHE["ts"] = now
-    _EXCLUDED_FOLDERS_CACHE["folders"] = set(excluded)
-    return excluded
+    """Decisions API 호출에서 제외할 검열 서재(ManualTranslationNovel) 폴더 집합."""
+    return _get_censored_folders(db)
 
 
 def _apply_safe_translation_filter(query, excluded_folders: Set[str]):
-    """AiReviewQueue + Translation 아우터 조인 쿼리에서 검열/성인 도메인 항목을 제외합니다."""
+    """AiReviewQueue + Translation 아우터 조인 쿼리에서 검열 서재(ManualTranslationNovel) 항목을 제외합니다."""
     if excluded_folders:
         query = query.filter(
             or_(
@@ -185,13 +144,6 @@ def _apply_safe_translation_filter(query, excluded_folders: Set[str]):
                 Translation.folderName.notin_(excluded_folders),
             )
         )
-    adult_conds = [Translation.url.contains(dom) for dom in ADULT_DOMAIN_KEYWORDS]
-    query = query.filter(
-        or_(
-            Translation.url.is_(None),
-            ~or_(*adult_conds),
-        )
-    )
     return query
 
 
@@ -290,7 +242,7 @@ def get_ranked_modules_status(db: Session) -> List[Dict[str, Any]]:
     normal_books_set = set(normal_books)
     excluded_folders = _get_excluded_decision_folders(db)
 
-    # 1. ai_review_triage 대기 건수 (검열·성인 도메인 제외)
+    # 1. ai_review_triage 대기 건수 (검열 서재 제외)
     evaluated_triage_ids = _get_evaluated_id_set(db, "ai_review_triage", "queue:")
     triage_q = (
         db.query(func.count(AiReviewQueue.id))
@@ -302,7 +254,7 @@ def get_ranked_modules_status(db: Session) -> List[Dict[str, Any]]:
         triage_q = triage_q.filter(AiReviewQueue.id.notin_(evaluated_triage_ids))
     triage_pending = int(triage_q.scalar() or 0)
 
-    # 2. reretranslate_routing 대기 건수 (검열·성인 도메인 제외)
+    # 2. reretranslate_routing 대기 건수 (검열 서재 제외)
     evaluated_reret_ids = _get_evaluated_id_set(db, "reretranslate_routing", "reret:")
     reret_q = (
         db.query(func.count(AiReviewQueue.id))
@@ -827,7 +779,7 @@ def _step_separator_detect(
         .limit(5)
         .all()
     )
-    ep_urls = [r[0] for r in ep_rows if r[0] and not _is_adult_url(r[0])][:2]
+    ep_urls = [r[0] for r in ep_rows if r[0]][:2]
     if not ep_urls:
         _upsert_evaluation(
             db,
@@ -1014,7 +966,7 @@ def _step_semantic_audit(
             .all()
         )
         for ep_url, ep_title in ep_rows:
-            if ep_url and ep_url not in audited_urls and not _is_adult_url(ep_url):
+            if ep_url and ep_url not in audited_urls:
                 target = (ep_url, book, ep_title)
                 break
         if target:
@@ -1502,7 +1454,6 @@ def _step_illustration_match(
             for it in illusts
             if f"illust:{it.id}" not in evaluated_ids
             and it.book_name not in excluded
-            and not _is_adult_url(it.chapter_url)
         ),
         None,
     )

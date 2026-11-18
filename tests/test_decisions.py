@@ -467,71 +467,85 @@ def test_auto_sweep_respects_reserve_rpd_and_router_endpoints(monkeypatch):
     assert "/api/decisions/overview" in route_paths
 
 
-def test_adult_url_exclusion_and_prohibited_content_binary_split(monkeypatch):
+def test_censored_novel_only_exclusion_and_prohibited_content_binary_split(monkeypatch):
     Base.metadata.create_all(bind=sdb.engine)
     _clear_decision_tables()
     now = int(time.time())
     monkeypatch.setattr("server.services.decision_client.settings.gemini_api_key", "test-key-123")
 
     with sdb.SessionLocal() as db:
-        # 1. Adult-domain book NOT in ManualTranslationNovel (like 감금왕)
-        t_adult = Translation(
-            url="https://novel18.syosetu.com/n4913gc/1/",
+        # 1. Censored novel registered in ManualTranslationNovel (MUST be excluded)
+        t_cens = Translation(
+            url="https://kakuyomu.jp/works/999/episodes/1",
             pid="L1",
-            original="成人向けテスト",
-            translated="성인 테스트",
-            timestamp=now,
+            original="検閲テスト",
+            translated="",
+            timestamp=0,
             updated_at=now,
-            folderName="성인도메인소설",
+            folderName="검열소설",
             title="1화",
         )
-        # 2. Normal book with 3 items: 1 prohibited, 2 clean
-        t_clean1 = Translation(
-            url="https://kakuyomu.jp/works/99/episodes/1",
+        # 2. Normal translated book on novel18 domain NOT in ManualTranslationNovel (like 감금왕)
+        #    MUST NOT be excluded; safe lines approved, only prohibited line quarantined via binary split
+        t_adult_c1 = Translation(
+            url="https://novel18.syosetu.com/n4913gc/1/",
             pid="L1",
             original="おはよう",
             translated="좋은 아침",
             timestamp=now,
             updated_at=now,
-            folderName="일반소설A",
+            folderName="성인도메인소설",
             title="1화",
         )
-        t_toxic = Translation(
-            url="https://kakuyomu.jp/works/99/episodes/1",
+        t_adult_toxic = Translation(
+            url="https://novel18.syosetu.com/n4913gc/1/",
             pid="L2",
             original="SENSITIVE_TRIGGER_TEXT",
             translated="금칙어 포함 문장",
             timestamp=now,
             updated_at=now,
-            folderName="일반소설A",
+            folderName="성인도메인소설",
             title="1화",
         )
-        t_clean2 = Translation(
-            url="https://kakuyomu.jp/works/99/episodes/1",
+        t_adult_c2 = Translation(
+            url="https://novel18.syosetu.com/n4913gc/1/",
             pid="L3",
             original="さようなら",
             translated="안녕히 가세요",
             timestamp=now,
             updated_at=now,
+            folderName="성인도메인소설",
+            title="1화",
+        )
+        # 3. Normal non-adult book
+        t_norm = Translation(
+            url="https://kakuyomu.jp/works/99/episodes/1",
+            pid="L1",
+            original="ありがとう",
+            translated="감사합니다",
+            timestamp=now,
+            updated_at=now,
             folderName="일반소설A",
             title="1화",
         )
-        db.add_all([t_adult, t_clean1, t_toxic, t_clean2])
+        db.add_all([t_cens, t_adult_c1, t_adult_toxic, t_adult_c2, t_norm])
         db.flush()
 
-        q_adult = AiReviewQueue(
-            translation_id=t_adult.id,
-            original_text=t_adult.original,
+        db.add(ManualTranslationNovel(folderName="검열소설", source_url="https://kakuyomu.jp/works/999", created_at=now))
+
+        q_cens = AiReviewQueue(
+            translation_id=t_cens.id,
+            original_text=t_cens.original,
             old_translated_text="원문",
-            ai_translated_text="성인 테스트",
+            ai_translated_text="검열 테스트",
             status="pending_review",
             model_used="gemini-3.8-flash",
             created_at=now,
             updated_at=now,
         )
-        q_c1 = AiReviewQueue(
-            translation_id=t_clean1.id,
-            original_text=t_clean1.original,
+        q_ac1 = AiReviewQueue(
+            translation_id=t_adult_c1.id,
+            original_text=t_adult_c1.original,
             old_translated_text="오하요",
             ai_translated_text="좋은 아침",
             status="pending_review",
@@ -539,9 +553,9 @@ def test_adult_url_exclusion_and_prohibited_content_binary_split(monkeypatch):
             created_at=now,
             updated_at=now,
         )
-        q_tox = AiReviewQueue(
-            translation_id=t_toxic.id,
-            original_text=t_toxic.original,
+        q_atox = AiReviewQueue(
+            translation_id=t_adult_toxic.id,
+            original_text=t_adult_toxic.original,
             old_translated_text="금칙어",
             ai_translated_text="금칙어 포함 문장",
             status="pending_review",
@@ -549,9 +563,9 @@ def test_adult_url_exclusion_and_prohibited_content_binary_split(monkeypatch):
             created_at=now,
             updated_at=now,
         )
-        q_c2 = AiReviewQueue(
-            translation_id=t_clean2.id,
-            original_text=t_clean2.original,
+        q_ac2 = AiReviewQueue(
+            translation_id=t_adult_c2.id,
+            original_text=t_adult_c2.original,
             old_translated_text="사요나라",
             ai_translated_text="안녕히 가세요",
             status="pending_review",
@@ -559,9 +573,19 @@ def test_adult_url_exclusion_and_prohibited_content_binary_split(monkeypatch):
             created_at=now,
             updated_at=now,
         )
-        db.add_all([q_adult, q_c1, q_tox, q_c2])
+        q_norm = AiReviewQueue(
+            translation_id=t_norm.id,
+            original_text=t_norm.original,
+            old_translated_text="아리가또",
+            ai_translated_text="감사합니다",
+            status="pending_review",
+            model_used="gemini-3.8-flash",
+            created_at=now,
+            updated_at=now,
+        )
+        db.add_all([q_cens, q_ac1, q_atox, q_ac2, q_norm])
         db.commit()
-        q_adult_id, q_c1_id, q_tox_id, q_c2_id = q_adult.id, q_c1.id, q_tox.id, q_c2.id
+        q_cens_id, q_ac1_id, q_atox_id, q_ac2_id, q_norm_id = q_cens.id, q_ac1.id, q_atox.id, q_ac2.id, q_norm.id
 
     def fake_post(url, json=None, headers=None, timeout=60):
         inp = str((json or {}).get("input") or "")
@@ -590,23 +614,25 @@ def test_adult_url_exclusion_and_prohibited_content_binary_split(monkeypatch):
     with sdb.SessionLocal() as db:
         ranked = dm.get_ranked_modules_status(db)
         triage_stat = next(m for m in ranked if m["module_key"] == "ai_review_triage")
-        # Adult item must NOT be counted in pending_count (only 3 clean-book items!)
-        assert triage_stat["pending_count"] == 3
+        # ManualTranslationNovel item excluded, but normal novel18 items (3) + normal book (1) MUST be included!
+        assert triage_stat["pending_count"] == 4
 
         res = dm.STEP_RUNNERS["ai_review_triage"](db, auto_apply=True)
         assert res["calls"] >= 3  # 1 initial blocked + splits
-        assert res["applied"] == 2  # q_c1 and q_c2 approved!
+        assert res["applied"] == 3  # q_ac1, q_ac2 (both on novel18!), and q_norm approved!
 
-        # Adult item untouched and never evaluated
-        assert db.query(DecisionEvaluation).filter(DecisionEvaluation.entity_key == f"queue:{q_adult_id}").first() is None
-        # Toxic item quarantined as safety_blocked (applied == -1)
-        tox_ev = db.query(DecisionEvaluation).filter(DecisionEvaluation.entity_key == f"queue:{q_tox_id}").first()
+        # ManualTranslationNovel item untouched and never evaluated
+        assert db.query(DecisionEvaluation).filter(DecisionEvaluation.entity_key == f"queue:{q_cens_id}").first() is None
+        assert db.query(AiReviewQueue).filter(AiReviewQueue.id == q_cens_id).first().status == "pending_review"
+        # Toxic item on novel18 quarantined as safety_blocked (applied == -1)
+        tox_ev = db.query(DecisionEvaluation).filter(DecisionEvaluation.entity_key == f"queue:{q_atox_id}").first()
         assert tox_ev is not None and tox_ev.verdict == "safety_blocked" and tox_ev.applied == -1
-        # Clean items approved
-        assert db.query(AiReviewQueue).filter(AiReviewQueue.id == q_c1_id).first().status == "approved"
-        assert db.query(AiReviewQueue).filter(AiReviewQueue.id == q_c2_id).first().status == "approved"
+        # Clean items on novel18 and normal book approved
+        assert db.query(AiReviewQueue).filter(AiReviewQueue.id == q_ac1_id).first().status == "approved"
+        assert db.query(AiReviewQueue).filter(AiReviewQueue.id == q_ac2_id).first().status == "approved"
+        assert db.query(AiReviewQueue).filter(AiReviewQueue.id == q_norm_id).first().status == "approved"
 
-        # Next run sees 0 pending items (neither adult nor quarantined toxic item!)
+        # Next run sees 0 pending items (neither censored book nor quarantined toxic item!)
         ranked_after = dm.get_ranked_modules_status(db)
         triage_after = next(m for m in ranked_after if m["module_key"] == "ai_review_triage")
         assert triage_after["pending_count"] == 0
