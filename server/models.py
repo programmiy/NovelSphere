@@ -1,6 +1,6 @@
 
 from datetime import datetime
-from sqlalchemy import (Column, Integer, Text, String, DateTime,
+from sqlalchemy import (Column, Integer, Float, Text, String, DateTime,
                         ForeignKey, UniqueConstraint, Index, BigInteger)
 from sqlalchemy.orm import declarative_base
 
@@ -336,6 +336,58 @@ class NovelIllustration(Base):
 
     __table_args__ = (
         Index('ix_novel_illu_book_url', 'book_name', 'chapter_url'),
+    )
+
+
+class DecisionCallLog(Base):
+    """
+    Gemini Decisions API(gemini-decision-1) 전용 호출 및 토큰 사용량 이력.
+    - 기존 번역 모델(500 RPD)과 독립적으로 일일 RPD(10,000), RPM(200), TPM(50,000)을 추적합니다.
+    """
+    __tablename__ = 'decision_call_logs'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    timestamp = Column(Integer, nullable=False, index=True)
+    module_key = Column(String(64), nullable=False, index=True)
+    target_label = Column(Text, nullable=True)
+    model = Column(String(64), nullable=False, default="gemini-decision-1")
+    status_code = Column(Integer, nullable=False, default=200)
+    input_tokens = Column(Integer, nullable=False, default=0)
+    question_count = Column(Integer, nullable=False, default=0)
+    items_processed = Column(Integer, nullable=False, default=0)
+    hits_count = Column(Integer, nullable=False, default=0)
+    latency_ms = Column(Integer, nullable=False, default=0)
+    error_detail = Column(Text, nullable=True)
+    summary_json = Column(Text, nullable=True)
+
+    __table_args__ = (
+        Index('ix_decision_log_mod_ts', 'module_key', 'timestamp'),
+    )
+
+
+class DecisionEvaluation(Base):
+    """
+    Gemini Decisions API 모듈별 판정 결과 영속 저장소.
+    - 중복 API 호출 방지, 신뢰도 기반 필터링, 수동/자동 DB 반영(applied) 추적에 사용됩니다.
+    """
+    __tablename__ = 'decision_evaluations'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    module_key = Column(String(64), nullable=False, index=True)
+    entity_key = Column(String(512), nullable=False, index=True)
+    folder_name = Column(Text, nullable=True, index=True)
+    target_url = Column(Text, nullable=True)
+    verdict = Column(String(64), nullable=True)
+    confidence = Column(Float, nullable=True)
+    score = Column(Float, nullable=True)
+    applied = Column(Integer, nullable=False, default=0, index=True)  # 0: 대기, 1: 반영됨, -1: 무시됨
+    payload_json = Column(Text, nullable=True)
+    created_at = Column(BigInteger, nullable=False)
+    updated_at = Column(BigInteger, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint('module_key', 'entity_key', name='uq_decision_mod_entity'),
+        Index('ix_decision_eval_mod_applied', 'module_key', 'applied'),
     )
 
 

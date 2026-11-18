@@ -1,0 +1,1535 @@
+"""
+Gemini Decisions API (gemini-decision-1) 기반 7대 모듈(사용자 1~4번 적용 포인트 통합),
+동적 효율 순위(ROI) 계산기, 및 남는 RPD 효율순 자동 실행기(Auto-Sweep).
+"""
+
+import base64
+import json
+import logging
+import math
+import os
+import time
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+import server.database as sdb
+from server.models import (
+    AiReviewQueue,
+    BookActivity,
+    BookTag,
+    DecisionEvaluation,
+    ManualTranslationNovel,
+    NovelIllustration,
+    NovelSeparatorSetting,
+    Tag,
+    Translation,
+)
+from server.quota import get_decision_quota_summary
+from server.rule_classifier import is_pure_punctuation_only
+from server.routers.db_editor import check_rule_missing_status, load_character_rules
+from server.routers.separators import DEFAULT_GLOBAL_SEPARATORS
+from server.services.decision_client import (
+    DecisionApiError,
+    call_decisions_api,
+)
+from server.services.reviewed_service import reviewed_service
+from server.services.task_manager import task_manager
+from server.services.translation_engine import strip_html_hallucinations
+from server.settings import settings
+
+logger = logging.getLogger(__name__)
+
+ADULT_DOMAIN_KEYWORDS = (
+    "novel18.syosetu.com",
+    "noc.syosetu.com",
+    "mid.syosetu.com",
+    "mnlt.syosetu.com",
+)
+
+STANDARD_NOVEL_TAGS = [
+    "판타지", "이세계", "전생/회귀", "학원", "러브코미디",
+    "현대물", "액션/배틀", "일상/치유", "다크판타지", "하렘",
+    "순애", "백합", "TS/성전환", "먼치킨/최강", "영지/경영",
+    "던전/헌터", "추리/미스터리", "SF/메카", "코미디", "드라마",
+]
+
+# 모듈별 메타데이터 (1~4번 매핑 + ROI 기본 가중치)
+MODULE_SPECS: Dict[str, Dict[str, Any]] = {
+    "ai_review_triage": {
+        "module_key": "ai_review_triage",
+        "point_badge": "2번 핵심",
+        "title": "AI 검수 대기열 자동 판정",
+        "description": "ai_review_queue 미검수 항목을 30건씩 묶어 승인/직접확인/재번역 거절 확률을 채점합니다.",
+        "impact_weight": 95.0,
+        "items_per_call": 30,
+        "est_tokens_per_call": 6000,
+    },
+    "separator_detect": {
+        "module_key": "separator_detect",
+        "point_badge": "1번",
+        "title": "머리말·후기 구분선 자동 탐지",
+        "description": "구분선 미설정 소설의 상·하단 문단에서 작가 후기/공지 경계를 탐지해 메인 번역 500 RPD를 절약합니다.",
+        "impact_weight": 90.0,
+        "items_per_call": 1,
+        "est_tokens_per_call": 2800,
+    },
+    "semantic_audit": {
+        "module_key": "semantic_audit",
+        "point_badge": "2번+",
+        "title": "회차 의미 오역·누락 전수 감사",
+        "description": "룰베이스가 못 잡는 문맥 이탈·의미 누락·환각을 회차 단위 1호출로 스캔해 검수 큐에 적재합니다.",
+        "impact_weight": 85.0,
+        "items_per_call": 1,
+        "est_tokens_per_call": 11500,
+    },
+    "reretranslate_routing": {
+        "module_key": "reretranslate_routing",
+        "point_badge": "2번+",
+        "title": "재재번역 난이도 스마트 라우팅",
+        "description": "거절된 문장을 단순 글자 수 대신 구문 난이도 기반으로 gemini-3.5~3.8-flash 모델에 배정합니다.",
+        "impact_weight": 75.0,
+        "items_per_call": 40,
+        "est_tokens_per_call": 5200,
+    },
+    "character_disambig": {
+        "module_key": "character_disambig",
+        "point_badge": "3번",
+        "title": "인명·고유명사 오탐(동형이의어) 필터링",
+        "description": "인명 교정 스캔 후보 중 실제 인물명과 일반 명사 오탐을 판별합니다.",
+        "impact_weight": 55.0,
+        "items_per_call": 35,
+        "est_tokens_per_call": 4800,
+    },
+    "book_tagging": {
+        "module_key": "book_tagging",
+        "point_badge": "4번-A",
+        "title": "도서 자동 장르·소재 태깅",
+        "description": "작품 줄거리 및 도입부를 분석해 표준 장르/소재 태그를 자동 추천·부여합니다.",
+        "impact_weight": 50.0,
+        "items_per_call": 1,
+        "est_tokens_per_call": 4200,
+    },
+    "illustration_match": {
+        "module_key": "illustration_match",
+        "point_badge": "4번-B",
+        "title": "인라인 삽화 위치(PID) 멀티모달 매칭",
+        "description": "삽화 이미지와 회차 본문을 함께 분석해 가장 자연스러운 삽입 문단(after_pid)을 추천합니다.",
+        "impact_weight": 45.0,
+        "items_per_call": 1,
+        "est_tokens_per_call": 5500,
+    },
+}
+
+# 빠른 상태 조회용 경량 TTL 캐시 (폴링 부하 방지)
+_NORMAL_EP_CACHE: Dict[str, Any] = {"ts": 0.0, "count": 0}
+
+
+def invalidate_overview_cache() -> None:
+    _NORMAL_EP_CACHE["ts"] = 0.0
+
+
+def _is_adult_url(url: Optional[str]) -> bool:
+    u = (url or "").lower()
+    return any(dom in u for dom in ADULT_DOMAIN_KEYWORDS)
+
+
+def _get_censored_folders(db: Session) -> Set[str]:
+    rows = db.query(ManualTranslationNovel.folderName).filter(
+        ManualTranslationNovel.folderName.isnot(None)
+    ).all()
+    return {r[0] for r in rows if r[0]}
+
+
+def _get_evaluated_id_set(db: Session, module_key: str, prefix: str) -> Set[int]:
+    """decision_evaluations에서 prefix:<int> 형태의 기평가 ID 집합을 안전하게 추출합니다."""
+    rows = (
+        db.query(DecisionEvaluation.entity_key)
+        .filter(DecisionEvaluation.module_key == module_key)
+        .all()
+    )
+    out: Set[int] = set()
+    for (ek,) in rows:
+        if ek and ek.startswith(prefix):
+            raw_id = ek[len(prefix):]
+            if raw_id.isdigit():
+                out.add(int(raw_id))
+    return out
+
+
+def _get_normal_books(db: Session) -> List[str]:
+    censored = _get_censored_folders(db)
+    rows = (
+        db.query(Translation.folderName)
+        .filter(Translation.folderName.isnot(None), Translation.folderName != "", Translation.folderName != "미분류")
+        .distinct()
+        .all()
+    )
+    return sorted(r[0] for r in rows if r[0] and r[0] not in censored)
+
+
+def _count_normal_episodes(db: Session, normal_books: List[str]) -> int:
+    now = time.monotonic()
+    if (now - _NORMAL_EP_CACHE["ts"]) < 60.0 and _NORMAL_EP_CACHE["ts"] > 0:
+        return int(_NORMAL_EP_CACHE["count"])
+
+    total = 0
+    for book in normal_books:
+        total += int(
+            db.query(func.count(func.distinct(Translation.url)))
+            .filter(Translation.folderName == book, Translation.url.isnot(None))
+            .scalar()
+            or 0
+        )
+    _NORMAL_EP_CACHE["ts"] = now
+    _NORMAL_EP_CACHE["count"] = total
+    return total
+
+
+def _count_character_candidates(db: Session, normal_books_set: Set[str]) -> int:
+    all_rules = load_character_rules()
+    if not all_rules:
+        return 0
+    evaluated_keys = {
+        r[0]
+        for r in db.query(DecisionEvaluation.entity_key)
+        .filter(DecisionEvaluation.module_key == "character_disambig")
+        .all()
+    }
+    count = 0
+    for folder_name, rules in all_rules.items():
+        if folder_name not in normal_books_set:
+            continue
+        active_rules = [r for r in (rules or []) if isinstance(r, dict) and r.get("enabled", True)]
+        if not active_rules:
+            continue
+        for rule in active_rules:
+            src = (rule.get("source") or "").strip()
+            tgt = (rule.get("target") or "").strip()
+            if not src or not tgt:
+                continue
+            rows = (
+                db.query(Translation.id, Translation.original, Translation.translated)
+                .filter(
+                    Translation.folderName == folder_name,
+                    Translation.original.contains(src),
+                )
+                .limit(200)
+                .all()
+            )
+            for tid, orig, trans in rows:
+                ek = f"char:{tid}:{src}"
+                if ek in evaluated_keys:
+                    continue
+                is_miss, _, _ = check_rule_missing_status(orig or "", trans or "", rule)
+                if is_miss:
+                    count += 1
+    return count
+
+
+def get_ranked_modules_status(db: Session) -> List[Dict[str, Any]]:
+    """
+    1~4번 전체 적용 모듈의 실시간 대기 물량과 동적 효율 점수(ROI)를 산출해
+    가장 효율이 높은 순으로 내림차순 정렬하여 반환합니다.
+    """
+    normal_books = _get_normal_books(db)
+    normal_books_set = set(normal_books)
+
+    # 1. ai_review_triage 대기 건수
+    evaluated_triage_ids = _get_evaluated_id_set(db, "ai_review_triage", "queue:")
+    triage_q = db.query(func.count(AiReviewQueue.id)).filter(AiReviewQueue.status == "pending_review")
+    if evaluated_triage_ids:
+        triage_q = triage_q.filter(AiReviewQueue.id.notin_(evaluated_triage_ids))
+    triage_pending = int(triage_q.scalar() or 0)
+
+    # 2. reretranslate_routing 대기 건수
+    evaluated_reret_ids = _get_evaluated_id_set(db, "reretranslate_routing", "reret:")
+    reret_q = db.query(func.count(AiReviewQueue.id)).filter(AiReviewQueue.status == "pending_reretranslate")
+    if evaluated_reret_ids:
+        reret_q = reret_q.filter(AiReviewQueue.id.notin_(evaluated_reret_ids))
+    reret_pending = int(reret_q.scalar() or 0)
+
+    # 3. separator_detect 대기 권수
+    sep_configured = {r[0] for r in db.query(NovelSeparatorSetting.novel_title).all() if r[0]}
+    sep_evaluated = {
+        r[0]
+        for r in db.query(DecisionEvaluation.folder_name)
+        .filter(DecisionEvaluation.module_key == "separator_detect", DecisionEvaluation.folder_name.isnot(None))
+        .all()
+    }
+    sep_pending = len([b for b in normal_books if b not in sep_configured and b not in sep_evaluated])
+
+    # 4. semantic_audit 대기 회차 수
+    total_normal_eps = _count_normal_episodes(db, normal_books)
+    audited_eps = int(
+        db.query(func.count(DecisionEvaluation.id))
+        .filter(DecisionEvaluation.module_key == "semantic_audit")
+        .scalar()
+        or 0
+    )
+    audit_pending = max(0, total_normal_eps - audited_eps)
+
+    # 5. character_disambig 대기 문장 수
+    char_pending = _count_character_candidates(db, normal_books_set)
+
+    # 6. book_tagging 대기 권수
+    tagged_books = {r[0] for r in db.query(BookTag.book_folderName).distinct().all() if r[0]}
+    tag_evaluated = {
+        r[0]
+        for r in db.query(DecisionEvaluation.folder_name)
+        .filter(DecisionEvaluation.module_key == "book_tagging", DecisionEvaluation.folder_name.isnot(None))
+        .all()
+    }
+    tag_pending = len([b for b in normal_books if b not in tagged_books and b not in tag_evaluated])
+
+    # 7. illustration_match 대기 삽화 수
+    illust_evaluated = int(
+        db.query(func.count(DecisionEvaluation.id))
+        .filter(DecisionEvaluation.module_key == "illustration_match")
+        .scalar()
+        or 0
+    )
+    total_illusts = int(db.query(func.count(NovelIllustration.id)).scalar() or 0)
+    illust_pending = max(0, total_illusts - illust_evaluated)
+
+    pending_map = {
+        "ai_review_triage": triage_pending,
+        "separator_detect": sep_pending,
+        "semantic_audit": audit_pending,
+        "reretranslate_routing": reret_pending,
+        "character_disambig": char_pending,
+        "book_tagging": tag_pending,
+        "illustration_match": illust_pending,
+    }
+
+    # 이미 평가되어 DB 반영 대기중인(applied == 0) 건수
+    ready_to_apply_rows = (
+        db.query(DecisionEvaluation.module_key, func.count(DecisionEvaluation.id))
+        .filter(DecisionEvaluation.applied == 0)
+        .group_by(DecisionEvaluation.module_key)
+        .all()
+    )
+    ready_map = {k: int(v or 0) for k, v in ready_to_apply_rows}
+
+    ranked: List[Dict[str, Any]] = []
+    for key, spec in MODULE_SPECS.items():
+        pending = pending_map.get(key, 0)
+        per_call = max(1, int(spec["items_per_call"]))
+        est_calls = math.ceil(pending / per_call) if pending > 0 else 0
+        if pending <= 0:
+            roi_score = 0.0
+        else:
+            # 대기 물량이 많고 1호출당 처리량이 많을수록 가점 부여
+            backlog_bonus = min(12.0, math.log10(pending + 1) * 3.0)
+            roi_score = round(spec["impact_weight"] + backlog_bonus, 1)
+
+        ranked.append({
+            **spec,
+            "pending_count": pending,
+            "est_calls_needed": est_calls,
+            "ready_to_apply_count": ready_map.get(key, 0),
+            "efficiency_score": roi_score,
+        })
+
+    ranked.sort(key=lambda item: (item["efficiency_score"], item["pending_count"]), reverse=True)
+    for idx, item in enumerate(ranked, start=1):
+        item["rank"] = idx
+    return ranked
+
+
+def _upsert_evaluation(
+    db: Session,
+    *,
+    module_key: str,
+    entity_key: str,
+    folder_name: Optional[str],
+    target_url: Optional[str],
+    verdict: str,
+    confidence: Optional[float],
+    score: Optional[float],
+    applied: int,
+    payload: Dict[str, Any],
+) -> DecisionEvaluation:
+    now_ts = int(time.time())
+    payload_str = json.dumps(payload, ensure_ascii=False)
+    existing = (
+        db.query(DecisionEvaluation)
+        .filter(
+            DecisionEvaluation.module_key == module_key,
+            DecisionEvaluation.entity_key == entity_key,
+        )
+        .first()
+    )
+    if existing:
+        existing.folder_name = folder_name
+        existing.target_url = target_url
+        existing.verdict = verdict
+        existing.confidence = confidence
+        existing.score = score
+        existing.applied = applied
+        existing.payload_json = payload_str
+        existing.updated_at = now_ts
+        return existing
+
+    row = DecisionEvaluation(
+        module_key=module_key,
+        entity_key=entity_key,
+        folder_name=folder_name,
+        target_url=target_url,
+        verdict=verdict,
+        confidence=confidence,
+        score=score,
+        applied=applied,
+        payload_json=payload_str,
+        created_at=now_ts,
+        updated_at=now_ts,
+    )
+    db.add(row)
+    return row
+
+
+# ---------------------------------------------------------------------------
+# 개별 적용(Apply) 핸들러
+# ---------------------------------------------------------------------------
+
+def apply_evaluation_record(db: Session, ev: DecisionEvaluation) -> Tuple[bool, str]:
+    """DecisionEvaluation 레코드 1건을 실제 LANOVEL DB에 안전하게 반영합니다."""
+    if ev.applied == 1:
+        return True, "이미 반영됨"
+
+    try:
+        payload = json.loads(ev.payload_json or "{}")
+    except Exception:
+        payload = {}
+
+    now_ts = int(time.time())
+
+    if ev.module_key == "ai_review_triage":
+        queue_id = payload.get("queue_id")
+        if not queue_id and ev.entity_key.startswith("queue:"):
+            queue_id = int(ev.entity_key.split(":", 1)[1])
+        q_item = db.query(AiReviewQueue).filter(AiReviewQueue.id == queue_id).first()
+        if not q_item:
+            ev.applied = -1
+            ev.updated_at = now_ts
+            return False, "AiReviewQueue 항목이 존재하지 않아 스킵함"
+
+        if ev.verdict == "approve_ai":
+            trans = db.query(Translation).filter(Translation.id == q_item.translation_id).first()
+            if not trans:
+                ev.applied = -1
+                ev.updated_at = now_ts
+                return False, "원본 Translation 레코드 없음"
+            if reviewed_service.is_chapter_reviewed(trans.url, trans.folderName):
+                ev.applied = -1
+                ev.updated_at = now_ts
+                return False, f"검수완료 잠금 회차 보호({trans.url})"
+
+            q_item.old_translated_text = trans.translated
+            final_text = (strip_html_hallucinations(q_item.ai_translated_text or "") or "").strip()
+            if not final_text:
+                return False, "AI 번역문이 비어 있어 승인 불가"
+            trans.translated = final_text
+            trans.timestamp = now_ts
+            trans.updated_at = now_ts
+            q_item.status = "approved"
+            q_item.updated_at = now_ts
+            ev.applied = 1
+            ev.updated_at = now_ts
+            return True, "AI 번역 자동 승인 반영 완료"
+
+        if ev.verdict == "reject_reretranslate":
+            q_item.status = "pending_reretranslate"
+            q_item.updated_at = now_ts
+            ev.applied = 1
+            ev.updated_at = now_ts
+            return True, "재재번역 대기열(pending_reretranslate)로 이동 완료"
+
+        return False, "수동 확인 필요(needs_human) 항목은 자동 반영 대상이 아닙니다"
+
+    if ev.module_key == "semantic_audit":
+        flagged = payload.get("flagged") or []
+        if not flagged:
+            ev.applied = 1
+            ev.updated_at = now_ts
+            return True, "이상 없음(clean)"
+
+        if ev.target_url and reviewed_service.is_chapter_reviewed(ev.target_url, ev.folder_name):
+            ev.applied = -1
+            ev.updated_at = now_ts
+            return False, "검수완료 잠금 회차 보호"
+
+        added = 0
+        for item in flagged:
+            tid = item.get("translation_id")
+            if not tid:
+                continue
+            exists_q = db.query(AiReviewQueue.id).filter(AiReviewQueue.translation_id == tid).first()
+            if exists_q:
+                continue
+            trans = db.query(Translation).filter(Translation.id == tid).first()
+            if not trans:
+                continue
+            db.add(
+                AiReviewQueue(
+                    translation_id=trans.id,
+                    original_text=trans.original or "",
+                    old_translated_text=trans.translated or "",
+                    ai_translated_text=trans.translated or "",
+                    status="pending_review",
+                    model_used="Decision-Audit",
+                    created_at=now_ts,
+                    updated_at=now_ts,
+                )
+            )
+            added += 1
+        ev.applied = 1
+        ev.updated_at = now_ts
+        return True, f"의심 문단 {added}건을 AI 검수 큐에 등록함"
+
+    if ev.module_key == "separator_detect":
+        folder_name = (ev.folder_name or "").strip()
+        candidates = payload.get("detected_separators") or []
+        valid_seps = [
+            s.strip()
+            for s in candidates
+            if isinstance(s, str) and 1 <= len(s.strip()) <= 40 and s.strip() not in DEFAULT_GLOBAL_SEPARATORS
+        ]
+        if not folder_name or not valid_seps:
+            ev.applied = 1
+            ev.updated_at = now_ts
+            return True, "추가 등록할 고유 구분선 없음"
+
+        setting_row = (
+            db.query(NovelSeparatorSetting)
+            .filter(NovelSeparatorSetting.novel_title == folder_name)
+            .first()
+        )
+        existing_seps: List[str] = []
+        if setting_row:
+            try:
+                existing_seps = json.loads(setting_row.separators or "[]")
+            except Exception:
+                existing_seps = []
+        merged = list(dict.fromkeys(existing_seps + valid_seps))
+        if setting_row:
+            setting_row.separators = json.dumps(merged, ensure_ascii=False)
+            setting_row.updated_at = now_ts
+        else:
+            db.add(
+                NovelSeparatorSetting(
+                    novel_title=folder_name,
+                    separators=json.dumps(merged, ensure_ascii=False),
+                    use_defaults=1,
+                    updated_at=now_ts,
+                )
+            )
+        ev.applied = 1
+        ev.updated_at = now_ts
+        return True, f"구분선 {len(valid_seps)}개 등록 완료"
+
+    if ev.module_key == "book_tagging":
+        folder_name = (ev.folder_name or "").strip()
+        rec_tags = [t.strip() for t in (payload.get("recommended_tags") or []) if isinstance(t, str) and t.strip()]
+        if not folder_name or not rec_tags:
+            ev.applied = 1
+            ev.updated_at = now_ts
+            return True, "추천 태그 없음"
+
+        for tag_name in rec_tags[:5]:
+            tag_row = db.query(Tag).filter(Tag.name == tag_name).first()
+            if not tag_row:
+                tag_row = Tag(name=tag_name)
+                db.add(tag_row)
+                db.flush()
+            exists_bt = (
+                db.query(BookTag)
+                .filter(BookTag.book_folderName == folder_name, BookTag.tag_id == tag_row.id)
+                .first()
+            )
+            if not exists_bt:
+                db.add(BookTag(book_folderName=folder_name, tag_id=tag_row.id))
+        ev.applied = 1
+        ev.updated_at = now_ts
+        return True, f"태그 {len(rec_tags[:5])}개 적용 완료"
+
+    if ev.module_key == "illustration_match":
+        illu_id = payload.get("illustration_id")
+        rec_pid = (payload.get("recommended_pid") or "").strip()
+        if not illu_id or not rec_pid:
+            return False, "추천 PID 정보 없음"
+        illu = db.query(NovelIllustration).filter(NovelIllustration.id == illu_id).first()
+        if not illu:
+            ev.applied = -1
+            ev.updated_at = now_ts
+            return False, "삽화 레코드 없음"
+        illu.after_pid = rec_pid
+        illu.updated_at = now_ts
+        ev.applied = 1
+        ev.updated_at = now_ts
+        return True, f"삽화 after_pid를 '{rec_pid}'로 업데이트 완료"
+
+    if ev.module_key in ("reretranslate_routing", "character_disambig"):
+        ev.applied = 1
+        ev.updated_at = now_ts
+        return True, "판정 결과 확인/확정 완료"
+
+    return False, f"지원하지 않는 모듈: {ev.module_key}"
+
+
+# ---------------------------------------------------------------------------
+# 각 모듈별 단일 배치 스텝 실행기 (1 Step = 1 API Call, TPM/RPD 안전 관리)
+# ---------------------------------------------------------------------------
+
+def _step_ai_review_triage(
+    db: Session,
+    *,
+    auto_apply: bool = False,
+    stop_check: Optional[Callable[[], bool]] = None,
+) -> Dict[str, Any]:
+    evaluated_ids = _get_evaluated_id_set(db, "ai_review_triage", "queue:")
+    q = (
+        db.query(AiReviewQueue, Translation.folderName, Translation.url)
+        .outerjoin(Translation, AiReviewQueue.translation_id == Translation.id)
+        .filter(AiReviewQueue.status == "pending_review")
+    )
+    if evaluated_ids:
+        q = q.filter(AiReviewQueue.id.notin_(evaluated_ids))
+    rows = q.order_by(AiReviewQueue.id.asc()).limit(30).all()
+    if not rows:
+        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "exhausted": True}
+
+    lines = [
+        "다음 일본어 라이트노벨 문단의 [원문], [기존번역], [AI번역]을 비교해 AI번역의 품질을 판정하세요.",
+        "판정 기준: approve_ai(원문 의미·어조 보존 및 자연스러운 한국어), needs_human(애매함/고유명사 확인 필요), reject_reretranslate(오역/누락/번역투 불량).",
+        "",
+    ]
+    questions: Dict[str, Dict[str, Any]] = {}
+    meta_by_qkey: Dict[str, Tuple[AiReviewQueue, Optional[str], Optional[str]]] = {}
+
+    for q_item, folder_name, url in rows:
+        qkey = f"q_{q_item.id}"
+        lines.append(
+            f"[ID:{q_item.id}] 원문: {(q_item.original_text or '')[:300]} | "
+            f"기존: {(q_item.old_translated_text or '')[:220]} | "
+            f"AI번역: {(q_item.ai_translated_text or '')[:300]}"
+        )
+        questions[qkey] = {
+            "type": "choice",
+            "instructions": f"ID:{q_item.id}의 AI번역 판정",
+            "criteria": {
+                "approve_ai": "원문 의미·뉘앙스 정상 번역",
+                "needs_human": "애매하여 수동 확인 필요",
+                "reject_reretranslate": "오역·누락·부자연스러워 재번역 필요",
+            },
+        }
+        meta_by_qkey[qkey] = (q_item, folder_name, url)
+
+    res = call_decisions_api(
+        "\n".join(lines),
+        questions,
+        module_key="ai_review_triage",
+        target_label=f"AI검수 배치 {len(rows)}건 (#{rows[0][0].id}~#{rows[-1][0].id})",
+        items_processed=len(rows),
+        hits_counter=lambda ans: sum(
+            1 for v in ans.values() if isinstance(v, dict) and v.get("choice") in ("approve_ai", "reject_reretranslate")
+        ),
+        stop_check=stop_check,
+    )
+
+    answers = res.get("answers") or {}
+    applied_cnt = 0
+    hits = 0
+    for qkey, (q_item, folder_name, url) in meta_by_qkey.items():
+        ans = answers.get(qkey) or {}
+        verdict = str(ans.get("choice") or "needs_human")
+        conf = float(ans.get("confidence") or 0.0)
+        if verdict in ("approve_ai", "reject_reretranslate"):
+            hits += 1
+        ev = _upsert_evaluation(
+            db,
+            module_key="ai_review_triage",
+            entity_key=f"queue:{q_item.id}",
+            folder_name=folder_name,
+            target_url=url,
+            verdict=verdict,
+            confidence=conf,
+            score=None,
+            applied=0,
+            payload={
+                "queue_id": q_item.id,
+                "translation_id": q_item.translation_id,
+                "original_text": q_item.original_text,
+                "old_translated_text": q_item.old_translated_text,
+                "ai_translated_text": q_item.ai_translated_text,
+                "probabilities": ans.get("probabilities") or {},
+            },
+        )
+        if auto_apply and conf >= 0.90 and verdict in ("approve_ai", "reject_reretranslate"):
+            ok, _ = apply_evaluation_record(db, ev)
+            if ok:
+                applied_cnt += 1
+
+    db.commit()
+    return {"calls": 1, "items": len(rows), "hits": hits, "applied": applied_cnt, "exhausted": False}
+
+
+def _step_separator_detect(
+    db: Session,
+    *,
+    auto_apply: bool = False,
+    stop_check: Optional[Callable[[], bool]] = None,
+) -> Dict[str, Any]:
+    normal_books = _get_normal_books(db)
+    sep_configured = {r[0] for r in db.query(NovelSeparatorSetting.novel_title).all() if r[0]}
+    sep_evaluated = {
+        r[0]
+        for r in db.query(DecisionEvaluation.folder_name)
+        .filter(DecisionEvaluation.module_key == "separator_detect", DecisionEvaluation.folder_name.isnot(None))
+        .all()
+    }
+    target_book = next((b for b in normal_books if b not in sep_configured and b not in sep_evaluated), None)
+    if not target_book:
+        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "exhausted": True}
+
+    ep_rows = (
+        db.query(Translation.url)
+        .filter(Translation.folderName == target_book, Translation.url.isnot(None))
+        .group_by(Translation.url)
+        .order_by(func.max(Translation.id).desc())
+        .limit(5)
+        .all()
+    )
+    ep_urls = [r[0] for r in ep_rows if r[0] and not _is_adult_url(r[0])][:2]
+    if not ep_urls:
+        _upsert_evaluation(
+            db,
+            module_key="separator_detect",
+            entity_key=f"book:{target_book}",
+            folder_name=target_book,
+            target_url=None,
+            verdict="no_eligible_episode",
+            confidence=1.0,
+            score=None,
+            applied=-1,
+            payload={"detected_separators": []},
+        )
+        db.commit()
+        return {"calls": 0, "items": 1, "hits": 0, "applied": 0, "exhausted": False}
+
+    slice_lines: List[str] = [f"소설 '{target_book}'의 대표 회차 상단·하단 문단입니다. 본문과 작가 머리말/후기를 구분하는 경계 문단을 찾으세요."]
+    top_criteria: Dict[str, str] = {"NONE": "머리말 구분선 없음"}
+    bot_criteria: Dict[str, str] = {"NONE": "후기 구분선 없음"}
+    key_to_text: Dict[str, str] = {}
+
+    for ep_idx, ep_url in enumerate(ep_urls, start=1):
+        paras = (
+            db.query(Translation)
+            .filter(Translation.folderName == target_book, Translation.url == ep_url)
+            .order_by(Translation.id.asc())
+            .all()
+        )
+        if not paras:
+            continue
+        if len(paras) <= 15:
+            split_idx = max(1, len(paras) // 2)
+            top_slice = paras[:split_idx]
+            bot_slice = paras[split_idx:]
+        else:
+            top_slice = paras[:15]
+            bot_slice = paras[max(15, len(paras) - 25):]
+        slice_lines.append(f"\n=== 회차 {ep_idx} 상단 ===")
+        for idx, p in enumerate(top_slice, start=1):
+            txt = (p.original or "").strip()
+            if not txt:
+                continue
+            k = f"T{ep_idx}_{idx}"
+            slice_lines.append(f"[{k}] {txt[:140]}")
+            if len(txt) <= 45 and len(top_criteria) < 40:
+                top_criteria[k] = txt[:45]
+                key_to_text[k] = txt
+
+        slice_lines.append(f"\n=== 회차 {ep_idx} 하단 ===")
+        for idx, p in enumerate(bot_slice, start=1):
+            txt = (p.original or "").strip()
+            if not txt:
+                continue
+            k = f"B{ep_idx}_{idx}"
+            slice_lines.append(f"[{k}] {txt[:140]}")
+            if len(txt) <= 45 and len(bot_criteria) < 60:
+                bot_criteria[k] = txt[:45]
+                key_to_text[k] = txt
+
+    questions: Dict[str, Dict[str, Any]] = {
+        "has_preface": {
+            "type": "noul",
+            "instructions": "회차 본문 시작 전에 작가 머리말/공지/인사말 영역이 있습니까?",
+        },
+        "has_afterword": {
+            "type": "noul",
+            "instructions": "회차 본문 종료 후에 작가 후기/감사인사/홍보/공지 영역이 있습니까?",
+        },
+    }
+    if len(top_criteria) > 1:
+        questions["preface_sep"] = {
+            "type": "choice",
+            "instructions": "머리말과 본문을 가르는 경계 구분선 문단 키를 고르세요(없으면 NONE).",
+            "criteria": top_criteria,
+        }
+    if len(bot_criteria) > 1:
+        questions["afterword_sep"] = {
+            "type": "choice",
+            "instructions": "본문과 작가 후기를 가르는 경계 구분선 문단 키를 고르세요(없으면 NONE).",
+            "criteria": bot_criteria,
+        }
+
+    res = call_decisions_api(
+        "\n".join(slice_lines),
+        questions,
+        module_key="separator_detect",
+        target_label=f"구분선 탐지: {target_book}",
+        items_processed=1,
+        hits_counter=lambda ans: 1
+        if (
+            (ans.get("preface_sep") or {}).get("choice", "NONE") != "NONE"
+            or (ans.get("afterword_sep") or {}).get("choice", "NONE") != "NONE"
+        )
+        else 0,
+        stop_check=stop_check,
+    )
+
+    answers = res.get("answers") or {}
+    detected: List[str] = []
+    confs: List[float] = []
+    for qname in ("preface_sep", "afterword_sep"):
+        a = answers.get(qname) or {}
+        chosen = a.get("choice")
+        c_val = float(a.get("confidence") or 0.0)
+        if chosen and chosen != "NONE" and chosen in key_to_text:
+            sep_txt = key_to_text[chosen].strip()
+            if sep_txt and sep_txt not in DEFAULT_GLOBAL_SEPARATORS and sep_txt not in detected:
+                detected.append(sep_txt)
+                confs.append(c_val)
+
+    verdict = "detected" if detected else "none_detected"
+    best_conf = max(confs) if confs else float((answers.get("has_afterword") or {}).get("confidence") or 0.8)
+    ev = _upsert_evaluation(
+        db,
+        module_key="separator_detect",
+        entity_key=f"book:{target_book}",
+        folder_name=target_book,
+        target_url=ep_urls[0],
+        verdict=verdict,
+        confidence=best_conf,
+        score=None,
+        applied=0 if detected else 1,
+        payload={
+            "detected_separators": detected,
+            "has_preface_prob": (answers.get("has_preface") or {}).get("noul"),
+            "has_afterword_prob": (answers.get("has_afterword") or {}).get("noul"),
+            "sample_urls": ep_urls,
+        },
+    )
+    applied_cnt = 0
+    if auto_apply and detected and best_conf >= 0.88:
+        ok, _ = apply_evaluation_record(db, ev)
+        if ok:
+            applied_cnt = 1
+
+    db.commit()
+    return {"calls": 1, "items": 1, "hits": len(detected), "applied": applied_cnt, "exhausted": False}
+
+
+def _step_semantic_audit(
+    db: Session,
+    *,
+    auto_apply: bool = False,
+    stop_check: Optional[Callable[[], bool]] = None,
+) -> Dict[str, Any]:
+    normal_books = _get_normal_books(db)
+    audited_urls = {
+        ek[3:]
+        for (ek,) in db.query(DecisionEvaluation.entity_key)
+        .filter(DecisionEvaluation.module_key == "semantic_audit")
+        .all()
+        if ek and ek.startswith("ep:")
+    }
+    target: Optional[Tuple[str, str, Optional[str]]] = None
+    for book in normal_books:
+        ep_rows = (
+            db.query(Translation.url, Translation.title)
+            .filter(
+                Translation.folderName == book,
+                Translation.url.isnot(None),
+                Translation.translated.isnot(None),
+                Translation.translated != "",
+            )
+            .group_by(Translation.url)
+            .order_by(func.max(Translation.id).desc())
+            .all()
+        )
+        for ep_url, ep_title in ep_rows:
+            if ep_url and ep_url not in audited_urls and not _is_adult_url(ep_url):
+                target = (ep_url, book, ep_title)
+                break
+        if target:
+            break
+
+    if not target:
+        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "exhausted": True}
+
+    ep_url, folder_name, ep_title = target
+    paras = (
+        db.query(Translation)
+        .filter(
+            Translation.url == ep_url,
+            Translation.translated.isnot(None),
+            Translation.translated != "",
+        )
+        .order_by(Translation.id.asc())
+        .all()
+    )
+
+    auditable = [
+        p for p in paras if not is_pure_punctuation_only(p.original) and len((p.original or "").strip()) >= 2
+    ][:120]
+
+    if not auditable:
+        _upsert_evaluation(
+            db,
+            module_key="semantic_audit",
+            entity_key=f"ep:{ep_url}",
+            folder_name=folder_name,
+            target_url=ep_url,
+            verdict="clean",
+            confidence=1.0,
+            score=None,
+            applied=1,
+            payload={"flagged": [], "episode_title": ep_title},
+        )
+        db.commit()
+        invalidate_overview_cache()
+        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "exhausted": False}
+
+    lines = [
+        f"일본어 웹소설 '{folder_name}' ({ep_title or ep_url}) 문단별 원문↔한국어 번역문 대조 목록입니다.",
+        "",
+    ]
+    questions: Dict[str, Dict[str, Any]] = {}
+    by_qkey: Dict[str, Translation] = {}
+    for p in auditable:
+        qkey = f"p_{p.id}"
+        lines.append(f"[#{p.id}] {(p.original or '')[:260]} => {(p.translated or '')[:260]}")
+        questions[qkey] = {
+            "type": "noul",
+            "instructions": f"#{p.id}: 원문 대비 심각한 오역·누락·환각·거절 오류입니까?",
+        }
+        by_qkey[qkey] = p
+
+    try:
+        res = call_decisions_api(
+            "\n".join(lines),
+            questions,
+            module_key="semantic_audit",
+            target_label=f"회차 감사: {folder_name} / {(ep_title or ep_url)[:60]}",
+            items_processed=len(auditable),
+            hits_counter=lambda ans: sum(
+                1 for v in ans.values() if isinstance(v, dict) and float(v.get("noul") or 0.0) >= 0.85
+            ),
+            stop_check=stop_check,
+        )
+    except DecisionApiError as e:
+        if e.is_safety_blocked:
+            _upsert_evaluation(
+                db,
+                module_key="semantic_audit",
+                entity_key=f"ep:{ep_url}",
+                folder_name=folder_name,
+                target_url=ep_url,
+                verdict="safety_blocked",
+                confidence=1.0,
+                score=None,
+                applied=-1,
+                payload={"error": str(e), "episode_title": ep_title},
+            )
+            db.commit()
+            invalidate_overview_cache()
+            return {"calls": 1, "items": len(auditable), "hits": 0, "applied": 0, "exhausted": False}
+        raise
+
+    answers = res.get("answers") or {}
+    flagged: List[Dict[str, Any]] = []
+    max_prob = 0.0
+    for qkey, p in by_qkey.items():
+        ans = answers.get(qkey) or {}
+        prob = float(ans.get("noul") or 0.0)
+        max_prob = max(max_prob, prob)
+        if prob >= 0.85:
+            flagged.append({
+                "translation_id": p.id,
+                "pid": p.pid,
+                "prob": round(prob, 3),
+                "original": p.original,
+                "translated": p.translated,
+            })
+
+    verdict = "mistranslated" if flagged else "clean"
+    ev = _upsert_evaluation(
+        db,
+        module_key="semantic_audit",
+        entity_key=f"ep:{ep_url}",
+        folder_name=folder_name,
+        target_url=ep_url,
+        verdict=verdict,
+        confidence=max_prob if flagged else (1.0 - max_prob),
+        score=None,
+        applied=0 if flagged else 1,
+        payload={
+            "episode_title": ep_title,
+            "checked_count": len(auditable),
+            "flagged": flagged,
+        },
+    )
+    applied_cnt = 0
+    if auto_apply and flagged:
+        ok, _ = apply_evaluation_record(db, ev)
+        if ok:
+            applied_cnt = len(flagged)
+
+    db.commit()
+    invalidate_overview_cache()
+    return {"calls": 1, "items": len(auditable), "hits": len(flagged), "applied": applied_cnt, "exhausted": False}
+
+
+def _step_reretranslate_routing(
+    db: Session,
+    *,
+    auto_apply: bool = False,
+    stop_check: Optional[Callable[[], bool]] = None,
+) -> Dict[str, Any]:
+    evaluated_ids = _get_evaluated_id_set(db, "reretranslate_routing", "reret:")
+    q = (
+        db.query(AiReviewQueue, Translation.folderName, Translation.url)
+        .outerjoin(Translation, AiReviewQueue.translation_id == Translation.id)
+        .filter(AiReviewQueue.status == "pending_reretranslate")
+    )
+    if evaluated_ids:
+        q = q.filter(AiReviewQueue.id.notin_(evaluated_ids))
+    rows = q.order_by(AiReviewQueue.id.asc()).limit(40).all()
+    if not rows:
+        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "exhausted": True}
+
+    lines = ["거절된 일본어 문장을 재번역할 때 필요한 모델 등급을 난이도 기준으로 선택하세요.", ""]
+    questions: Dict[str, Dict[str, Any]] = {}
+    meta: Dict[str, Tuple[AiReviewQueue, Optional[str], Optional[str]]] = {}
+    for q_item, folder_name, url in rows:
+        qkey = f"r_{q_item.id}"
+        lines.append(f"[ID:{q_item.id}] {(q_item.original_text or '')[:300]}")
+        questions[qkey] = {
+            "type": "choice",
+            "instructions": f"ID:{q_item.id} 재번역 난이도 적합 모델",
+            "criteria": {
+                "gemini-3.5-flash": "짧고 단순한 문장",
+                "gemini-3.6-flash": "무난한 일반 서술·대화",
+                "gemini-3.7-flash": "감정·구어체·복문 포함",
+                "gemini-3.8-flash": "고난도 은유·소형가나·고유명사 밀집",
+            },
+        }
+        meta[qkey] = (q_item, folder_name, url)
+
+    res = call_decisions_api(
+        "\n".join(lines),
+        questions,
+        module_key="reretranslate_routing",
+        target_label=f"재번역 난이도 라우팅 {len(rows)}건",
+        items_processed=len(rows),
+        hits_counter=lambda ans: len(ans),
+        stop_check=stop_check,
+    )
+    answers = res.get("answers") or {}
+    for qkey, (q_item, folder_name, url) in meta.items():
+        ans = answers.get(qkey) or {}
+        rec_model = str(ans.get("choice") or "gemini-3.6-flash")
+        conf = float(ans.get("confidence") or 0.0)
+        _upsert_evaluation(
+            db,
+            module_key="reretranslate_routing",
+            entity_key=f"reret:{q_item.id}",
+            folder_name=folder_name,
+            target_url=url,
+            verdict=rec_model,
+            confidence=conf,
+            score=None,
+            applied=1 if auto_apply else 0,
+            payload={
+                "queue_id": q_item.id,
+                "original_text": q_item.original_text,
+                "recommended_model": rec_model,
+                "probabilities": ans.get("probabilities") or {},
+            },
+        )
+    db.commit()
+    return {"calls": 1, "items": len(rows), "hits": len(rows), "applied": len(rows) if auto_apply else 0, "exhausted": False}
+
+
+def _step_character_disambig(
+    db: Session,
+    *,
+    auto_apply: bool = False,
+    stop_check: Optional[Callable[[], bool]] = None,
+) -> Dict[str, Any]:
+    normal_books_set = set(_get_normal_books(db))
+    all_rules = load_character_rules()
+    evaluated_keys = {
+        r[0]
+        for r in db.query(DecisionEvaluation.entity_key)
+        .filter(DecisionEvaluation.module_key == "character_disambig")
+        .all()
+    }
+
+    candidates: List[Dict[str, Any]] = []
+    for folder_name, rules in all_rules.items():
+        if folder_name not in normal_books_set:
+            continue
+        for rule in (rules or []):
+            if not isinstance(rule, dict) or not rule.get("enabled", True):
+                continue
+            src = (rule.get("source") or "").strip()
+            tgt = (rule.get("target") or "").strip()
+            if not src or not tgt:
+                continue
+            rows = (
+                db.query(Translation)
+                .filter(Translation.folderName == folder_name, Translation.original.contains(src))
+                .limit(200)
+                .all()
+            )
+            for row in rows:
+                ek = f"char:{row.id}:{src}"
+                if ek in evaluated_keys:
+                    continue
+                is_miss, _, _ = check_rule_missing_status(row.original or "", row.translated or "", rule)
+                if is_miss:
+                    candidates.append({
+                        "entity_key": ek,
+                        "row": row,
+                        "source": src,
+                        "target": tgt,
+                        "desc": rule.get("description") or "",
+                    })
+                    if len(candidates) >= 35:
+                        break
+            if len(candidates) >= 35:
+                break
+        if len(candidates) >= 35:
+            break
+
+    if not candidates:
+        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "exhausted": True}
+
+    lines = ["일본어 원문의 한자/단어가 실제 등장인물·고유명사로 쓰였는지(예) 아니면 일반 단어(아니오)인지 판별하세요.", ""]
+    questions: Dict[str, Dict[str, Any]] = {}
+    by_qkey: Dict[str, Dict[str, Any]] = {}
+
+    for idx, c in enumerate(candidates, start=1):
+        row = c["row"]
+        qkey = f"c_{idx}"
+        lines.append(
+            f"[{qkey}] 원문키워드='{c['source']}'(인명:'{c['target']}' {c['desc']}) | "
+            f"원문: {(row.original or '')[:200]} | 번역: {(row.translated or '')[:200]}"
+        )
+        questions[qkey] = {
+            "type": "noul",
+            "instructions": f"{qkey}: 원문의 '{c['source']}'는 실제 인명/고유명사입니까?",
+        }
+        by_qkey[qkey] = c
+
+    res = call_decisions_api(
+        "\n".join(lines),
+        questions,
+        module_key="character_disambig",
+        target_label=f"인명 오탐 판별 {len(candidates)}건",
+        items_processed=len(candidates),
+        hits_counter=lambda ans: sum(
+            1 for v in ans.values() if isinstance(v, dict) and float(v.get("noul") or 0.0) >= 0.80
+        ),
+        stop_check=stop_check,
+    )
+    answers = res.get("answers") or {}
+    hits = 0
+    for qkey, c in by_qkey.items():
+        ans = answers.get(qkey) or {}
+        prob = float(ans.get("noul") or 0.0)
+        verdict = "character_name" if prob >= 0.70 else ("false_positive" if prob <= 0.30 else "ambiguous")
+        if verdict == "character_name":
+            hits += 1
+        row = c["row"]
+        _upsert_evaluation(
+            db,
+            module_key="character_disambig",
+            entity_key=c["entity_key"],
+            folder_name=row.folderName,
+            target_url=row.url,
+            verdict=verdict,
+            confidence=max(prob, 1.0 - prob),
+            score=prob,
+            applied=1 if (auto_apply and verdict in ("character_name", "false_positive")) else 0,
+            payload={
+                "translation_id": row.id,
+                "source": c["source"],
+                "target": c["target"],
+                "original": row.original,
+                "translated": row.translated,
+                "noul_prob": prob,
+            },
+        )
+    db.commit()
+    return {"calls": 1, "items": len(candidates), "hits": hits, "applied": len(candidates) if auto_apply else 0, "exhausted": False}
+
+
+def _step_book_tagging(
+    db: Session,
+    *,
+    auto_apply: bool = False,
+    stop_check: Optional[Callable[[], bool]] = None,
+) -> Dict[str, Any]:
+    normal_books = _get_normal_books(db)
+    tagged_books = {r[0] for r in db.query(BookTag.book_folderName).distinct().all() if r[0]}
+    evaluated_books = {
+        r[0]
+        for r in db.query(DecisionEvaluation.folder_name)
+        .filter(DecisionEvaluation.module_key == "book_tagging", DecisionEvaluation.folder_name.isnot(None))
+        .all()
+    }
+    target_book = next((b for b in normal_books if b not in tagged_books and b not in evaluated_books), None)
+    if not target_book:
+        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "exhausted": True}
+
+    act = db.query(BookActivity).filter(BookActivity.folderName == target_book).first()
+    summary_text = (act.summary or "").strip() if act else ""
+    opening_rows = (
+        db.query(Translation)
+        .filter(Translation.folderName == target_book)
+        .order_by(Translation.id.asc())
+        .limit(25)
+        .all()
+    )
+    context_lines = [f"작품명: {target_book}"]
+    if summary_text:
+        context_lines.append(f"줄거리: {summary_text[:1000]}")
+    for r in opening_rows:
+        txt = (r.translated or r.original or "").strip()
+        if txt:
+            context_lines.append(txt[:200])
+
+    existing_tag_names = [r[0] for r in db.query(Tag.name).all() if r[0]]
+    candidate_tags = list(dict.fromkeys(existing_tag_names + STANDARD_NOVEL_TAGS))[:50]
+
+    questions = {
+        f"tag_{i}": {
+            "type": "noul",
+            "instructions": f"이 작품의 핵심 장르 또는 주요 소재로 '{tname}' 태그가 적합합니까?",
+        }
+        for i, tname in enumerate(candidate_tags)
+    }
+
+    res = call_decisions_api(
+        "\n".join(context_lines)[:5000],
+        questions,
+        module_key="book_tagging",
+        target_label=f"도서 태깅: {target_book}",
+        items_processed=1,
+        hits_counter=lambda ans: sum(
+            1 for v in ans.values() if isinstance(v, dict) and float(v.get("noul") or 0.0) >= 0.72
+        ),
+        stop_check=stop_check,
+    )
+    answers = res.get("answers") or {}
+    scored_tags: List[Tuple[str, float]] = []
+    for i, tname in enumerate(candidate_tags):
+        prob = float((answers.get(f"tag_{i}") or {}).get("noul") or 0.0)
+        if prob >= 0.72:
+            scored_tags.append((tname, prob))
+    scored_tags.sort(key=lambda x: x[1], reverse=True)
+    top_tags = [t for t, _ in scored_tags[:5]]
+    top_conf = scored_tags[0][1] if scored_tags else 0.0
+
+    ev = _upsert_evaluation(
+        db,
+        module_key="book_tagging",
+        entity_key=f"book:{target_book}",
+        folder_name=target_book,
+        target_url=None,
+        verdict="tags_recommended" if top_tags else "no_strong_tags",
+        confidence=top_conf,
+        score=None,
+        applied=0 if top_tags else 1,
+        payload={
+            "recommended_tags": top_tags,
+            "tag_scores": {t: round(p, 3) for t, p in scored_tags[:8]},
+        },
+    )
+    applied_cnt = 0
+    if auto_apply and top_tags:
+        ok, _ = apply_evaluation_record(db, ev)
+        if ok:
+            applied_cnt = 1
+
+    db.commit()
+    return {"calls": 1, "items": 1, "hits": len(top_tags), "applied": applied_cnt, "exhausted": False}
+
+
+def _step_illustration_match(
+    db: Session,
+    *,
+    auto_apply: bool = False,
+    stop_check: Optional[Callable[[], bool]] = None,
+) -> Dict[str, Any]:
+    censored = _get_censored_folders(db)
+    evaluated_ids = {
+        r[0]
+        for r in db.query(DecisionEvaluation.entity_key)
+        .filter(DecisionEvaluation.module_key == "illustration_match")
+        .all()
+    }
+    illusts = db.query(NovelIllustration).order_by(NovelIllustration.id.asc()).all()
+    target_illu = next(
+        (
+            it
+            for it in illusts
+            if f"illust:{it.id}" not in evaluated_ids and it.book_name not in censored
+        ),
+        None,
+    )
+    if not target_illu:
+        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "exhausted": True}
+
+    img_path = os.path.join(settings.data_dir, "illustrations", target_illu.file_rel_path)
+    if not os.path.isfile(img_path):
+        _upsert_evaluation(
+            db,
+            module_key="illustration_match",
+            entity_key=f"illust:{target_illu.id}",
+            folder_name=target_illu.book_name,
+            target_url=target_illu.chapter_url,
+            verdict="image_missing",
+            confidence=0.0,
+            score=None,
+            applied=-1,
+            payload={"illustration_id": target_illu.id},
+        )
+        db.commit()
+        return {"calls": 0, "items": 1, "hits": 0, "applied": 0, "exhausted": False}
+
+    paras = (
+        db.query(Translation)
+        .filter(Translation.url == target_illu.chapter_url)
+        .order_by(Translation.id.asc())
+        .limit(220)
+        .all()
+    )
+    criteria: Dict[str, str] = {"TOP": "회차 최상단(권두)", "END": "회차 최하단"}
+    text_lines = [f"작품: {target_illu.book_name} / 회차: {target_illu.chapter_title}", ""]
+    for idx, p in enumerate(paras, start=1):
+        pid = (p.pid or f"P{idx}").strip()
+        line_txt = (p.translated or p.original or "").strip()
+        if not line_txt:
+            continue
+        text_lines.append(f"[{pid}] {line_txt[:150]}")
+        if pid not in criteria and len(criteria) < 250:
+            criteria[pid] = line_txt[:50]
+
+    with open(img_path, "rb") as f:
+        b64_data = base64.b64encode(f.read()).decode("ascii")
+
+    input_payload = {
+        "parts": [
+            {"inlineData": {"mimeType": target_illu.mime_type or "image/png", "data": b64_data}},
+            {"text": "\n".join(text_lines)},
+        ]
+    }
+    questions = {
+        "best_pid": {
+            "type": "choice",
+            "instructions": "첨부된 삽화를 본문 흐름상 어느 문단(pid) 직후에 배치하는 것이 가장 자연스럽습니까?",
+            "criteria": criteria,
+        }
+    }
+
+    res = call_decisions_api(
+        input_payload,
+        questions,
+        module_key="illustration_match",
+        target_label=f"삽화 매칭 #{target_illu.id} ({target_illu.book_name})",
+        items_processed=1,
+        hits_counter=lambda ans: 1 if (ans.get("best_pid") or {}).get("choice") else 0,
+        stop_check=stop_check,
+    )
+    ans = (res.get("answers") or {}).get("best_pid") or {}
+    rec_pid = str(ans.get("choice") or "END")
+    conf = float(ans.get("confidence") or 0.0)
+
+    ev = _upsert_evaluation(
+        db,
+        module_key="illustration_match",
+        entity_key=f"illust:{target_illu.id}",
+        folder_name=target_illu.book_name,
+        target_url=target_illu.chapter_url,
+        verdict="pid_matched",
+        confidence=conf,
+        score=None,
+        applied=0,
+        payload={
+            "illustration_id": target_illu.id,
+            "current_after_pid": target_illu.after_pid,
+            "recommended_pid": rec_pid,
+            "probabilities": ans.get("probabilities") or {},
+        },
+    )
+    applied_cnt = 0
+    if auto_apply and conf >= 0.85:
+        ok, _ = apply_evaluation_record(db, ev)
+        if ok:
+            applied_cnt = 1
+
+    db.commit()
+    return {"calls": 1, "items": 1, "hits": 1, "applied": applied_cnt, "exhausted": False}
+
+
+STEP_RUNNERS = {
+    "ai_review_triage": _step_ai_review_triage,
+    "separator_detect": _step_separator_detect,
+    "semantic_audit": _step_semantic_audit,
+    "reretranslate_routing": _step_reretranslate_routing,
+    "character_disambig": _step_character_disambig,
+    "book_tagging": _step_book_tagging,
+    "illustration_match": _step_illustration_match,
+}
+
+
+def run_decisions_sweep_bg(
+    *,
+    module_key: Optional[str] = None,
+    max_calls: int = 100,
+    reserve_rpd: int = 500,
+    auto_apply: bool = False,
+    task_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    백그라운드 워커: 효율 순위 1위부터(또는 지정 모듈 1개만) 남는 RPD 예산 내에서 순차 소진합니다.
+    """
+    calls_made = 0
+    total_items = 0
+    total_hits = 0
+    total_applied = 0
+    stop_reason = "completed"
+
+    def _is_cancelled() -> bool:
+        return bool(task_id and task_manager.is_cancelled(task_id))
+
+    db = sdb.SessionLocal()
+    try:
+        while calls_made < max_calls:
+            if _is_cancelled():
+                stop_reason = "cancelled"
+                break
+
+            q = get_decision_quota_summary()
+            if q["remaining_rpd"] <= reserve_rpd:
+                stop_reason = f"reserve_rpd_reached (남은 RPD {q['remaining_rpd']} <= 보존 {reserve_rpd})"
+                break
+
+            if module_key:
+                ordered_keys = [module_key]
+            else:
+                ranked = get_ranked_modules_status(db)
+                ordered_keys = [m["module_key"] for m in ranked if m["pending_count"] > 0]
+
+            if not ordered_keys:
+                stop_reason = "all_queues_empty"
+                break
+
+            progressed_in_round = False
+            for mkey in ordered_keys:
+                if _is_cancelled():
+                    stop_reason = "cancelled"
+                    break
+                if calls_made >= max_calls:
+                    break
+
+                q_now = get_decision_quota_summary()
+                if q_now["remaining_rpd"] <= reserve_rpd:
+                    stop_reason = f"reserve_rpd_reached (남은 RPD {q_now['remaining_rpd']} <= 보존 {reserve_rpd})"
+                    break
+
+                runner = STEP_RUNNERS.get(mkey)
+                if not runner:
+                    continue
+
+                if task_id:
+                    spec_title = MODULE_SPECS.get(mkey, {}).get("title", mkey)
+                    task_manager.report_progress(
+                        task_id=task_id,
+                        current=calls_made,
+                        total=max_calls,
+                        status_text=f"[{spec_title}] 실행 중 ({calls_made}/{max_calls} 호출, 적중 {total_hits}건)",
+                    )
+
+                try:
+                    step_res = runner(db, auto_apply=auto_apply, stop_check=_is_cancelled)
+                except DecisionApiError as api_err:
+                    if api_err.is_rate_limit:
+                        stop_reason = f"rate_limited_429: {api_err}"
+                        logger.warning(f"[DecisionSweep] 429 한도 도달로 안전 중지: {api_err}")
+                        return {
+                            "calls_made": calls_made,
+                            "total_items": total_items,
+                            "total_hits": total_hits,
+                            "total_applied": total_applied,
+                            "stop_reason": stop_reason,
+                        }
+                    if api_err.status_code == 499:
+                        stop_reason = "cancelled"
+                        return {
+                            "calls_made": calls_made,
+                            "total_items": total_items,
+                            "total_hits": total_hits,
+                            "total_applied": total_applied,
+                            "stop_reason": stop_reason,
+                        }
+                    logger.warning(f"[DecisionSweep] 모듈 '{mkey}' 오류 스킵: {api_err}")
+                    continue
+
+                calls_made += int(step_res.get("calls", 0))
+                total_items += int(step_res.get("items", 0))
+                total_hits += int(step_res.get("hits", 0))
+                total_applied += int(step_res.get("applied", 0))
+
+                if step_res.get("calls", 0) > 0 or not step_res.get("exhausted", True):
+                    progressed_in_round = True
+                    # 효율 순위 최우선 모듈에 자원이 남아 있으면 그 모듈을 계속 우선 처리
+                    if not module_key and not step_res.get("exhausted", True):
+                        break
+
+            if stop_reason != "completed":
+                break
+            if not progressed_in_round:
+                stop_reason = "all_queues_empty"
+                break
+
+        if task_id:
+            task_manager.report_progress(
+                task_id=task_id,
+                current=calls_made,
+                total=max_calls,
+                status_text=f"완료 ({stop_reason}) — {calls_made}호출 / {total_items}건 평가 / {total_hits}건 적중 / {total_applied}건 자동반영",
+            )
+        return {
+            "calls_made": calls_made,
+            "total_items": total_items,
+            "total_hits": total_hits,
+            "total_applied": total_applied,
+            "stop_reason": stop_reason,
+        }
+    finally:
+        db.close()

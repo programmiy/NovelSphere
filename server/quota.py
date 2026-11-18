@@ -10,10 +10,17 @@ import datetime
 import logging
 import threading
 import zoneinfo
-from typing import Optional, Dict, Any
-from sqlalchemy import text
+from typing import Optional, Dict, Any, List
+from sqlalchemy import text, func, or_
+import server.database as sdb
 from server.database import SessionLocal, engine
-from server.models import ApiCallLog, Base, Translation, ManualTranslationNovel
+from server.models import (
+    ApiCallLog,
+    Base,
+    Translation,
+    ManualTranslationNovel,
+    DecisionCallLog,
+)
 
 logger = logging.getLogger(__name__)
 _QUOTA_LOCK = threading.Lock()
@@ -39,10 +46,22 @@ __all__ = [
     "get_quota_summary",
     "record_api_call",
     "DEFAULT_QUOTA_LIMIT",
+    "DECISION_MODEL_NAME",
+    "DECISION_DAILY_RPD_LIMIT",
+    "DECISION_RPM_LIMIT",
+    "DECISION_TPM_LIMIT",
+    "get_decision_quota_summary",
+    "get_decision_usage_history",
 ]
 
 # 쿼터 기본 할당량 (기본 모델 기준 500회)
 DEFAULT_QUOTA_LIMIT = 500
+
+# Gemini Decisions API 무료 티어 기준 할당량 (기존 번역 모델과 완전 분리)
+DECISION_MODEL_NAME = "gemini-decision-1"
+DECISION_DAILY_RPD_LIMIT = 10000
+DECISION_RPM_LIMIT = 200
+DECISION_TPM_LIMIT = 50000
 
 
 def _to_kst_datetime(dt: Optional[datetime.datetime] = None) -> datetime.datetime:
@@ -174,13 +193,16 @@ def _seed_calls_from_translations_if_needed(db, window_start_ts: int) -> int:
 
 
 def get_today_api_call_count() -> int:
-    """현재 쿼터 주기(오후 4시/5시 기준) 내의 API 호출 횟수를 반환합니다 (실제 구글 게이트웨이 호출량과 100% 일치)."""
+    """현재 쿼터 주기(오후 4시/5시 기준) 내의 번역용 API 호출 횟수를 반환합니다 (Decisions 모델 및 가짜 시드 제외)."""
     window_start_ts = get_current_quota_window_start_ts()
     with SessionLocal() as db:
-        # gemini-default(과거 번역 timestamp 기반 가짜 시드 레코드)는 실제 API 호출이 아니므로 제외
+        # gemini-default(과거 시드)와 gemini-decision-1(별도 10,000 RPD 쿼터)은 번역 쿼터에서 제외
         count = db.query(ApiCallLog).filter(
             ApiCallLog.timestamp >= window_start_ts,
-            ApiCallLog.model != "gemini-default"
+            or_(
+                ApiCallLog.model.is_(None),
+                (ApiCallLog.model != "gemini-default") & (~ApiCallLog.model.like("gemini-decision%")),
+            ),
         ).count()
         return count
 
@@ -305,3 +327,156 @@ def get_quota_summary(quota_limit: int = DEFAULT_QUOTA_LIMIT) -> Dict[str, Any]:
         "today_episodes_count": episodes_count,
         "is_us_dst": is_us_dst()
     }
+
+
+def get_decision_quota_summary(quota_limit: int = DECISION_DAILY_RPD_LIMIT) -> Dict[str, Any]:
+    """
+    Gemini Decisions API(gemini-decision-1)의 현재 쿼터 주기(LA 자정 / KST 16·17시) 및
+    실시간 60초 RPM·TPM 사용량, 모듈별 집계 요약을 반환합니다.
+    """
+    now_ts = int(time.time())
+    window_start_ts = get_current_quota_window_start_ts()
+    minute_ago_ts = now_ts - 60
+    limit = quota_limit if quota_limit > 0 else DECISION_DAILY_RPD_LIMIT
+
+    reset_hour = get_quota_reset_hour()
+    next_reset_dt = get_next_quota_reset_dt()
+    next_reset_hour = next_reset_dt.hour
+    next_reset_ts = int(next_reset_dt.timestamp())
+
+    try:
+        with sdb.SessionLocal() as db:
+            agg = db.query(
+                func.count(DecisionCallLog.id),
+                func.coalesce(func.sum(DecisionCallLog.input_tokens), 0),
+                func.coalesce(func.sum(DecisionCallLog.items_processed), 0),
+                func.coalesce(func.sum(DecisionCallLog.hits_count), 0),
+                func.coalesce(func.avg(DecisionCallLog.latency_ms), 0),
+            ).filter(DecisionCallLog.timestamp >= window_start_ts).one()
+
+            calls_today = int(agg[0] or 0)
+            input_tokens_today = int(agg[1] or 0)
+            items_processed_today = int(agg[2] or 0)
+            hits_today = int(agg[3] or 0)
+            avg_latency_ms = round(float(agg[4] or 0.0), 1)
+
+            error_calls_today = int(
+                db.query(func.count(DecisionCallLog.id))
+                .filter(
+                    DecisionCallLog.timestamp >= window_start_ts,
+                    DecisionCallLog.status_code >= 400,
+                )
+                .scalar()
+                or 0
+            )
+
+            minute_agg = db.query(
+                func.count(DecisionCallLog.id),
+                func.coalesce(func.sum(DecisionCallLog.input_tokens), 0),
+            ).filter(DecisionCallLog.timestamp >= minute_ago_ts).one()
+            rpm_current = int(minute_agg[0] or 0)
+            tpm_current = int(minute_agg[1] or 0)
+
+            mod_rows = db.query(
+                DecisionCallLog.module_key,
+                func.count(DecisionCallLog.id),
+                func.coalesce(func.sum(DecisionCallLog.input_tokens), 0),
+                func.coalesce(func.sum(DecisionCallLog.items_processed), 0),
+                func.coalesce(func.sum(DecisionCallLog.hits_count), 0),
+                func.coalesce(func.avg(DecisionCallLog.latency_ms), 0),
+            ).filter(
+                DecisionCallLog.timestamp >= window_start_ts
+            ).group_by(DecisionCallLog.module_key).all()
+
+            by_module: Dict[str, Dict[str, Any]] = {}
+            for m_key, m_calls, m_tokens, m_items, m_hits, m_lat in mod_rows:
+                by_module[m_key] = {
+                    "calls": int(m_calls or 0),
+                    "input_tokens": int(m_tokens or 0),
+                    "items_processed": int(m_items or 0),
+                    "hits_count": int(m_hits or 0),
+                    "avg_latency_ms": round(float(m_lat or 0.0), 1),
+                }
+    except Exception as e:
+        logger.warning(f"[DecisionQuota] 사용량 요약 조회 실패: {e}")
+        calls_today = 0
+        input_tokens_today = 0
+        items_processed_today = 0
+        hits_today = 0
+        avg_latency_ms = 0.0
+        error_calls_today = 0
+        rpm_current = 0
+        tpm_current = 0
+        by_module = {}
+
+    remaining_rpd = max(0, limit - calls_today)
+    raw_pct = round((calls_today / limit) * 100, 2)
+    pct = min(raw_pct, 100.0)
+
+    return {
+        "model": DECISION_MODEL_NAME,
+        "calls_today": calls_today,
+        "quota_limit": limit,
+        "remaining_rpd": remaining_rpd,
+        "percentage": pct,
+        "raw_percentage": raw_pct,
+        "rpm_current": rpm_current,
+        "rpm_limit": DECISION_RPM_LIMIT,
+        "tpm_current": tpm_current,
+        "tpm_limit": DECISION_TPM_LIMIT,
+        "input_tokens_today": input_tokens_today,
+        "items_processed_today": items_processed_today,
+        "hits_today": hits_today,
+        "error_calls_today": error_calls_today,
+        "avg_latency_ms": avg_latency_ms,
+        "by_module": by_module,
+        "quota_reset_hour": reset_hour,
+        "next_reset_hour": next_reset_hour,
+        "next_reset_ts": next_reset_ts,
+        "window_start_ts": window_start_ts,
+        "is_us_dst": is_us_dst(),
+    }
+
+
+def get_decision_usage_history(
+    limit: int = 100,
+    offset: int = 0,
+    module_key: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Gemini Decisions API 호출 로그 이력을 최신순으로 조회합니다."""
+    safe_limit = max(1, min(int(limit or 100), 500))
+    safe_offset = max(0, int(offset or 0))
+    try:
+        with sdb.SessionLocal() as db:
+            q = db.query(DecisionCallLog)
+            if module_key:
+                q = q.filter(DecisionCallLog.module_key == module_key)
+            total = q.count()
+            rows = (
+                q.order_by(DecisionCallLog.timestamp.desc(), DecisionCallLog.id.desc())
+                .offset(safe_offset)
+                .limit(safe_limit)
+                .all()
+            )
+            items: List[Dict[str, Any]] = []
+            for r in rows:
+                items.append({
+                    "id": r.id,
+                    "timestamp": r.timestamp,
+                    "module_key": r.module_key,
+                    "target_label": r.target_label,
+                    "model": r.model,
+                    "status_code": r.status_code,
+                    "input_tokens": r.input_tokens,
+                    "question_count": r.question_count,
+                    "items_processed": r.items_processed,
+                    "hits_count": r.hits_count,
+                    "latency_ms": r.latency_ms,
+                    "error_detail": r.error_detail,
+                    "summary_json": r.summary_json,
+                })
+            return {"total": total, "items": items}
+    except Exception as e:
+        logger.warning(f"[DecisionQuota] 호출 이력 조회 실패: {e}")
+        return {"total": 0, "items": []}
+

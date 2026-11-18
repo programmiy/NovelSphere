@@ -1,0 +1,1077 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gemini Decisions Studio | LANOVEL</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css">
+    <link href="https://fonts.googleapis.com/icon?family=Material+Icons+Round" rel="stylesheet">
+    <style>
+        :root {
+            --bg-main: #0b101b;
+            --bg-panel: #131b2c;
+            --bg-card: #19243a;
+            --bg-soft: #0f1624;
+            --border: #2a3958;
+            --border-bright: #3b5280;
+            --text-main: #f1f5f9;
+            --text-sub: #94a3b8;
+            --text-muted: #64748b;
+            --cyan: #22d3ee;
+            --indigo: #818cf8;
+            --emerald: #10b981;
+            --amber: #f59e0b;
+            --rose: #f43f5e;
+            --purple: #c084fc;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            background: radial-gradient(circle at top right, #172039 0%, var(--bg-main) 55%);
+            color: var(--text-main);
+            font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, sans-serif;
+            min-height: 100vh;
+        }
+        .topbar {
+            position: sticky;
+            top: 0;
+            z-index: 40;
+            background: rgba(11, 16, 27, 0.92);
+            backdrop-filter: blur(12px);
+            border-bottom: 1px solid var(--border);
+            padding: 14px 24px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            flex-wrap: wrap;
+        }
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+        .brand-icon {
+            width: 38px;
+            height: 38px;
+            border-radius: 10px;
+            background: linear-gradient(135deg, rgba(34,211,238,0.2), rgba(129,140,248,0.25));
+            border: 1px solid rgba(34,211,238,0.45);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--cyan);
+        }
+        .brand h1 {
+            margin: 0;
+            font-size: 18px;
+            font-weight: 800;
+            letter-spacing: -0.3px;
+        }
+        .brand-sub {
+            font-size: 12px;
+            color: var(--text-sub);
+            margin-top: 2px;
+        }
+        .nav-links {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 8px 14px;
+            border-radius: 8px;
+            border: 1px solid var(--border);
+            background: var(--bg-card);
+            color: var(--text-main);
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            text-decoration: none;
+            transition: all 0.16s ease;
+        }
+        .btn:hover:not(:disabled) {
+            border-color: var(--cyan);
+            transform: translateY(-1px);
+        }
+        .btn:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+        }
+        .btn-primary {
+            background: linear-gradient(135deg, #0ea5e9, #6366f1);
+            border-color: rgba(129, 140, 248, 0.7);
+            color: #fff;
+        }
+        .btn-emerald {
+            background: rgba(16, 185, 129, 0.18);
+            border-color: rgba(16, 185, 129, 0.5);
+            color: #34d399;
+        }
+        .btn-danger {
+            background: rgba(244, 63, 94, 0.18);
+            border-color: rgba(244, 63, 94, 0.55);
+            color: #fb7185;
+        }
+        .btn-amber {
+            background: rgba(245, 158, 11, 0.16);
+            border-color: rgba(245, 158, 11, 0.45);
+            color: #fbbf24;
+        }
+        .btn-sm { padding: 5px 10px; font-size: 12px; }
+
+        .container {
+            max-width: 1440px;
+            margin: 0 auto;
+            padding: 20px 24px 60px;
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+        .panel {
+            background: var(--bg-panel);
+            border: 1px solid var(--border);
+            border-radius: 14px;
+            padding: 18px 20px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+        }
+        .panel-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            margin-bottom: 14px;
+            flex-wrap: wrap;
+        }
+        .panel-title {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 15px;
+            font-weight: 700;
+        }
+        .pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 3px 9px;
+            border-radius: 999px;
+            font-size: 11px;
+            font-weight: 700;
+            border: 1px solid transparent;
+        }
+        .pill-cyan { background: rgba(34,211,238,0.12); border-color: rgba(34,211,238,0.35); color: var(--cyan); }
+        .pill-emerald { background: rgba(16,185,129,0.14); border-color: rgba(16,185,129,0.38); color: #34d399; }
+        .pill-amber { background: rgba(245,158,11,0.14); border-color: rgba(245,158,11,0.38); color: #fbbf24; }
+        .pill-rose { background: rgba(244,63,94,0.14); border-color: rgba(244,63,94,0.38); color: #fb7185; }
+        .pill-purple { background: rgba(192,132,252,0.14); border-color: rgba(192,132,252,0.38); color: var(--purple); }
+        .pill-muted { background: rgba(148,163,184,0.12); border-color: rgba(148,163,184,0.25); color: var(--text-sub); }
+
+        /* 1. Quota & Telemetry Grid */
+        .telemetry-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+            gap: 12px;
+        }
+        .metric-card {
+            background: var(--bg-soft);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 14px 16px;
+        }
+        .metric-label {
+            font-size: 12px;
+            color: var(--text-sub);
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .metric-value {
+            font-size: 22px;
+            font-weight: 800;
+            margin: 6px 0 4px;
+            font-variant-numeric: tabular-nums;
+        }
+        .metric-sub {
+            font-size: 11.5px;
+            color: var(--text-muted);
+        }
+        .bar-track {
+            width: 100%;
+            height: 6px;
+            background: rgba(255,255,255,0.08);
+            border-radius: 999px;
+            overflow: hidden;
+            margin-top: 8px;
+        }
+        .bar-fill {
+            height: 100%;
+            background: linear-gradient(90deg, var(--cyan), var(--indigo));
+            transition: width 0.3s ease;
+        }
+
+        /* 2. Auto-Sweep Controller */
+        .sweep-controls {
+            display: flex;
+            align-items: flex-end;
+            gap: 14px;
+            flex-wrap: wrap;
+        }
+        .field {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+        .field label {
+            font-size: 12px;
+            color: var(--text-sub);
+            font-weight: 600;
+        }
+        .input, .select {
+            background: var(--bg-soft);
+            border: 1px solid var(--border);
+            color: var(--text-main);
+            border-radius: 8px;
+            padding: 8px 12px;
+            font-size: 13px;
+            font-family: inherit;
+        }
+        .input-num { width: 120px; }
+        .check-inline {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 8px 12px;
+            border-radius: 8px;
+            background: var(--bg-soft);
+            border: 1px solid var(--border);
+            font-size: 13px;
+            cursor: pointer;
+        }
+        .progress-box {
+            margin-top: 14px;
+            padding: 12px 14px;
+            border-radius: 10px;
+            background: rgba(34, 211, 238, 0.06);
+            border: 1px solid rgba(34, 211, 238, 0.25);
+            display: none;
+        }
+        .progress-box.visible { display: block; }
+        .progress-head {
+            display: flex;
+            justify-content: space-between;
+            font-size: 12.5px;
+            margin-bottom: 6px;
+        }
+
+        /* 3. Ranked Modules Grid */
+        .modules-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+            gap: 14px;
+        }
+        .module-card {
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            position: relative;
+        }
+        .module-card.rank-top {
+            border-color: rgba(34, 211, 238, 0.55);
+            box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.15) inset;
+        }
+        .module-card.empty-queue {
+            opacity: 0.7;
+        }
+        .module-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 10px;
+        }
+        .rank-badge {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 34px;
+            height: 24px;
+            padding: 0 8px;
+            border-radius: 7px;
+            font-size: 12px;
+            font-weight: 800;
+            background: rgba(129,140,248,0.2);
+            color: #a5b4fc;
+            border: 1px solid rgba(129,140,248,0.4);
+        }
+        .rank-badge.r1 {
+            background: linear-gradient(135deg, rgba(34,211,238,0.25), rgba(16,185,129,0.25));
+            color: #67e8f9;
+            border-color: rgba(34,211,238,0.55);
+        }
+        .module-title {
+            font-size: 15px;
+            font-weight: 700;
+            margin: 4px 0 2px;
+        }
+        .module-desc {
+            font-size: 12.5px;
+            color: var(--text-sub);
+            line-height: 1.45;
+            margin: 0;
+        }
+        .module-stats {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 8px;
+            background: var(--bg-soft);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 8px 10px;
+            font-size: 12px;
+        }
+        .ms-label { color: var(--text-muted); font-size: 11px; }
+        .ms-val { font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+        .module-actions {
+            display: flex;
+            gap: 6px;
+            flex-wrap: wrap;
+            margin-top: auto;
+        }
+
+        /* 4. Tabs & Tables */
+        .tabs {
+            display: flex;
+            gap: 8px;
+            border-bottom: 1px solid var(--border);
+            padding-bottom: 12px;
+            margin-bottom: 16px;
+            flex-wrap: wrap;
+        }
+        .tab-btn {
+            padding: 8px 16px;
+            border-radius: 8px;
+            border: 1px solid var(--border);
+            background: var(--bg-soft);
+            color: var(--text-sub);
+            font-weight: 700;
+            font-size: 13px;
+            cursor: pointer;
+        }
+        .tab-btn.active {
+            background: rgba(34, 211, 238, 0.14);
+            border-color: var(--cyan);
+            color: var(--cyan);
+        }
+        .tab-pane { display: none; }
+        .tab-pane.active { display: block; }
+        .table-wrap {
+            overflow-x: auto;
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            background: var(--bg-soft);
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 12.5px;
+        }
+        th, td {
+            padding: 10px 12px;
+            border-bottom: 1px solid rgba(42, 57, 88, 0.6);
+            text-align: left;
+            vertical-align: top;
+        }
+        th {
+            background: rgba(25, 36, 58, 0.9);
+            color: var(--text-sub);
+            font-weight: 700;
+            white-space: nowrap;
+        }
+        tr:last-child td { border-bottom: none; }
+        .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+        .eval-preview {
+            font-size: 12px;
+            color: var(--text-sub);
+            max-width: 560px;
+            line-height: 1.45;
+            word-break: break-word;
+        }
+        .toolbar-row {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+            flex-wrap: wrap;
+            margin-bottom: 12px;
+        }
+        .toast {
+            position: fixed;
+            bottom: 22px;
+            right: 22px;
+            z-index: 90;
+            padding: 12px 16px;
+            border-radius: 10px;
+            background: #1e293b;
+            border: 1px solid var(--cyan);
+            color: #fff;
+            font-size: 13px;
+            box-shadow: 0 12px 30px rgba(0,0,0,0.45);
+            display: none;
+            max-width: 420px;
+        }
+    </style>
+</head>
+<body>
+    <header class="topbar">
+        <div class="brand">
+            <div class="brand-icon">
+                <span class="material-icons-round">balance</span>
+            </div>
+            <div>
+                <h1>Gemini Decisions Studio <span class="pill pill-cyan">gemini-decision-1</span></h1>
+                <div class="brand-sub">효율 순위(ROI) 기반 남는 RPD 자동 실행 &amp; API 사용량 관제 센터 · 검열 서재 자동 제외</div>
+            </div>
+        </div>
+        <div class="nav-links">
+            <a href="/" class="btn"><span class="material-icons-round" style="font-size:16px;">local_library</span> 서재</a>
+            <a href="/admin" class="btn"><span class="material-icons-round" style="font-size:16px;">dashboard</span> 번역 관리</a>
+            <a href="/ai_review" class="btn"><span class="material-icons-round" style="font-size:16px;">fact_check</span> AI 검수</a>
+            <a href="/db_editor" class="btn"><span class="material-icons-round" style="font-size:16px;">spellcheck</span> 인명 교정</a>
+            <button type="button" class="btn" onclick="refreshAll()"><span class="material-icons-round" style="font-size:16px;">refresh</span> 새로고침</button>
+        </div>
+    </header>
+
+    <main class="container">
+        <!-- 1. Quota & API Usage Telemetry -->
+        <section class="panel">
+            <div class="panel-header">
+                <div class="panel-title">
+                    <span class="material-icons-round" style="color:var(--cyan);">speed</span>
+                    실시간 Decisions API 쿼터 &amp; 텔레메트리
+                    <span class="pill pill-emerald">기존 번역 500 RPD와 완전 분리</span>
+                </div>
+                <span class="pill pill-muted" id="resetCountdownPill">리셋 시각 계산 중...</span>
+            </div>
+            <div class="telemetry-grid">
+                <div class="metric-card">
+                    <div class="metric-label"><span>오늘 RPD 사용량 (일일 한도 10,000)</span><span id="rpdPctText" class="mono">0%</span></div>
+                    <div class="metric-value mono" id="rpdMainText">0 / 10,000</div>
+                    <div class="metric-sub" id="rpdRemainingText">남은 가용 RPD: 10,000회</div>
+                    <div class="bar-track"><div class="bar-fill" id="rpdBarFill" style="width:0%;"></div></div>
+                </div>
+                <div class="metric-card">
+                    <div class="metric-label"><span>실시간 분당 처리율 (60초 윈도우)</span><span class="pill pill-cyan">FREE TIER</span></div>
+                    <div class="metric-value mono" id="tpmRpmText">0 TPM · 0 RPM</div>
+                    <div class="metric-sub" id="tpmLimitSub">상한: 50,000 TPM / 200 RPM (안전 42K 스로틀)</div>
+                    <div class="bar-track"><div class="bar-fill" id="tpmBarFill" style="width:0%; background:linear-gradient(90deg, #10b981, #22d3ee);"></div></div>
+                </div>
+                <div class="metric-card">
+                    <div class="metric-label"><span>오늘 누적 입력 토큰 / 출력 토큰</span></div>
+                    <div class="metric-value mono" id="tokensTodayText">0</div>
+                    <div class="metric-sub">출력 토큰: 0 (Decisions API는 항상 출력 과금 0)</div>
+                </div>
+                <div class="metric-card">
+                    <div class="metric-label"><span>오늘 처리 성과 / 평균 지연</span></div>
+                    <div class="metric-value mono" id="itemsHitsText">0건 / 0적중</div>
+                    <div class="metric-sub" id="latencyErrorSub">평균 응답: 0 ms · 오류: 0건</div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 2. Auto-Sweep Controller -->
+        <section class="panel">
+            <div class="panel-header">
+                <div class="panel-title">
+                    <span class="material-icons-round" style="color:var(--amber);">bolt</span>
+                    남는 RPD 효율순 자동 실행기 (Auto-Sweep)
+                </div>
+                <span class="pill pill-amber">효율 #1 모듈부터 남는 RPD를 순차 소진</span>
+            </div>
+            <div class="sweep-controls">
+                <div class="field">
+                    <label for="reserveRpdInput">보존할 예비 RPD</label>
+                    <input type="number" id="reserveRpdInput" class="input input-num mono" value="500" min="0" max="9990" step="50">
+                </div>
+                <div class="field">
+                    <label for="maxCallsInput">이번 실행 최대 호출(RPD)</label>
+                    <div style="display:flex; gap:6px; align-items:center;">
+                        <input type="number" id="maxCallsInput" class="input input-num mono" value="100" min="1" max="10000">
+                        <button type="button" class="btn btn-sm" onclick="setMaxCalls(25)">25</button>
+                        <button type="button" class="btn btn-sm" onclick="setMaxCalls(100)">100</button>
+                        <button type="button" class="btn btn-sm" onclick="setMaxCalls(500)">500</button>
+                        <button type="button" class="btn btn-sm" onclick="setMaxCallsAll()">남는 전체</button>
+                    </div>
+                </div>
+                <label class="check-inline" title="체크 시 고신뢰(≥90%) 판정 결과를 DB에 즉시 반영합니다. 미체크 시 평가 결과만 저장하고 아래 탭에서 검수 후 반영합니다.">
+                    <input type="checkbox" id="autoApplyCheck">
+                    <span>고신뢰 판정 자동 DB 반영</span>
+                </label>
+                <div style="display:flex; gap:8px; margin-left:auto;">
+                    <button type="button" id="startSweepBtn" class="btn btn-primary" onclick="startRun(null)">
+                        <span class="material-icons-round" style="font-size:18px;">play_arrow</span> 효율순 남는 RPD 실행
+                    </button>
+                    <button type="button" id="stopSweepBtn" class="btn btn-danger" onclick="stopRun()" disabled>
+                        <span class="material-icons-round" style="font-size:18px;">stop</span> 중지
+                    </button>
+                </div>
+            </div>
+            <div id="sweepProgressBox" class="progress-box">
+                <div class="progress-head">
+                    <strong id="sweepStatusText">준비 중...</strong>
+                    <span id="sweepPercentText" class="mono">0%</span>
+                </div>
+                <div class="bar-track" style="margin-top:0;"><div class="bar-fill" id="sweepBarFill" style="width:0%;"></div></div>
+            </div>
+        </section>
+
+        <!-- 3. Ranked Modules (1~4 Sorted by ROI) -->
+        <section class="panel">
+            <div class="panel-header">
+                <div class="panel-title">
+                    <span class="material-icons-round" style="color:var(--indigo);">leaderboard</span>
+                    적용 포인트(1~4번) 효율 순위 보드
+                    <span class="pill pill-purple">대기 물량 × ROI 실시간 자동 정렬</span>
+                </div>
+                <span class="metric-sub">대기 물량이 0건이 되면 자동으로 하단으로 내려가고, 다음 고효율 모듈이 최상단으로 올라옵니다.</span>
+            </div>
+            <div id="modulesGrid" class="modules-grid"></div>
+        </section>
+
+        <!-- 4. Usage Logs & Evaluation Inspector -->
+        <section class="panel">
+            <div class="tabs">
+                <button type="button" class="tab-btn active" data-tab="usage" onclick="switchTab('usage')">📊 API 사용량 기록 &amp; 모듈별 통계</button>
+                <button type="button" class="tab-btn" data-tab="evals" onclick="switchTab('evals')">🗂️ 판정 결과 검토 &amp; DB 반영</button>
+            </div>
+
+            <!-- Tab 1: API Usage History -->
+            <div id="tab-usage" class="tab-pane active">
+                <div class="toolbar-row">
+                    <strong style="font-size:13px;">모듈별 오늘 사용량 요약</strong>
+                    <select id="usageModuleFilter" class="select" style="margin-left:auto;" onchange="loadUsage()">
+                        <option value="">전체 모듈 로그</option>
+                    </select>
+                </div>
+                <div class="table-wrap" style="margin-bottom:16px;">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>모듈</th>
+                                <th>오늘 호출 (RPD)</th>
+                                <th>누적 입력 토큰</th>
+                                <th>처리 항목 수</th>
+                                <th>적중/탐지 건수</th>
+                                <th>평균 응답 속도</th>
+                            </tr>
+                        </thead>
+                        <tbody id="moduleBreakdownBody">
+                            <tr><td colspan="6" style="color:var(--text-muted); text-align:center;">아직 오늘 Decisions API 호출 기록이 없습니다.</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+
+                <div class="toolbar-row">
+                    <strong style="font-size:13px;">최근 API 호출 상세 로그</strong>
+                    <span id="usageTotalLabel" class="pill pill-muted">총 0건</span>
+                </div>
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>시각</th>
+                                <th>모듈</th>
+                                <th>대상</th>
+                                <th>상태</th>
+                                <th>입력 토큰</th>
+                                <th>질문 수</th>
+                                <th>처리 / 적중</th>
+                                <th>지연(ms)</th>
+                                <th>비고</th>
+                            </tr>
+                        </thead>
+                        <tbody id="usageLogsBody">
+                            <tr><td colspan="9" style="color:var(--text-muted); text-align:center;">기록을 불러오는 중...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Tab 2: Evaluation Review & Apply -->
+            <div id="tab-evals" class="tab-pane">
+                <div class="toolbar-row">
+                    <select id="evalModuleFilter" class="select" onchange="loadEvaluations()">
+                        <option value="">전체 모듈</option>
+                    </select>
+                    <select id="evalAppliedFilter" class="select" onchange="loadEvaluations()">
+                        <option value="0">반영 대기 (pending)</option>
+                        <option value="1">DB 반영 완료 (applied)</option>
+                        <option value="-1">무시됨 (dismissed)</option>
+                        <option value="">전체 상태</option>
+                    </select>
+                    <select id="evalMinConfFilter" class="select" onchange="loadEvaluations()">
+                        <option value="">모든 신뢰도</option>
+                        <option value="0.90">신뢰도 ≥ 90%</option>
+                        <option value="0.80">신뢰도 ≥ 80%</option>
+                        <option value="0.70">신뢰도 ≥ 70%</option>
+                    </select>
+                    <button type="button" class="btn btn-emerald" style="margin-left:auto;" onclick="batchApplyHighConf()">
+                        <span class="material-icons-round" style="font-size:16px;">done_all</span> 고신뢰(≥90%) 일괄 DB 반영
+                    </button>
+                </div>
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>모듈 / 구분</th>
+                                <th>소설 / 대상</th>
+                                <th>판정 (신뢰도)</th>
+                                <th>상세 내용</th>
+                                <th>상태</th>
+                                <th>작업</th>
+                            </tr>
+                        </thead>
+                        <tbody id="evalsBody">
+                            <tr><td colspan="6" style="color:var(--text-muted); text-align:center;">판정 결과가 없습니다.</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <div id="toast" class="toast"></div>
+
+    <script>
+        let latestOverview = null;
+        let pollTimer = null;
+
+        function getAuthHeaders(extra = {}) {
+            const headers = { ...extra };
+            try {
+                const params = new URLSearchParams(window.location.search);
+                const key = params.get('key') || params.get('token') || localStorage.getItem('lanovel_auth_token') || '';
+                if (key) headers['X-Lanovel-Key'] = key;
+            } catch (_) {}
+            return headers;
+        }
+
+        async function apiFetch(url, options = {}) {
+            const opts = {
+                ...options,
+                headers: getAuthHeaders(options.headers || {}),
+            };
+            const res = await fetch(url, opts);
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                throw new Error(data.detail || data.message || `HTTP ${res.status}`);
+            }
+            return data;
+        }
+
+        function escapeHtml(str) {
+            if (str === null || str === undefined) return '';
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function showToast(msg, isError = false) {
+            const el = document.getElementById('toast');
+            el.textContent = msg;
+            el.style.borderColor = isError ? '#f43f5e' : '#22d3ee';
+            el.style.display = 'block';
+            clearTimeout(el._timer);
+            el._timer = setTimeout(() => { el.style.display = 'none'; }, 4200);
+        }
+
+        function formatTime(unixSec) {
+            if (!unixSec) return '-';
+            const d = new Date(unixSec * 1000);
+            return d.toLocaleString('ko-KR', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        }
+
+        function setMaxCalls(n) {
+            document.getElementById('maxCallsInput').value = n;
+        }
+
+        function setMaxCallsAll() {
+            if (!latestOverview) return;
+            const reserve = Math.max(0, parseInt(document.getElementById('reserveRpdInput').value || '0', 10));
+            const avail = Math.max(1, (latestOverview.quota.remaining_rpd || 0) - reserve);
+            document.getElementById('maxCallsInput').value = avail;
+        }
+
+        function switchTab(tab) {
+            document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+            document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('active', p.id === `tab-${tab}`));
+            if (tab === 'usage') loadUsage();
+            if (tab === 'evals') loadEvaluations();
+        }
+
+        function populateModuleSelects(modules) {
+            const usageSel = document.getElementById('usageModuleFilter');
+            const evalSel = document.getElementById('evalModuleFilter');
+            if (usageSel.options.length <= 1 && modules && modules.length) {
+                modules.forEach(m => {
+                    const label = `[#${m.rank} ${m.point_badge}] ${m.title}`;
+                    usageSel.add(new Option(label, m.module_key));
+                    evalSel.add(new Option(label, m.module_key));
+                });
+            }
+        }
+
+        function renderQuota(q) {
+            document.getElementById('rpdMainText').textContent = `${q.calls_today.toLocaleString()} / ${q.quota_limit.toLocaleString()}`;
+            document.getElementById('rpdPctText').textContent = `${q.percentage}%`;
+            document.getElementById('rpdRemainingText').textContent = `남은 가용 RPD: ${q.remaining_rpd.toLocaleString()}회`;
+            document.getElementById('rpdBarFill').style.width = `${Math.min(100, q.percentage)}%`;
+
+            document.getElementById('tpmRpmText').textContent = `${q.tpm_current.toLocaleString()} TPM · ${q.rpm_current} RPM`;
+            const tpmPct = Math.min(100, Math.round((q.tpm_current / (q.tpm_limit || 50000)) * 100));
+            document.getElementById('tpmBarFill').style.width = `${tpmPct}%`;
+
+            document.getElementById('tokensTodayText').textContent = q.input_tokens_today.toLocaleString();
+            document.getElementById('itemsHitsText').textContent = `${q.items_processed_today.toLocaleString()}건 / ${q.hits_today.toLocaleString()}적중`;
+            document.getElementById('latencyErrorSub').textContent = `평균 응답: ${q.avg_latency_ms} ms · 오류: ${q.error_calls_today}건`;
+
+            const nextHour = q.next_reset_hour;
+            const dispHour = nextHour > 12 ? `오후 ${nextHour - 12}시` : `${nextHour}시`;
+            document.getElementById('resetCountdownPill').textContent =
+                `일일 리셋: 매일 ${dispHour} KST (${q.is_us_dst ? 'PDT 서머타임' : 'PST 표준시'})`;
+        }
+
+        function renderModules(modules, quota, evalSummary) {
+            const grid = document.getElementById('modulesGrid');
+            if (!modules || !modules.length) {
+                grid.innerHTML = '<div style="color:var(--text-muted);">등록된 모듈이 없습니다.</div>';
+                return;
+            }
+            const byMod = (quota && quota.by_module) || {};
+            grid.innerHTML = modules.map(m => {
+                const isTop = m.rank === 1 && m.pending_count > 0;
+                const isEmpty = m.pending_count === 0;
+                const used = byMod[m.module_key] || { calls: 0, input_tokens: 0, hits_count: 0 };
+                const evBucket = (evalSummary && evalSummary[m.module_key]) || { pending: 0, applied: 0, dismissed: 0 };
+                return `
+                    <div class="module-card ${isTop ? 'rank-top' : ''} ${isEmpty ? 'empty-queue' : ''}">
+                        <div class="module-top">
+                            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                                <span class="rank-badge ${isTop ? 'r1' : ''}">#${m.rank} 순위</span>
+                                <span class="pill pill-cyan">${escapeHtml(m.point_badge)}</span>
+                                <span class="pill ${m.efficiency_score > 0 ? 'pill-emerald' : 'pill-muted'}">ROI ${m.efficiency_score}</span>
+                            </div>
+                            ${evBucket.pending > 0 ? `<span class="pill pill-amber">반영대기 ${evBucket.pending}</span>` : ''}
+                        </div>
+                        <div>
+                            <div class="module-title">${escapeHtml(m.title)}</div>
+                            <p class="module-desc">${escapeHtml(m.description)}</p>
+                        </div>
+                        <div class="module-stats">
+                            <div>
+                                <div class="ms-label">대기 물량</div>
+                                <div class="ms-val">${m.pending_count.toLocaleString()}건</div>
+                            </div>
+                            <div>
+                                <div class="ms-label">예상 소모</div>
+                                <div class="ms-val">${m.est_calls_needed.toLocaleString()} RPD</div>
+                            </div>
+                            <div>
+                                <div class="ms-label">오늘 사용</div>
+                                <div class="ms-val">${used.calls.toLocaleString()}회 (${used.hits_count}적중)</div>
+                            </div>
+                        </div>
+                        <div class="module-actions">
+                            <button type="button" class="btn btn-sm btn-primary" ${isEmpty ? 'disabled' : ''} onclick="startRun('${escapeHtml(m.module_key)}', 20)">
+                                <span class="material-icons-round" style="font-size:14px;">play_arrow</span> 20회 실행
+                            </button>
+                            <button type="button" class="btn btn-sm" ${isEmpty ? 'disabled' : ''} onclick="startRun('${escapeHtml(m.module_key)}', 100)">
+                                100회
+                            </button>
+                            <button type="button" class="btn btn-sm btn-amber" onclick="inspectModule('${escapeHtml(m.module_key)}')">
+                                결과 보기
+                            </button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function renderActiveTask(task) {
+            const box = document.getElementById('sweepProgressBox');
+            const startBtn = document.getElementById('startSweepBtn');
+            const stopBtn = document.getElementById('stopSweepBtn');
+            if (!task) {
+                box.classList.remove('visible');
+                startBtn.disabled = false;
+                stopBtn.disabled = true;
+                return;
+            }
+            const state = task.state;
+            const meta = task.meta || {};
+            const isRunning = state === 'PENDING' || state === 'PROGRESS';
+            startBtn.disabled = isRunning;
+            stopBtn.disabled = !isRunning;
+
+            box.classList.add('visible');
+            document.getElementById('sweepStatusText').textContent = meta.status || task.status || state;
+            document.getElementById('sweepPercentText').textContent = `${meta.percentage ?? 0}% (${meta.current ?? 0}/${meta.total ?? 0})`;
+            document.getElementById('sweepBarFill').style.width = `${Math.min(100, meta.percentage ?? 0)}%`;
+
+            if (isRunning && !pollTimer) {
+                pollTimer = setInterval(refreshAll, 2000);
+            } else if (!isRunning && pollTimer) {
+                clearInterval(pollTimer);
+                pollTimer = null;
+            }
+        }
+
+        function renderModuleBreakdown(byModule, modules) {
+            const body = document.getElementById('moduleBreakdownBody');
+            const titleMap = {};
+            (modules || []).forEach(m => { titleMap[m.module_key] = `[${m.point_badge}] ${m.title}`; });
+            const keys = Object.keys(byModule || {});
+            if (!keys.length) {
+                body.innerHTML = '<tr><td colspan="6" style="color:var(--text-muted); text-align:center;">오늘 Decisions API 호출 기록이 없습니다.</td></tr>';
+                return;
+            }
+            body.innerHTML = keys.map(k => {
+                const s = byModule[k];
+                return `
+                    <tr>
+                        <td><strong>${escapeHtml(titleMap[k] || k)}</strong></td>
+                        <td class="mono">${s.calls.toLocaleString()}회</td>
+                        <td class="mono">${s.input_tokens.toLocaleString()}</td>
+                        <td class="mono">${s.items_processed.toLocaleString()}건</td>
+                        <td class="mono">${s.hits_count.toLocaleString()}건</td>
+                        <td class="mono">${s.avg_latency_ms} ms</td>
+                    </tr>
+                `;
+            }).join('');
+        }
+
+        function renderUsageLogs(history) {
+            const body = document.getElementById('usageLogsBody');
+            document.getElementById('usageTotalLabel').textContent = `총 ${(history.total || 0).toLocaleString()}건`;
+            const items = history.items || [];
+            if (!items.length) {
+                body.innerHTML = '<tr><td colspan="9" style="color:var(--text-muted); text-align:center;">호출 기록이 없습니다.</td></tr>';
+                return;
+            }
+            body.innerHTML = items.map(it => {
+                const ok = it.status_code >= 200 && it.status_code < 300;
+                const pillCls = ok ? 'pill-emerald' : (it.status_code === 429 ? 'pill-amber' : 'pill-rose');
+                return `
+                    <tr>
+                        <td class="mono" style="white-space:nowrap;">${formatTime(it.timestamp)}</td>
+                        <td><span class="pill pill-muted">${escapeHtml(it.module_key)}</span></td>
+                        <td>${escapeHtml(it.target_label || '-')}</td>
+                        <td><span class="pill ${pillCls} mono">${it.status_code}</span></td>
+                        <td class="mono">${(it.input_tokens || 0).toLocaleString()}</td>
+                        <td class="mono">${it.question_count || 0}</td>
+                        <td class="mono">${it.items_processed || 0} / ${it.hits_count || 0}</td>
+                        <td class="mono">${it.latency_ms || 0}</td>
+                        <td style="color:var(--rose); max-width:220px; word-break:break-word;">${escapeHtml(it.error_detail || '')}</td>
+                    </tr>
+                `;
+            }).join('');
+        }
+
+        function formatEvaluationPayload(it) {
+            const p = it.payload || {};
+            if (it.module_key === 'ai_review_triage') {
+                return `<div><b>원문:</b> ${escapeHtml((p.original_text || '').slice(0, 120))}</div>
+                        <div><b>AI:</b> ${escapeHtml((p.ai_translated_text || '').slice(0, 120))}</div>`;
+            }
+            if (it.module_key === 'separator_detect') {
+                return `탐지된 구분선: <b>${escapeHtml((p.detected_separators || []).join(', ') || '없음')}</b>`;
+            }
+            if (it.module_key === 'semantic_audit') {
+                const fl = p.flagged || [];
+                const preview = fl.slice(0, 2).map(x => `[#${x.translation_id}] ${x.original?.slice(0,40)} → ${x.translated?.slice(0,40)}`).join('<br>');
+                return `의심 문단 <b>${fl.length}건</b><br>${escapeHtml(preview)}`;
+            }
+            if (it.module_key === 'book_tagging') {
+                return `추천 태그: <b>${escapeHtml((p.recommended_tags || []).join(', ') || '없음')}</b>`;
+            }
+            if (it.module_key === 'illustration_match') {
+                return `삽화 #${p.illustration_id}: 현재 <code>${escapeHtml(p.current_after_pid)}</code> → 추천 <b><code>${escapeHtml(p.recommended_pid)}</code></b>`;
+            }
+            if (it.module_key === 'character_disambig') {
+                return `[${escapeHtml(p.source)} → ${escapeHtml(p.target)}] ${escapeHtml((p.original || '').slice(0, 100))}`;
+            }
+            if (it.module_key === 'reretranslate_routing') {
+                return `추천 모델: <b>${escapeHtml(p.recommended_model)}</b> | ${escapeHtml((p.original_text || '').slice(0, 90))}`;
+            }
+            return escapeHtml(JSON.stringify(p).slice(0, 140));
+        }
+
+        function renderEvaluations(data) {
+            const body = document.getElementById('evalsBody');
+            const items = data.items || [];
+            if (!items.length) {
+                body.innerHTML = '<tr><td colspan="6" style="color:var(--text-muted); text-align:center;">조건에 맞는 판정 결과가 없습니다.</td></tr>';
+                return;
+            }
+            body.innerHTML = items.map(it => {
+                const confPct = it.confidence !== null ? `${Math.round(it.confidence * 100)}%` : '-';
+                const statusBadge = it.applied === 1
+                    ? '<span class="pill pill-emerald">반영완료</span>'
+                    : (it.applied === -1 ? '<span class="pill pill-muted">무시됨</span>' : '<span class="pill pill-amber">반영대기</span>');
+                return `
+                    <tr>
+                        <td><span class="pill pill-cyan">${escapeHtml(it.point_badge)}</span><div style="margin-top:4px; font-weight:600;">${escapeHtml(it.module_title)}</div></td>
+                        <td><div>${escapeHtml(it.folder_name || '-')}</div><div style="font-size:11px; color:var(--text-muted);">${escapeHtml((it.entity_key || '').slice(0, 48))}</div></td>
+                        <td><span class="pill pill-purple">${escapeHtml(it.verdict)}</span><div class="mono" style="margin-top:4px;">신뢰도 ${confPct}</div></td>
+                        <td class="eval-preview">${formatEvaluationPayload(it)}</td>
+                        <td>${statusBadge}</td>
+                        <td style="white-space:nowrap;">
+                            ${it.applied === 0 ? `
+                                <button type="button" class="btn btn-sm btn-emerald" onclick="applyOne(${it.id})">DB 반영</button>
+                                <button type="button" class="btn btn-sm" onclick="dismissOne(${it.id})">무시</button>
+                            ` : '-'}
+                        </td>
+                    </tr>
+                `;
+            }).join('');
+        }
+
+        async function refreshAll() {
+            try {
+                const data = await apiFetch('/api/decisions/overview');
+                latestOverview = data;
+                populateModuleSelects(data.modules);
+                renderQuota(data.quota);
+                renderModules(data.modules, data.quota, data.evaluation_summary);
+                renderActiveTask(data.active_task);
+                renderModuleBreakdown(data.quota.by_module, data.modules);
+                if (document.getElementById('tab-usage').classList.contains('active')) {
+                    await loadUsage();
+                } else {
+                    await loadEvaluations();
+                }
+            } catch (e) {
+                showToast(`현황 조회 실패: ${e.message}`, true);
+            }
+        }
+
+        async function loadUsage() {
+            try {
+                const mod = document.getElementById('usageModuleFilter').value;
+                const qs = new URLSearchParams({ limit: '100' });
+                if (mod) qs.set('module_key', mod);
+                const data = await apiFetch(`/api/decisions/usage?${qs.toString()}`);
+                renderQuota(data.quota);
+                renderModuleBreakdown(data.quota.by_module, latestOverview?.modules || []);
+                renderUsageLogs(data.history);
+            } catch (e) {
+                showToast(`사용량 조회 실패: ${e.message}`, true);
+            }
+        }
+
+        async function loadEvaluations() {
+            try {
+                const mod = document.getElementById('evalModuleFilter').value;
+                const applied = document.getElementById('evalAppliedFilter').value;
+                const minConf = document.getElementById('evalMinConfFilter').value;
+                const qs = new URLSearchParams({ limit: '80' });
+                if (mod) qs.set('module_key', mod);
+                if (applied !== '') qs.set('applied', applied);
+                if (minConf !== '') qs.set('min_confidence', minConf);
+                const data = await apiFetch(`/api/decisions/evaluations?${qs.toString()}`);
+                renderEvaluations(data);
+            } catch (e) {
+                showToast(`판정 목록 조회 실패: ${e.message}`, true);
+            }
+        }
+
+        async function startRun(moduleKey = null, overrideCalls = null) {
+            try {
+                const reserveRpd = parseInt(document.getElementById('reserveRpdInput').value || '500', 10);
+                const maxCalls = overrideCalls !== null
+                    ? overrideCalls
+                    : parseInt(document.getElementById('maxCallsInput').value || '100', 10);
+                const autoApply = document.getElementById('autoApplyCheck').checked;
+
+                const data = await apiFetch('/api/decisions/run', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        module_key: moduleKey,
+                        max_calls: maxCalls,
+                        reserve_rpd: reserveRpd,
+                        auto_apply: autoApply,
+                    }),
+                });
+                showToast(data.message || '작업을 시작했습니다.');
+                await refreshAll();
+            } catch (e) {
+                showToast(`실행 실패: ${e.message}`, true);
+            }
+        }
+
+        async function stopRun() {
+            try {
+                const data = await apiFetch('/api/decisions/stop', { method: 'POST' });
+                showToast(data.message || '중지를 요청했습니다.');
+                await refreshAll();
+            } catch (e) {
+                showToast(`중지 실패: ${e.message}`, true);
+            }
+        }
+
+        function inspectModule(moduleKey) {
+            document.getElementById('evalModuleFilter').value = moduleKey;
+            document.getElementById('evalAppliedFilter').value = '';
+            switchTab('evals');
+        }
+
+        async function applyOne(evalId) {
+            try {
+                const res = await apiFetch(`/api/decisions/evaluations/${evalId}/apply`, { method: 'POST' });
+                showToast(res.message || '반영 완료', !res.success);
+                await refreshAll();
+            } catch (e) {
+                showToast(`반영 실패: ${e.message}`, true);
+            }
+        }
+
+        async function dismissOne(evalId) {
+            try {
+                const res = await apiFetch(`/api/decisions/evaluations/${evalId}/dismiss`, { method: 'POST' });
+                showToast(res.message || '무시 처리됨');
+                await refreshAll();
+            } catch (e) {
+                showToast(`처리 실패: ${e.message}`, true);
+            }
+        }
+
+        async function batchApplyHighConf() {
+            try {
+                const mod = document.getElementById('evalModuleFilter').value || null;
+                const res = await apiFetch('/api/decisions/evaluations/batch_apply', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ module_key: mod, min_confidence: 0.90, limit: 500 }),
+                });
+                showToast(res.message || '일괄 반영 완료');
+                await refreshAll();
+            } catch (e) {
+                showToast(`일괄 반영 실패: ${e.message}`, true);
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            refreshAll();
+        });
+    </script>
+</body>
+</html>

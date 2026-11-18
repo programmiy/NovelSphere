@@ -136,6 +136,8 @@ PROTECTED_TABLES = {
     "system_tasks",
     "deleted_records",
     "novel_illustrations",
+    "decision_call_logs",
+    "decision_evaluations",
 }
 
 def is_prod_db_write_allowed() -> bool:
