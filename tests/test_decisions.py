@@ -48,7 +48,11 @@ def _clear_decision_tables():
         db.query(NovelIllustration).delete()
         db.query(ManualTranslationNovel).delete()
         db.query(BookActivity).delete()
-        db.query(Translation).filter(Translation.folderName.in_(["정상소설", "검열소설", "테스트작품", "스윕소설", "성인도메인소설", "일반소설A"])).delete(synchronize_session=False)
+        db.query(Translation).filter(
+            Translation.folderName.in_(
+                ["정상소설", "검열소설", "테스트작품", "스윕소설", "성인도메인소설", "일반소설A", "A_차단책", "B_정상책"]
+            )
+        ).delete(synchronize_session=False)
         db.query(ApiCallLog).delete()
         db.commit()
     dm.invalidate_overview_cache()
@@ -467,14 +471,14 @@ def test_auto_sweep_respects_reserve_rpd_and_router_endpoints(monkeypatch):
     assert "/api/decisions/overview" in route_paths
 
 
-def test_censored_novel_only_exclusion_and_prohibited_content_binary_split(monkeypatch):
+def test_one_time_safety_split_and_defer_on_both_failed_triage(monkeypatch):
     Base.metadata.create_all(bind=sdb.engine)
     _clear_decision_tables()
     now = int(time.time())
     monkeypatch.setattr("server.services.decision_client.settings.gemini_api_key", "test-key-123")
 
+    # Part A: Single step splits ONCE (left clean passes, right half with toxic stays pending_review in DB)
     with sdb.SessionLocal() as db:
-        # 1. Censored novel registered in ManualTranslationNovel (MUST be excluded)
         t_cens = Translation(
             url="https://kakuyomu.jp/works/999/episodes/1",
             pid="L1",
@@ -485,52 +489,50 @@ def test_censored_novel_only_exclusion_and_prohibited_content_binary_split(monke
             folderName="검열소설",
             title="1화",
         )
-        # 2. Normal translated book on novel18 domain NOT in ManualTranslationNovel (like 감금왕)
-        #    MUST NOT be excluded; safe lines approved, only prohibited line quarantined via binary split
-        t_adult_c1 = Translation(
-            url="https://novel18.syosetu.com/n4913gc/1/",
-            pid="L1",
-            original="おはよう",
-            translated="좋은 아침",
-            timestamp=now,
-            updated_at=now,
-            folderName="성인도메인소설",
-            title="1화",
-        )
-        t_adult_toxic = Translation(
-            url="https://novel18.syosetu.com/n4913gc/1/",
-            pid="L2",
-            original="SENSITIVE_TRIGGER_TEXT",
-            translated="금칙어 포함 문장",
-            timestamp=now,
-            updated_at=now,
-            folderName="성인도메인소설",
-            title="1화",
-        )
-        t_adult_c2 = Translation(
-            url="https://novel18.syosetu.com/n4913gc/1/",
-            pid="L3",
-            original="さようなら",
-            translated="안녕히 가세요",
-            timestamp=now,
-            updated_at=now,
-            folderName="성인도메인소설",
-            title="1화",
-        )
-        # 3. Normal non-adult book
-        t_norm = Translation(
-            url="https://kakuyomu.jp/works/99/episodes/1",
-            pid="L1",
-            original="ありがとう",
-            translated="감사합니다",
-            timestamp=now,
-            updated_at=now,
-            folderName="일반소설A",
-            title="1화",
-        )
-        db.add_all([t_cens, t_adult_c1, t_adult_toxic, t_adult_c2, t_norm])
+        t_rows = [
+            Translation(
+                url="https://novel18.syosetu.com/n4913gc/1/",
+                pid="L1",
+                original="おはよう",
+                translated="좋은 아침",
+                timestamp=now,
+                updated_at=now,
+                folderName="성인도메인소설",
+                title="1화",
+            ),
+            Translation(
+                url="https://novel18.syosetu.com/n4913gc/1/",
+                pid="L2",
+                original="こんにちは",
+                translated="안녕하세요",
+                timestamp=now,
+                updated_at=now,
+                folderName="성인도메인소설",
+                title="1화",
+            ),
+            Translation(
+                url="https://novel18.syosetu.com/n4913gc/1/",
+                pid="L3",
+                original="SENSITIVE_TRIGGER_TEXT",
+                translated="금칙어 포함 문장",
+                timestamp=now,
+                updated_at=now,
+                folderName="성인도메인소설",
+                title="1화",
+            ),
+            Translation(
+                url="https://novel18.syosetu.com/n4913gc/1/",
+                pid="L4",
+                original="さようなら",
+                translated="안녕히 가세요",
+                timestamp=now,
+                updated_at=now,
+                folderName="성인도메인소설",
+                title="1화",
+            ),
+        ]
+        db.add_all([t_cens, *t_rows])
         db.flush()
-
         db.add(ManualTranslationNovel(folderName="검열소설", source_url="https://kakuyomu.jp/works/999", created_at=now))
 
         q_cens = AiReviewQueue(
@@ -543,49 +545,23 @@ def test_censored_novel_only_exclusion_and_prohibited_content_binary_split(monke
             created_at=now,
             updated_at=now,
         )
-        q_ac1 = AiReviewQueue(
-            translation_id=t_adult_c1.id,
-            original_text=t_adult_c1.original,
-            old_translated_text="오하요",
-            ai_translated_text="좋은 아침",
-            status="pending_review",
-            model_used="gemini-3.8-flash",
-            created_at=now,
-            updated_at=now,
-        )
-        q_atox = AiReviewQueue(
-            translation_id=t_adult_toxic.id,
-            original_text=t_adult_toxic.original,
-            old_translated_text="금칙어",
-            ai_translated_text="금칙어 포함 문장",
-            status="pending_review",
-            model_used="gemini-3.8-flash",
-            created_at=now,
-            updated_at=now,
-        )
-        q_ac2 = AiReviewQueue(
-            translation_id=t_adult_c2.id,
-            original_text=t_adult_c2.original,
-            old_translated_text="사요나라",
-            ai_translated_text="안녕히 가세요",
-            status="pending_review",
-            model_used="gemini-3.8-flash",
-            created_at=now,
-            updated_at=now,
-        )
-        q_norm = AiReviewQueue(
-            translation_id=t_norm.id,
-            original_text=t_norm.original,
-            old_translated_text="아리가또",
-            ai_translated_text="감사합니다",
-            status="pending_review",
-            model_used="gemini-3.8-flash",
-            created_at=now,
-            updated_at=now,
-        )
-        db.add_all([q_cens, q_ac1, q_atox, q_ac2, q_norm])
+        q_items = [
+            AiReviewQueue(
+                translation_id=tr.id,
+                original_text=tr.original,
+                old_translated_text=f"old_{i}",
+                ai_translated_text=tr.translated,
+                status="pending_review",
+                model_used="gemini-3.8-flash",
+                created_at=now,
+                updated_at=now,
+            )
+            for i, tr in enumerate(t_rows)
+        ]
+        db.add_all([q_cens, *q_items])
         db.commit()
-        q_cens_id, q_ac1_id, q_atox_id, q_ac2_id, q_norm_id = q_cens.id, q_ac1.id, q_atox.id, q_ac2.id, q_norm.id
+        q_cens_id = q_cens.id
+        q_ids = [q.id for q in q_items]
 
     def fake_post(url, json=None, headers=None, timeout=60):
         inp = str((json or {}).get("input") or "")
@@ -614,26 +590,288 @@ def test_censored_novel_only_exclusion_and_prohibited_content_binary_split(monke
     with sdb.SessionLocal() as db:
         ranked = dm.get_ranked_modules_status(db)
         triage_stat = next(m for m in ranked if m["module_key"] == "ai_review_triage")
-        # ManualTranslationNovel item excluded, but normal novel18 items (3) + normal book (1) MUST be included!
         assert triage_stat["pending_count"] == 4
 
         res = dm.STEP_RUNNERS["ai_review_triage"](db, auto_apply=True)
-        assert res["calls"] >= 3  # 1 initial blocked + splits
-        assert res["applied"] == 3  # q_ac1, q_ac2 (both on novel18!), and q_norm approved!
+        # Exactly 3 calls: 1 full batch (blocked) + 1 left half (ok) + 1 right half (blocked, no deeper split!)
+        assert res["calls"] == 3
+        assert res["applied"] == 2
+        assert res["deferred"] == 2
 
-        # ManualTranslationNovel item untouched and never evaluated
+        # ManualTranslationNovel untouched
         assert db.query(DecisionEvaluation).filter(DecisionEvaluation.entity_key == f"queue:{q_cens_id}").first() is None
-        assert db.query(AiReviewQueue).filter(AiReviewQueue.id == q_cens_id).first().status == "pending_review"
-        # Toxic item on novel18 quarantined as safety_blocked (applied == -1)
-        tox_ev = db.query(DecisionEvaluation).filter(DecisionEvaluation.entity_key == f"queue:{q_atox_id}").first()
-        assert tox_ev is not None and tox_ev.verdict == "safety_blocked" and tox_ev.applied == -1
-        # Clean items on novel18 and normal book approved
-        assert db.query(AiReviewQueue).filter(AiReviewQueue.id == q_ac1_id).first().status == "approved"
-        assert db.query(AiReviewQueue).filter(AiReviewQueue.id == q_ac2_id).first().status == "approved"
-        assert db.query(AiReviewQueue).filter(AiReviewQueue.id == q_norm_id).first().status == "approved"
+        # Left half approved
+        assert db.query(AiReviewQueue).filter(AiReviewQueue.id == q_ids[0]).first().status == "approved"
+        assert db.query(AiReviewQueue).filter(AiReviewQueue.id == q_ids[1]).first().status == "approved"
+        # Right half deferred back to pending_review WITHOUT creating safety_blocked DecisionEvaluation
+        for qid in q_ids[2:]:
+            assert db.query(DecisionEvaluation).filter(DecisionEvaluation.entity_key == f"queue:{qid}").first() is None
+            assert db.query(AiReviewQueue).filter(AiReviewQueue.id == qid).first().status == "pending_review"
 
-        # Next run sees 0 pending items (neither censored book nor quarantined toxic item!)
+    # Part B: 30-item batch where BOTH halves are blocked + 2 clean items in next batch ->
+    # sweep splits ONCE (3 calls), leaves 30 in pending_review, advances to next batch (1 call) -> total 4 calls!
+    _clear_decision_tables()
+    with sdb.SessionLocal() as db:
+        first_batch_ids = []
+        second_batch_ids = []
+        for idx in range(32):
+            is_toxic = idx in (3, 22)  # index 3 in left half (0..14), index 22 in right half (15..29)
+            orig = f"SENSITIVE_TRIGGER_TEXT_{idx}" if is_toxic else f"clean_sentence_{idx}"
+            tr = Translation(
+                url="https://novel18.syosetu.com/n4913gc/2/",
+                pid=f"L{idx+1}",
+                original=orig,
+                translated=f"번역문_{idx}",
+                timestamp=now,
+                updated_at=now,
+                folderName="성인도메인소설",
+                title="2화",
+            )
+            db.add(tr)
+            db.flush()
+            qi = AiReviewQueue(
+                translation_id=tr.id,
+                original_text=orig,
+                old_translated_text=f"old_{idx}",
+                ai_translated_text=f"번역문_{idx}",
+                status="pending_review",
+                model_used="gemini-3.8-flash",
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(qi)
+            db.flush()
+            if idx < 30:
+                first_batch_ids.append(qi.id)
+            else:
+                second_batch_ids.append(qi.id)
+        db.commit()
+
+    sweep = dm.run_decisions_sweep_bg(module_key="ai_review_triage", max_calls=20, reserve_rpd=0, auto_apply=True)
+    # 3 calls for first batch (1 initial + 1 left + 1 right, NO recursive split) + 1 call for next batch = 4!
+    assert sweep["calls_made"] == 4
+    assert sweep["total_deferred"] == 30
+    assert sweep["total_applied"] == 2
+    assert sweep["stop_reason"] == "all_queues_empty"
+
+    with sdb.SessionLocal() as db:
+        # First 30 remain pending_review with zero DecisionEvaluation rows (returned to queue)
+        assert db.query(DecisionEvaluation).count() == 2
+        for qid in first_batch_ids:
+            assert db.query(AiReviewQueue).filter(AiReviewQueue.id == qid).first().status == "pending_review"
+        for qid in second_batch_ids:
+            assert db.query(AiReviewQueue).filter(AiReviewQueue.id == qid).first().status == "approved"
         ranked_after = dm.get_ranked_modules_status(db)
-        triage_after = next(m for m in ranked_after if m["module_key"] == "ai_review_triage")
-        assert triage_after["pending_count"] == 0
+        assert next(m for m in ranked_after if m["module_key"] == "ai_review_triage")["pending_count"] == 30
+
+
+def test_all_other_decision_modules_one_time_split_and_defer_to_next(monkeypatch, tmp_path):
+    Base.metadata.create_all(bind=sdb.engine)
+    _clear_decision_tables()
+    now = int(time.time())
+    monkeypatch.setattr("server.services.decision_client.settings.gemini_api_key", "test-key-123")
+    monkeypatch.setattr("server.services.decision_modules.settings.data_dir", str(tmp_path))
+
+    img_dir = tmp_path / "illustrations" / "book_test"
+    img_dir.mkdir(parents=True, exist_ok=True)
+    for fname in ("illu_bad.png", "illu_ok.png"):
+        img = Image.new("RGB", (8, 8), color=(80, 120, 200))
+        img.save(img_dir / fname)
+
+    with sdb.SessionLocal() as db:
+        # Clean book (B_정상책) and blocked book (A_차단책) - 1 episode each
+        # sorted(normal_books) picks "A_차단책" first, then "B_정상책"
+        b_ok_paras = [
+            Translation(
+                url="https://kakuyomu.jp/works/ok/episodes/1",
+                pid="L1",
+                original="異世界ファンタジー冒険",
+                translated="이세계 판타지 모험이 시작되었다.",
+                timestamp=now,
+                updated_at=now,
+                folderName="B_정상책",
+                title="1화",
+            ),
+            Translation(
+                url="https://kakuyomu.jp/works/ok/episodes/1",
+                pid="L2",
+                original="★★★あとがき★★★",
+                translated="★★★후기★★★",
+                timestamp=now,
+                updated_at=now,
+                folderName="B_정상책",
+                title="1화",
+            ),
+        ]
+        a_bad_paras = [
+            Translation(
+                url="https://novel18.syosetu.com/n1111aa/1/",
+                pid=f"L{idx+1}",
+                original=f"BLOCKED_TRIGGER_PARAGRAPH_{idx}",
+                translated=f"BLOCKED_TRIGGER_PARAGRAPH_{idx} 수위 문단",
+                timestamp=now,
+                updated_at=now,
+                folderName="A_차단책",
+                title="1화",
+            )
+            for idx in range(4)
+        ]
+        db.add_all([*b_ok_paras, *a_bad_paras])
+        db.flush()
+
+        illu_bad = NovelIllustration(
+            book_name="A_차단책",
+            chapter_url="https://novel18.syosetu.com/n1111aa/1/",
+            chapter_title="1화",
+            after_pid="END",
+            sort_order=0,
+            caption="차단장면",
+            file_rel_path="book_test/illu_bad.png",
+            mime_type="image/png",
+            created_at=now,
+            updated_at=now,
+        )
+        illu_ok = NovelIllustration(
+            book_name="B_정상책",
+            chapter_url="https://kakuyomu.jp/works/ok/episodes/1",
+            chapter_title="1화",
+            after_pid="END",
+            sort_order=1,
+            caption="정상장면",
+            file_rel_path="book_test/illu_ok.png",
+            mime_type="image/png",
+            created_at=now,
+            updated_at=now,
+        )
+        db.add_all([illu_bad, illu_ok])
+        db.commit()
+        illu_bad_id, illu_ok_id = illu_bad.id, illu_ok.id
+
+    def fake_post(url, json=None, headers=None, timeout=60):
+        inp_str = str((json or {}).get("input") or "")
+        if any(tok in inp_str for tok in ("BLOCKED_TRIGGER_PARAGRAPH", "BLOCKED_RERET_", "BLOCKED_CHAR_")):
+            return _FakeResp(
+                400,
+                {
+                    "error": {
+                        "message": "Input blocked: policy prohibited_content",
+                        "code": "prohibited_content",
+                    }
+                },
+            )
+        qs = (json or {}).get("questions") or {}
+        answers = {}
+        for k, spec in qs.items():
+            if spec.get("type") == "choice":
+                crit = spec.get("criteria") or {}
+                if "gemini-3.7-flash" in crit:
+                    answers[k] = {"type": "choice", "choice": "gemini-3.7-flash", "confidence": 0.92}
+                elif k == "afterword_sep":
+                    chosen = next((ck for ck, cv in crit.items() if "あとがき" in str(cv)), "NONE")
+                    answers[k] = {"type": "choice", "choice": chosen, "confidence": 0.95}
+                elif k == "preface_sep":
+                    answers[k] = {"type": "choice", "choice": "NONE", "confidence": 0.95}
+                elif k == "best_pid":
+                    answers[k] = {"type": "choice", "choice": "L2", "confidence": 0.94}
+                else:
+                    first_k = next(iter(crit.keys()), "NONE")
+                    answers[k] = {"type": "choice", "choice": first_k, "confidence": 0.91}
+            else:
+                instr = spec.get("instructions") or ""
+                if "판타지" in instr or "실제 인명" in instr:
+                    answers[k] = {"type": "noul", "noul": 0.90, "confidence": 0.90}
+                else:
+                    answers[k] = {"type": "noul", "noul": 0.10, "confidence": 0.90}
+        return _FakeResp(200, {"answers": answers, "usage": {"promptTokenCount": 150, "candidatesTokenCount": 0}})
+
+    monkeypatch.setattr(
+        "server.services.decision_client.get_decision_session",
+        lambda: SimpleNamespace(post=fake_post),
+    )
+    monkeypatch.setattr(
+        "server.services.decision_modules.load_character_rules",
+        lambda: {"B_정상책": [{"id": "r1", "source": "悠", "target": "유우", "enabled": True, "description": "주인공"}]},
+    )
+
+    # Phase 1: Book/Episode/Illustration modules (each tries A_차단책 -> 1 half-split -> defers -> succeeds on B_정상책)
+    for mkey in (
+        "separator_detect",
+        "semantic_audit",
+        "book_tagging",
+        "illustration_match",
+    ):
+        sw = dm.run_decisions_sweep_bg(module_key=mkey, max_calls=20, reserve_rpd=0, auto_apply=True)
+        assert sw["calls_made"] == 4, f"{mkey}: expected 4 calls (3 split + 1 next), got {sw}"
+        assert sw["total_deferred"] == 1, f"{mkey}: expected 1 deferred entity, got {sw}"
+        assert sw["stop_reason"] == "all_queues_empty", f"{mkey}: got {sw['stop_reason']}"
+
+    # Phase 2: Multi-item batch modules (reretranslate_routing 41 items, character_disambig 36 items)
+    with sdb.SessionLocal() as db:
+        for idx in range(41):
+            is_bad = idx in (2, 30)  # batch 1 = 0..39 -> left(0..19) & right(20..39) both blocked; batch 2 = idx 40 clean!
+            t_r = Translation(
+                url="https://kakuyomu.jp/works/ok/episodes/1",
+                pid=f"R{idx}",
+                original=f"BLOCKED_RERET_{idx}" if is_bad else f"clean_reret_{idx}",
+                translated=f"기존번역_{idx}",
+                timestamp=now,
+                updated_at=now,
+                folderName="B_정상책",
+                title="1화",
+            )
+            db.add(t_r)
+            db.flush()
+            db.add(
+                AiReviewQueue(
+                    translation_id=t_r.id,
+                    original_text=t_r.original,
+                    old_translated_text=f"old_{idx}",
+                    ai_translated_text="",
+                    status="pending_reretranslate",
+                    model_used="gemini-3.8-flash",
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+
+        for idx in range(36):
+            is_bad = idx in (2, 25)
+            db.add(
+                Translation(
+                    url="https://kakuyomu.jp/works/ok/episodes/1",
+                    pid=f"C{idx}",
+                    original=f"悠 BLOCKED_CHAR_{idx}" if is_bad else f"悠 走る {idx}",
+                    translated=f"하루가 달린다 {idx}",
+                    timestamp=now,
+                    updated_at=now,
+                    folderName="B_정상책",
+                    title="1화",
+                )
+            )
+        db.commit()
+
+    for mkey, expected_deferred in (("reretranslate_routing", 40), ("character_disambig", 35)):
+        sw = dm.run_decisions_sweep_bg(module_key=mkey, max_calls=20, reserve_rpd=0, auto_apply=True)
+        assert sw["calls_made"] == 4, f"{mkey}: expected 4 calls (3 split + 1 next), got {sw}"
+        assert sw["total_deferred"] == expected_deferred, f"{mkey}: got {sw}"
+        assert sw["stop_reason"] == "all_queues_empty", f"{mkey}: got {sw['stop_reason']}"
+
+    with sdb.SessionLocal() as db:
+        # None of the modules wrote any safety_blocked rows!
+        assert db.query(DecisionEvaluation).filter(DecisionEvaluation.verdict == "safety_blocked").count() == 0
+        # A_차단책 remained deferred (untouched in DB) for separator_detect, book_tagging, semantic_audit, illustration_match
+        assert (
+            db.query(DecisionEvaluation)
+            .filter(DecisionEvaluation.folder_name == "A_차단책")
+            .count()
+            == 0
+        )
+        # B_정상책 succeeded across all of them!
+        assert db.query(DecisionEvaluation).filter(DecisionEvaluation.module_key == "reretranslate_routing").count() == 1
+        assert db.query(DecisionEvaluation).filter(DecisionEvaluation.module_key == "character_disambig").count() == 1
+        assert db.query(NovelSeparatorSetting).filter(NovelSeparatorSetting.novel_title == "B_정상책").first() is not None
+        assert db.query(BookTag).filter(BookTag.book_folderName == "B_정상책").count() >= 1
+        assert db.query(DecisionEvaluation).filter(DecisionEvaluation.module_key == "semantic_audit", DecisionEvaluation.folder_name == "B_정상책").count() == 1
+        assert db.query(DecisionEvaluation).filter(DecisionEvaluation.entity_key == f"illust:{illu_bad_id}").first() is None
+        assert db.query(NovelIllustration).filter(NovelIllustration.id == illu_ok_id).first().after_pid == "L2"
 

@@ -147,6 +147,20 @@ def _apply_safe_translation_filter(query, excluded_folders: Set[str]):
     return query
 
 
+def _extract_prefixed_ids(keys: Optional[Set[str]], prefix: str) -> Set[int]:
+    """prefix:<int> 문자열 집합에서 정수 ID 집합을 추출합니다."""
+    out: Set[int] = set()
+    if not keys:
+        return out
+    plen = len(prefix)
+    for ek in keys:
+        if ek and ek.startswith(prefix):
+            raw_id = ek[plen:]
+            if raw_id.isdigit():
+                out.add(int(raw_id))
+    return out
+
+
 def _get_evaluated_id_set(db: Session, module_key: str, prefix: str) -> Set[int]:
     """decision_evaluations에서 prefix:<int> 형태의 기평가 ID 집합을 안전하게 추출합니다."""
     rows = (
@@ -154,13 +168,37 @@ def _get_evaluated_id_set(db: Session, module_key: str, prefix: str) -> Set[int]
         .filter(DecisionEvaluation.module_key == module_key)
         .all()
     )
-    out: Set[int] = set()
-    for (ek,) in rows:
-        if ek and ek.startswith(prefix):
-            raw_id = ek[len(prefix):]
-            if raw_id.isdigit():
-                out.add(int(raw_id))
-    return out
+    return _extract_prefixed_ids({ek for (ek,) in rows if ek}, prefix)
+
+
+def _fetch_pending_queue_batch(
+    db: Session,
+    *,
+    status: str,
+    excluded_folders: Set[str],
+    excluded_ids: Set[int],
+    limit: int,
+) -> List[Tuple[AiReviewQueue, Optional[str], Optional[str]]]:
+    """SQLite 변수 상한을 넘지 않으면서 미평가·미보류 AiReviewQueue 배치를 조회합니다."""
+    q = (
+        db.query(AiReviewQueue, Translation.folderName, Translation.url)
+        .outerjoin(Translation, AiReviewQueue.translation_id == Translation.id)
+        .filter(AiReviewQueue.status == status)
+    )
+    q = _apply_safe_translation_filter(q, excluded_folders)
+    if len(excluded_ids) <= 400:
+        if excluded_ids:
+            q = q.filter(AiReviewQueue.id.notin_(excluded_ids))
+        return q.order_by(AiReviewQueue.id.asc()).limit(limit).all()
+
+    collected: List[Tuple[AiReviewQueue, Optional[str], Optional[str]]] = []
+    for row in q.order_by(AiReviewQueue.id.asc()).yield_per(200):
+        if row[0].id in excluded_ids:
+            continue
+        collected.append(row)
+        if len(collected) >= limit:
+            break
+    return collected
 
 
 def _get_normal_books(db: Session) -> List[str]:
@@ -598,40 +636,119 @@ def apply_evaluation_record(db: Session, ev: DecisionEvaluation) -> Tuple[bool, 
 # 각 모듈별 단일 배치 스텝 실행기 (1 Step = 1 API Call, TPM/RPD 안전 관리)
 # ---------------------------------------------------------------------------
 
-def _execute_with_safety_split(
-    batch: List[Any],
-    run_chunk_fn: Callable[[List[Any]], Dict[str, Any]],
-    mark_blocked_fn: Callable[[Any, str], None],
+def _run_with_one_half_split(
+    items: List[Any],
+    try_fn: Callable[[List[Any]], Any],
     stop_check: Optional[Callable[[], bool]] = None,
 ) -> Dict[str, Any]:
     """
-    배치 호출 중 정책/안전 차단(prohibited_content/SAFETY)이 발생하면 재귀 이진 분할로
-    정상 문장은 모두 살리고 문제 문장 1건만 safety_blocked(applied=-1)로 영구 격리합니다.
+    단 1회만 반씩 쪼개기(One-Time Safety Split)를 수행합니다.
+    - 1차 호출에서 안전/정책 차단(prohibited_content/SAFETY) 발생 시 len(items) >= 2면 딱 1번만 반으로 쪼개 실행합니다.
+    - 반쪽이 실패하더라도 절대 추가 분할하지 않고 실패 결과를 반환해 원본 대기열에 다시 거치하고 다음 묶음으로 넘어가게 합니다.
+    """
+    if not items:
+        return {"calls": 0, "outcomes": []}
+
+    def _attempt(sub: List[Any]) -> Tuple[bool, Any, Optional[str]]:
+        if stop_check and stop_check():
+            raise DecisionApiError("사용자에 의해 작업이 취소되었습니다.", status_code=499)
+        try:
+            return True, try_fn(sub), None
+        except DecisionApiError as err:
+            if not err.is_safety_blocked:
+                raise
+            return False, None, str(err)
+
+    ok, res, err = _attempt(items)
+    if ok:
+        return {"calls": 1, "outcomes": [(True, items, res, None)]}
+
+    if len(items) <= 1:
+        return {"calls": 1, "outcomes": [(False, items, None, err)]}
+
+    mid = len(items) // 2
+    left, right = items[:mid], items[mid:]
+    l_ok, l_res, l_err = _attempt(left)
+    r_ok, r_res, r_err = _attempt(right)
+    return {
+        "calls": 3,
+        "outcomes": [
+            (l_ok, left, l_res, l_err),
+            (r_ok, right, r_res, r_err),
+        ],
+    }
+
+
+def _execute_batch_with_single_safety_split(
+    batch: List[Any],
+    run_chunk_fn: Callable[[List[Any]], Dict[str, Any]],
+    defer_items_fn: Callable[[List[Any], str], None],
+    stop_check: Optional[Callable[[], bool]] = None,
+) -> Dict[str, Any]:
+    """
+    다건 항목 배치 모듈용 1회 반분할 실행기.
+    차단 시 딱 1번만 반으로 쪼개 실행하고, 실패한 반쪽(또는 양쪽 모두)은 추가 분할 없이 대기에 거치합니다.
     """
     if not batch:
-        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "exhausted": False}
-    if stop_check and stop_check():
-        raise DecisionApiError("사용자에 의해 작업이 취소되었습니다.", status_code=499)
+        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "deferred": 0, "exhausted": False}
 
-    try:
-        return run_chunk_fn(batch)
-    except DecisionApiError as err:
-        if not err.is_safety_blocked:
-            raise
-        if len(batch) == 1:
-            mark_blocked_fn(batch[0], str(err))
-            return {"calls": 1, "items": 1, "hits": 0, "applied": 0, "exhausted": False}
+    split_res = _run_with_one_half_split(batch, run_chunk_fn, stop_check)
+    total_items = 0
+    total_hits = 0
+    total_applied = 0
+    total_deferred = 0
 
-        mid = len(batch) // 2
-        left_res = _execute_with_safety_split(batch[:mid], run_chunk_fn, mark_blocked_fn, stop_check)
-        right_res = _execute_with_safety_split(batch[mid:], run_chunk_fn, mark_blocked_fn, stop_check)
+    for ok, sub_items, res, err_msg in split_res["outcomes"]:
+        if ok and isinstance(res, dict):
+            total_items += int(res.get("items", 0))
+            total_hits += int(res.get("hits", 0))
+            total_applied += int(res.get("applied", 0))
+        else:
+            defer_items_fn(sub_items, err_msg or "safety_blocked")
+            total_deferred += len(sub_items)
+
+    return {
+        "calls": split_res["calls"],
+        "items": total_items,
+        "hits": total_hits,
+        "applied": total_applied,
+        "deferred": total_deferred,
+        "exhausted": False,
+    }
+
+
+def _execute_context_with_single_safety_split(
+    fragments: List[Any],
+    call_chunk_fn: Callable[[List[Any]], Any],
+    defer_entity_fn: Callable[[str], None],
+    stop_check: Optional[Callable[[], bool]] = None,
+) -> Dict[str, Any]:
+    """
+    단일 엔티티(회차/작품/삽화)의 문맥 조각용 1회 반분할 실행기.
+    차단 시 문맥 조각을 딱 1번만 반으로 쪼개 시도하고, 쪼갠 두 묶음 모두 실패하면
+    추가 분할 없이 대기에 다시 거치(defer_entity_fn)하고 다음 대상으로 넘깁니다.
+    """
+    split_res = _run_with_one_half_split(fragments, call_chunk_fn, stop_check)
+    ok_results = [res for ok, _, res, _ in split_res["outcomes"] if ok]
+    if not ok_results:
+        last_err = next(
+            (err_msg for ok, _, _, err_msg in reversed(split_res["outcomes"]) if not ok and err_msg),
+            "safety_blocked",
+        )
+        defer_entity_fn(last_err)
         return {
-            "calls": 1 + left_res["calls"] + right_res["calls"],
-            "items": left_res["items"] + right_res["items"],
-            "hits": left_res["hits"] + right_res["hits"],
-            "applied": left_res["applied"] + right_res["applied"],
-            "exhausted": False,
+            "calls": split_res["calls"],
+            "results": [],
+            "deferred": True,
+            "had_partial_block": False,
         }
+
+    return {
+        "calls": split_res["calls"],
+        "results": ok_results,
+        "deferred": False,
+        "had_partial_block": len(split_res["outcomes"]) > len(ok_results),
+    }
 
 
 def _step_ai_review_triage(
@@ -639,20 +756,20 @@ def _step_ai_review_triage(
     *,
     auto_apply: bool = False,
     stop_check: Optional[Callable[[], bool]] = None,
+    skip_keys: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
+    skip_set = skip_keys if skip_keys is not None else set()
     excluded_folders = _get_excluded_decision_folders(db)
-    evaluated_ids = _get_evaluated_id_set(db, "ai_review_triage", "queue:")
-    q = (
-        db.query(AiReviewQueue, Translation.folderName, Translation.url)
-        .outerjoin(Translation, AiReviewQueue.translation_id == Translation.id)
-        .filter(AiReviewQueue.status == "pending_review")
+    excluded_ids = _get_evaluated_id_set(db, "ai_review_triage", "queue:") | _extract_prefixed_ids(skip_set, "queue:")
+    rows = _fetch_pending_queue_batch(
+        db,
+        status="pending_review",
+        excluded_folders=excluded_folders,
+        excluded_ids=excluded_ids,
+        limit=30,
     )
-    q = _apply_safe_translation_filter(q, excluded_folders)
-    if evaluated_ids:
-        q = q.filter(AiReviewQueue.id.notin_(evaluated_ids))
-    rows = q.order_by(AiReviewQueue.id.asc()).limit(30).all()
     if not rows:
-        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "exhausted": True}
+        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "deferred": 0, "exhausted": True}
 
     def _run_chunk(sub_rows):
         lines = [
@@ -729,28 +846,14 @@ def _step_ai_review_triage(
         db.commit()
         return {"calls": 1, "items": len(sub_rows), "hits": hits, "applied": applied_cnt, "exhausted": False}
 
-    def _mark_blocked(single_row, err_msg: str):
-        q_item, folder_name, url = single_row
-        _upsert_evaluation(
-            db,
-            module_key="ai_review_triage",
-            entity_key=f"queue:{q_item.id}",
-            folder_name=folder_name,
-            target_url=url,
-            verdict="safety_blocked",
-            confidence=1.0,
-            score=None,
-            applied=-1,
-            payload={
-                "queue_id": q_item.id,
-                "translation_id": q_item.translation_id,
-                "original_text": q_item.original_text,
-                "error": err_msg[:300],
-            },
+    def _defer_rows(failed_rows, err_msg: str):
+        for q_item, _, _ in failed_rows:
+            skip_set.add(f"queue:{q_item.id}")
+        logger.info(
+            f"[DecisionSplit] ai_review_triage {len(failed_rows)}건 정책 차단으로 대기 거치 및 다음 묶음 이동 ({err_msg[:120]})"
         )
-        db.commit()
 
-    return _execute_with_safety_split(rows, _run_chunk, _mark_blocked, stop_check)
+    return _execute_batch_with_single_safety_split(rows, _run_chunk, _defer_rows, stop_check)
 
 
 def _step_separator_detect(
@@ -758,7 +861,9 @@ def _step_separator_detect(
     *,
     auto_apply: bool = False,
     stop_check: Optional[Callable[[], bool]] = None,
+    skip_keys: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
+    skip_set = skip_keys if skip_keys is not None else set()
     normal_books = _get_normal_books(db)
     sep_configured = {r[0] for r in db.query(NovelSeparatorSetting.novel_title).all() if r[0]}
     sep_evaluated = {
@@ -767,9 +872,12 @@ def _step_separator_detect(
         .filter(DecisionEvaluation.module_key == "separator_detect", DecisionEvaluation.folder_name.isnot(None))
         .all()
     }
-    target_book = next((b for b in normal_books if b not in sep_configured and b not in sep_evaluated), None)
+    target_book = next(
+        (b for b in normal_books if b not in sep_configured and b not in sep_evaluated and f"book:{b}" not in skip_set),
+        None,
+    )
     if not target_book:
-        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "exhausted": True}
+        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "deferred": 0, "exhausted": True}
 
     ep_rows = (
         db.query(Translation.url)
@@ -780,27 +888,7 @@ def _step_separator_detect(
         .all()
     )
     ep_urls = [r[0] for r in ep_rows if r[0]][:2]
-    if not ep_urls:
-        _upsert_evaluation(
-            db,
-            module_key="separator_detect",
-            entity_key=f"book:{target_book}",
-            folder_name=target_book,
-            target_url=None,
-            verdict="no_eligible_episode",
-            confidence=1.0,
-            score=None,
-            applied=-1,
-            payload={"detected_separators": []},
-        )
-        db.commit()
-        return {"calls": 0, "items": 1, "hits": 0, "applied": 0, "exhausted": False}
-
-    slice_lines: List[str] = [f"소설 '{target_book}'의 대표 회차 상단·하단 문단입니다. 본문과 작가 머리말/후기를 구분하는 경계 문단을 찾으세요."]
-    top_criteria: Dict[str, str] = {"NONE": "머리말 구분선 없음"}
-    bot_criteria: Dict[str, str] = {"NONE": "후기 구분선 없음"}
-    key_to_text: Dict[str, str] = {}
-
+    para_fragments: List[Dict[str, Any]] = []
     for ep_idx, ep_url in enumerate(ep_urls, start=1):
         paras = (
             db.query(Translation)
@@ -817,52 +905,87 @@ def _step_separator_detect(
         else:
             top_slice = paras[:15]
             bot_slice = paras[max(15, len(paras) - 25):]
-        slice_lines.append(f"\n=== 회차 {ep_idx} 상단 ===")
         for idx, p in enumerate(top_slice, start=1):
             txt = (p.original or "").strip()
-            if not txt:
-                continue
-            k = f"T{ep_idx}_{idx}"
-            slice_lines.append(f"[{k}] {txt[:140]}")
-            if len(txt) <= 45 and len(top_criteria) < 40:
-                top_criteria[k] = txt[:45]
-                key_to_text[k] = txt
-
-        slice_lines.append(f"\n=== 회차 {ep_idx} 하단 ===")
+            if txt:
+                para_fragments.append({
+                    "section": f"회차 {ep_idx} 상단",
+                    "key": f"T{ep_idx}_{idx}",
+                    "text": txt,
+                    "is_top": True,
+                })
         for idx, p in enumerate(bot_slice, start=1):
             txt = (p.original or "").strip()
-            if not txt:
-                continue
-            k = f"B{ep_idx}_{idx}"
+            if txt:
+                para_fragments.append({
+                    "section": f"회차 {ep_idx} 하단",
+                    "key": f"B{ep_idx}_{idx}",
+                    "text": txt,
+                    "is_top": False,
+                })
+
+    if not ep_urls or not para_fragments:
+        _upsert_evaluation(
+            db,
+            module_key="separator_detect",
+            entity_key=f"book:{target_book}",
+            folder_name=target_book,
+            target_url=ep_urls[0] if ep_urls else None,
+            verdict="no_eligible_episode",
+            confidence=1.0,
+            score=None,
+            applied=-1,
+            payload={"detected_separators": []},
+        )
+        db.commit()
+        return {"calls": 0, "items": 1, "hits": 0, "applied": 0, "deferred": 0, "exhausted": False}
+
+    def _call_sep_chunk(sub_frags: List[Dict[str, Any]]) -> Tuple[List[str], List[float], Any, Any]:
+        slice_lines: List[str] = [f"소설 '{target_book}'의 대표 회차 상단·하단 문단입니다. 본문과 작가 머리말/후기를 구분하는 경계 문단을 찾으세요."]
+        top_criteria: Dict[str, str] = {"NONE": "머리말 구분선 없음"}
+        bot_criteria: Dict[str, str] = {"NONE": "후기 구분선 없음"}
+        key_to_text: Dict[str, str] = {}
+        last_section: Optional[str] = None
+
+        for frag in sub_frags:
+            if frag["section"] != last_section:
+                slice_lines.append(f"\n=== {frag['section']} ===")
+                last_section = frag["section"]
+            k = frag["key"]
+            txt = frag["text"]
             slice_lines.append(f"[{k}] {txt[:140]}")
-            if len(txt) <= 45 and len(bot_criteria) < 60:
-                bot_criteria[k] = txt[:45]
-                key_to_text[k] = txt
+            if frag["is_top"]:
+                if len(txt) <= 45 and len(top_criteria) < 40:
+                    top_criteria[k] = txt[:45]
+                    key_to_text[k] = txt
+            else:
+                if len(txt) <= 45 and len(bot_criteria) < 60:
+                    bot_criteria[k] = txt[:45]
+                    key_to_text[k] = txt
 
-    questions: Dict[str, Dict[str, Any]] = {
-        "has_preface": {
-            "type": "noul",
-            "instructions": "회차 본문 시작 전에 작가 머리말/공지/인사말 영역이 있습니까?",
-        },
-        "has_afterword": {
-            "type": "noul",
-            "instructions": "회차 본문 종료 후에 작가 후기/감사인사/홍보/공지 영역이 있습니까?",
-        },
-    }
-    if len(top_criteria) > 1:
-        questions["preface_sep"] = {
-            "type": "choice",
-            "instructions": "머리말과 본문을 가르는 경계 구분선 문단 키를 고르세요(없으면 NONE).",
-            "criteria": top_criteria,
+        questions: Dict[str, Dict[str, Any]] = {
+            "has_preface": {
+                "type": "noul",
+                "instructions": "회차 본문 시작 전에 작가 머리말/공지/인사말 영역이 있습니까?",
+            },
+            "has_afterword": {
+                "type": "noul",
+                "instructions": "회차 본문 종료 후에 작가 후기/감사인사/홍보/공지 영역이 있습니까?",
+            },
         }
-    if len(bot_criteria) > 1:
-        questions["afterword_sep"] = {
-            "type": "choice",
-            "instructions": "본문과 작가 후기를 가르는 경계 구분선 문단 키를 고르세요(없으면 NONE).",
-            "criteria": bot_criteria,
-        }
+        if len(top_criteria) > 1:
+            questions["preface_sep"] = {
+                "type": "choice",
+                "instructions": "머리말과 본문을 가르는 경계 구분선 문단 키를 고르세요(없으면 NONE).",
+                "criteria": top_criteria,
+            }
+        if len(bot_criteria) > 1:
+            questions["afterword_sep"] = {
+                "type": "choice",
+                "instructions": "본문과 작가 후기를 가르는 경계 구분선 문단 키를 고르세요(없으면 NONE).",
+                "criteria": bot_criteria,
+            }
 
-    try:
         res = call_decisions_api(
             "\n".join(slice_lines),
             questions,
@@ -877,39 +1000,48 @@ def _step_separator_detect(
             else 0,
             stop_check=stop_check,
         )
-    except DecisionApiError as e:
-        if e.is_safety_blocked:
-            _upsert_evaluation(
-                db,
-                module_key="separator_detect",
-                entity_key=f"book:{target_book}",
-                folder_name=target_book,
-                target_url=ep_urls[0],
-                verdict="safety_blocked",
-                confidence=1.0,
-                score=None,
-                applied=-1,
-                payload={"detected_separators": [], "error": str(e)[:300]},
-            )
-            db.commit()
-            return {"calls": 1, "items": 1, "hits": 0, "applied": 0, "exhausted": False}
-        raise
+        answers = res.get("answers") or {}
+        part_detected: List[str] = []
+        part_confs: List[float] = []
+        for qname in ("preface_sep", "afterword_sep"):
+            a = answers.get(qname) or {}
+            chosen = a.get("choice")
+            c_val = float(a.get("confidence") or 0.0)
+            if chosen and chosen != "NONE" and chosen in key_to_text:
+                sep_txt = key_to_text[chosen].strip()
+                if sep_txt and sep_txt not in DEFAULT_GLOBAL_SEPARATORS and sep_txt not in part_detected:
+                    part_detected.append(sep_txt)
+                    part_confs.append(c_val)
+        pref_prob = (answers.get("has_preface") or {}).get("noul")
+        aft_prob = (answers.get("has_afterword") or {}).get("noul")
+        if not part_confs:
+            part_confs.append(float((answers.get("has_afterword") or {}).get("confidence") or 0.8))
+        return part_detected, part_confs, pref_prob, aft_prob
 
-    answers = res.get("answers") or {}
+    def _defer_book(err_msg: str):
+        skip_set.add(f"book:{target_book}")
+        logger.info(f"[DecisionSplit] separator_detect '{target_book}' 차단으로 대기 거치 및 다음 작품 이동 ({err_msg[:120]})")
+
+    split_out = _execute_context_with_single_safety_split(para_fragments, _call_sep_chunk, _defer_book, stop_check)
+    if split_out["deferred"]:
+        return {"calls": split_out["calls"], "items": 0, "hits": 0, "applied": 0, "deferred": 1, "exhausted": False}
+
     detected: List[str] = []
     confs: List[float] = []
-    for qname in ("preface_sep", "afterword_sep"):
-        a = answers.get(qname) or {}
-        chosen = a.get("choice")
-        c_val = float(a.get("confidence") or 0.0)
-        if chosen and chosen != "NONE" and chosen in key_to_text:
-            sep_txt = key_to_text[chosen].strip()
-            if sep_txt and sep_txt not in DEFAULT_GLOBAL_SEPARATORS and sep_txt not in detected:
+    has_pref_vals: List[float] = []
+    has_aft_vals: List[float] = []
+    for part_det, part_confs, pref_p, aft_p in split_out["results"]:
+        for sep_txt in part_det:
+            if sep_txt not in detected:
                 detected.append(sep_txt)
-                confs.append(c_val)
+        confs.extend(part_confs)
+        if pref_p is not None:
+            has_pref_vals.append(float(pref_p))
+        if aft_p is not None:
+            has_aft_vals.append(float(aft_p))
 
     verdict = "detected" if detected else "none_detected"
-    best_conf = max(confs) if confs else float((answers.get("has_afterword") or {}).get("confidence") or 0.8)
+    best_conf = max(confs) if confs else 0.8
     ev = _upsert_evaluation(
         db,
         module_key="separator_detect",
@@ -922,9 +1054,10 @@ def _step_separator_detect(
         applied=0 if detected else 1,
         payload={
             "detected_separators": detected,
-            "has_preface_prob": (answers.get("has_preface") or {}).get("noul"),
-            "has_afterword_prob": (answers.get("has_afterword") or {}).get("noul"),
+            "has_preface_prob": max(has_pref_vals) if has_pref_vals else None,
+            "has_afterword_prob": max(has_aft_vals) if has_aft_vals else None,
             "sample_urls": ep_urls,
+            "partial_safety_skipped": split_out["had_partial_block"],
         },
     )
     applied_cnt = 0
@@ -934,7 +1067,7 @@ def _step_separator_detect(
             applied_cnt = 1
 
     db.commit()
-    return {"calls": 1, "items": 1, "hits": len(detected), "applied": applied_cnt, "exhausted": False}
+    return {"calls": split_out["calls"], "items": 1, "hits": len(detected), "applied": applied_cnt, "deferred": 0, "exhausted": False}
 
 
 def _step_semantic_audit(
@@ -942,7 +1075,9 @@ def _step_semantic_audit(
     *,
     auto_apply: bool = False,
     stop_check: Optional[Callable[[], bool]] = None,
+    skip_keys: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
+    skip_set = skip_keys if skip_keys is not None else set()
     normal_books = _get_normal_books(db)
     audited_urls = {
         ek[3:]
@@ -966,14 +1101,14 @@ def _step_semantic_audit(
             .all()
         )
         for ep_url, ep_title in ep_rows:
-            if ep_url and ep_url not in audited_urls:
+            if ep_url and ep_url not in audited_urls and f"ep:{ep_url}" not in skip_set:
                 target = (ep_url, book, ep_title)
                 break
         if target:
             break
 
     if not target:
-        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "exhausted": True}
+        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "deferred": 0, "exhausted": True}
 
     ep_url, folder_name, ep_title = target
     paras = (
@@ -1006,69 +1141,67 @@ def _step_semantic_audit(
         )
         db.commit()
         invalidate_overview_cache()
-        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "exhausted": False}
+        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "deferred": 0, "exhausted": False}
 
-    lines = [
-        f"일본어 웹소설 '{folder_name}' ({ep_title or ep_url}) 문단별 원문↔한국어 번역문 대조 목록입니다.",
-        "",
-    ]
-    questions: Dict[str, Dict[str, Any]] = {}
-    by_qkey: Dict[str, Translation] = {}
-    for p in auditable:
-        qkey = f"p_{p.id}"
-        lines.append(f"[#{p.id}] {(p.original or '')[:260]} => {(p.translated or '')[:260]}")
-        questions[qkey] = {
-            "type": "noul",
-            "instructions": f"#{p.id}: 원문 대비 심각한 오역·누락·환각·거절 오류입니까?",
-        }
-        by_qkey[qkey] = p
+    def _call_audit_chunk(sub_paras: List[Translation]) -> Tuple[List[Dict[str, Any]], float, int]:
+        lines = [
+            f"일본어 웹소설 '{folder_name}' ({ep_title or ep_url}) 문단별 원문↔한국어 번역문 대조 목록입니다.",
+            "",
+        ]
+        questions: Dict[str, Dict[str, Any]] = {}
+        by_qkey: Dict[str, Translation] = {}
+        for p in sub_paras:
+            qkey = f"p_{p.id}"
+            lines.append(f"[#{p.id}] {(p.original or '')[:260]} => {(p.translated or '')[:260]}")
+            questions[qkey] = {
+                "type": "noul",
+                "instructions": f"#{p.id}: 원문 대비 심각한 오역·누락·환각·거절 오류입니까?",
+            }
+            by_qkey[qkey] = p
 
-    try:
         res = call_decisions_api(
             "\n".join(lines),
             questions,
             module_key="semantic_audit",
-            target_label=f"회차 감사: {folder_name} / {(ep_title or ep_url)[:60]}",
-            items_processed=len(auditable),
+            target_label=f"회차 감사: {folder_name} / {(ep_title or ep_url)[:60]} ({len(sub_paras)}문단)",
+            items_processed=len(sub_paras),
             hits_counter=lambda ans: sum(
                 1 for v in ans.values() if isinstance(v, dict) and float(v.get("noul") or 0.0) >= 0.85
             ),
             stop_check=stop_check,
         )
-    except DecisionApiError as e:
-        if e.is_safety_blocked:
-            _upsert_evaluation(
-                db,
-                module_key="semantic_audit",
-                entity_key=f"ep:{ep_url}",
-                folder_name=folder_name,
-                target_url=ep_url,
-                verdict="safety_blocked",
-                confidence=1.0,
-                score=None,
-                applied=-1,
-                payload={"error": str(e), "episode_title": ep_title},
-            )
-            db.commit()
-            invalidate_overview_cache()
-            return {"calls": 1, "items": len(auditable), "hits": 0, "applied": 0, "exhausted": False}
-        raise
+        answers = res.get("answers") or {}
+        part_flagged: List[Dict[str, Any]] = []
+        part_max_prob = 0.0
+        for qkey, p in by_qkey.items():
+            ans = answers.get(qkey) or {}
+            prob = float(ans.get("noul") or 0.0)
+            part_max_prob = max(part_max_prob, prob)
+            if prob >= 0.85:
+                part_flagged.append({
+                    "translation_id": p.id,
+                    "pid": p.pid,
+                    "prob": round(prob, 3),
+                    "original": p.original,
+                    "translated": p.translated,
+                })
+        return part_flagged, part_max_prob, len(sub_paras)
 
-    answers = res.get("answers") or {}
+    def _defer_ep(err_msg: str):
+        skip_set.add(f"ep:{ep_url}")
+        logger.info(f"[DecisionSplit] semantic_audit '{ep_url}' 차단으로 대기 거치 및 다음 회차 이동 ({err_msg[:120]})")
+
+    split_out = _execute_context_with_single_safety_split(auditable, _call_audit_chunk, _defer_ep, stop_check)
+    if split_out["deferred"]:
+        return {"calls": split_out["calls"], "items": 0, "hits": 0, "applied": 0, "deferred": 1, "exhausted": False}
+
     flagged: List[Dict[str, Any]] = []
     max_prob = 0.0
-    for qkey, p in by_qkey.items():
-        ans = answers.get(qkey) or {}
-        prob = float(ans.get("noul") or 0.0)
-        max_prob = max(max_prob, prob)
-        if prob >= 0.85:
-            flagged.append({
-                "translation_id": p.id,
-                "pid": p.pid,
-                "prob": round(prob, 3),
-                "original": p.original,
-                "translated": p.translated,
-            })
+    total_checked = 0
+    for part_flagged, part_max, part_len in split_out["results"]:
+        flagged.extend(part_flagged)
+        max_prob = max(max_prob, part_max)
+        total_checked += part_len
 
     verdict = "mistranslated" if flagged else "clean"
     ev = _upsert_evaluation(
@@ -1083,8 +1216,9 @@ def _step_semantic_audit(
         applied=0 if flagged else 1,
         payload={
             "episode_title": ep_title,
-            "checked_count": len(auditable),
+            "checked_count": total_checked,
             "flagged": flagged,
+            "partial_safety_skipped": split_out["had_partial_block"],
         },
     )
     applied_cnt = 0
@@ -1095,7 +1229,7 @@ def _step_semantic_audit(
 
     db.commit()
     invalidate_overview_cache()
-    return {"calls": 1, "items": len(auditable), "hits": len(flagged), "applied": applied_cnt, "exhausted": False}
+    return {"calls": split_out["calls"], "items": total_checked, "hits": len(flagged), "applied": applied_cnt, "deferred": 0, "exhausted": False}
 
 
 def _step_reretranslate_routing(
@@ -1103,20 +1237,20 @@ def _step_reretranslate_routing(
     *,
     auto_apply: bool = False,
     stop_check: Optional[Callable[[], bool]] = None,
+    skip_keys: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
+    skip_set = skip_keys if skip_keys is not None else set()
     excluded_folders = _get_excluded_decision_folders(db)
-    evaluated_ids = _get_evaluated_id_set(db, "reretranslate_routing", "reret:")
-    q = (
-        db.query(AiReviewQueue, Translation.folderName, Translation.url)
-        .outerjoin(Translation, AiReviewQueue.translation_id == Translation.id)
-        .filter(AiReviewQueue.status == "pending_reretranslate")
+    excluded_ids = _get_evaluated_id_set(db, "reretranslate_routing", "reret:") | _extract_prefixed_ids(skip_set, "reret:")
+    rows = _fetch_pending_queue_batch(
+        db,
+        status="pending_reretranslate",
+        excluded_folders=excluded_folders,
+        excluded_ids=excluded_ids,
+        limit=40,
     )
-    q = _apply_safe_translation_filter(q, excluded_folders)
-    if evaluated_ids:
-        q = q.filter(AiReviewQueue.id.notin_(evaluated_ids))
-    rows = q.order_by(AiReviewQueue.id.asc()).limit(40).all()
     if not rows:
-        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "exhausted": True}
+        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "deferred": 0, "exhausted": True}
 
     def _run_chunk(sub_rows):
         lines = ["거절된 일본어 문장을 재번역할 때 필요한 모델 등급을 난이도 기준으로 선택하세요.", ""]
@@ -1171,23 +1305,14 @@ def _step_reretranslate_routing(
         db.commit()
         return {"calls": 1, "items": len(sub_rows), "hits": len(sub_rows), "applied": len(sub_rows) if auto_apply else 0, "exhausted": False}
 
-    def _mark_blocked(single_row, err_msg: str):
-        q_item, folder_name, url = single_row
-        _upsert_evaluation(
-            db,
-            module_key="reretranslate_routing",
-            entity_key=f"reret:{q_item.id}",
-            folder_name=folder_name,
-            target_url=url,
-            verdict="safety_blocked",
-            confidence=1.0,
-            score=None,
-            applied=-1,
-            payload={"queue_id": q_item.id, "original_text": q_item.original_text, "error": err_msg[:300]},
+    def _defer_rows(failed_rows, err_msg: str):
+        for q_item, _, _ in failed_rows:
+            skip_set.add(f"reret:{q_item.id}")
+        logger.info(
+            f"[DecisionSplit] reretranslate_routing {len(failed_rows)}건 정책 차단으로 대기 거치 및 다음 묶음 이동 ({err_msg[:120]})"
         )
-        db.commit()
 
-    return _execute_with_safety_split(rows, _run_chunk, _mark_blocked, stop_check)
+    return _execute_batch_with_single_safety_split(rows, _run_chunk, _defer_rows, stop_check)
 
 
 def _step_character_disambig(
@@ -1195,7 +1320,9 @@ def _step_character_disambig(
     *,
     auto_apply: bool = False,
     stop_check: Optional[Callable[[], bool]] = None,
+    skip_keys: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
+    skip_set = skip_keys if skip_keys is not None else set()
     normal_books_set = set(_get_normal_books(db))
     all_rules = load_character_rules()
     evaluated_keys = {
@@ -1224,7 +1351,7 @@ def _step_character_disambig(
             )
             for row in rows:
                 ek = f"char:{row.id}:{src}"
-                if ek in evaluated_keys:
+                if ek in evaluated_keys or ek in skip_set:
                     continue
                 is_miss, _, _ = check_rule_missing_status(row.original or "", row.translated or "", rule)
                 if is_miss:
@@ -1243,7 +1370,7 @@ def _step_character_disambig(
             break
 
     if not candidates:
-        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "exhausted": True}
+        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "deferred": 0, "exhausted": True}
 
     def _run_chunk(sub_cands):
         lines = ["일본어 원문의 한자/단어가 실제 등장인물·고유명사로 쓰였는지(예) 아니면 일반 단어(아니오)인지 판별하세요.", ""]
@@ -1305,23 +1432,14 @@ def _step_character_disambig(
         db.commit()
         return {"calls": 1, "items": len(sub_cands), "hits": hits, "applied": len(sub_cands) if auto_apply else 0, "exhausted": False}
 
-    def _mark_blocked(c, err_msg: str):
-        row = c["row"]
-        _upsert_evaluation(
-            db,
-            module_key="character_disambig",
-            entity_key=c["entity_key"],
-            folder_name=row.folderName,
-            target_url=row.url,
-            verdict="safety_blocked",
-            confidence=1.0,
-            score=None,
-            applied=-1,
-            payload={"translation_id": row.id, "source": c["source"], "error": err_msg[:300]},
+    def _defer_candidates(failed_cands, err_msg: str):
+        for c in failed_cands:
+            skip_set.add(c["entity_key"])
+        logger.info(
+            f"[DecisionSplit] character_disambig {len(failed_cands)}건 정책 차단으로 대기 거치 및 다음 묶음 이동 ({err_msg[:120]})"
         )
-        db.commit()
 
-    return _execute_with_safety_split(candidates, _run_chunk, _mark_blocked, stop_check)
+    return _execute_batch_with_single_safety_split(candidates, _run_chunk, _defer_candidates, stop_check)
 
 
 def _step_book_tagging(
@@ -1329,7 +1447,9 @@ def _step_book_tagging(
     *,
     auto_apply: bool = False,
     stop_check: Optional[Callable[[], bool]] = None,
+    skip_keys: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
+    skip_set = skip_keys if skip_keys is not None else set()
     normal_books = _get_normal_books(db)
     tagged_books = {r[0] for r in db.query(BookTag.book_folderName).distinct().all() if r[0]}
     evaluated_books = {
@@ -1338,9 +1458,12 @@ def _step_book_tagging(
         .filter(DecisionEvaluation.module_key == "book_tagging", DecisionEvaluation.folder_name.isnot(None))
         .all()
     }
-    target_book = next((b for b in normal_books if b not in tagged_books and b not in evaluated_books), None)
+    target_book = next(
+        (b for b in normal_books if b not in tagged_books and b not in evaluated_books and f"book:{b}" not in skip_set),
+        None,
+    )
     if not target_book:
-        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "exhausted": True}
+        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "deferred": 0, "exhausted": True}
 
     act = db.query(BookActivity).filter(BookActivity.folderName == target_book).first()
     summary_text = (act.summary or "").strip() if act else ""
@@ -1351,28 +1474,30 @@ def _step_book_tagging(
         .limit(25)
         .all()
     )
-    context_lines = [f"작품명: {target_book}"]
+    context_blocks: List[str] = []
     if summary_text:
-        context_lines.append(f"줄거리: {summary_text[:1000]}")
+        context_blocks.append(f"줄거리: {summary_text[:1000]}")
     for r in opening_rows:
         txt = (r.translated or r.original or "").strip()
         if txt:
-            context_lines.append(txt[:200])
+            context_blocks.append(txt[:200])
+    if not context_blocks:
+        context_blocks = [f"작품명: {target_book}"]
 
     existing_tag_names = [r[0] for r in db.query(Tag.name).all() if r[0]]
     candidate_tags = list(dict.fromkeys(existing_tag_names + STANDARD_NOVEL_TAGS))[:50]
 
-    questions = {
-        f"tag_{i}": {
-            "type": "noul",
-            "instructions": f"이 작품의 핵심 장르 또는 주요 소재로 '{tname}' 태그가 적합합니까?",
+    def _call_tagging_chunk(sub_blocks: List[str]) -> Tuple[Dict[str, float], float]:
+        questions = {
+            f"tag_{i}": {
+                "type": "noul",
+                "instructions": f"이 작품의 핵심 장르 또는 주요 소재로 '{tname}' 태그가 적합합니까?",
+            }
+            for i, tname in enumerate(candidate_tags)
         }
-        for i, tname in enumerate(candidate_tags)
-    }
-
-    try:
+        payload_lines = [f"작품명: {target_book}"] + sub_blocks
         res = call_decisions_api(
-            "\n".join(context_lines)[:5000],
+            "\n".join(payload_lines)[:5000],
             questions,
             module_key="book_tagging",
             target_label=f"도서 태깅: {target_book}",
@@ -1382,30 +1507,30 @@ def _step_book_tagging(
             ),
             stop_check=stop_check,
         )
-    except DecisionApiError as e:
-        if e.is_safety_blocked:
-            _upsert_evaluation(
-                db,
-                module_key="book_tagging",
-                entity_key=f"book:{target_book}",
-                folder_name=target_book,
-                target_url=None,
-                verdict="safety_blocked",
-                confidence=1.0,
-                score=None,
-                applied=-1,
-                payload={"recommended_tags": [], "error": str(e)[:300]},
-            )
-            db.commit()
-            return {"calls": 1, "items": 1, "hits": 0, "applied": 0, "exhausted": False}
-        raise
-    answers = res.get("answers") or {}
-    scored_tags: List[Tuple[str, float]] = []
-    for i, tname in enumerate(candidate_tags):
-        prob = float((answers.get(f"tag_{i}") or {}).get("noul") or 0.0)
-        if prob >= 0.72:
-            scored_tags.append((tname, prob))
-    scored_tags.sort(key=lambda x: x[1], reverse=True)
+        answers = res.get("answers") or {}
+        part_scores: Dict[str, float] = {}
+        part_max = 0.0
+        for i, tname in enumerate(candidate_tags):
+            prob = float((answers.get(f"tag_{i}") or {}).get("noul") or 0.0)
+            part_max = max(part_max, prob)
+            if prob >= 0.72:
+                part_scores[tname] = prob
+        return part_scores, part_max
+
+    def _defer_book(err_msg: str):
+        skip_set.add(f"book:{target_book}")
+        logger.info(f"[DecisionSplit] book_tagging '{target_book}' 차단으로 대기 거치 및 다음 작품 이동 ({err_msg[:120]})")
+
+    split_out = _execute_context_with_single_safety_split(context_blocks, _call_tagging_chunk, _defer_book, stop_check)
+    if split_out["deferred"]:
+        return {"calls": split_out["calls"], "items": 0, "hits": 0, "applied": 0, "deferred": 1, "exhausted": False}
+
+    merged_scores: Dict[str, float] = {}
+    for part_scores, _ in split_out["results"]:
+        for tname, prob in part_scores.items():
+            merged_scores[tname] = max(merged_scores.get(tname, 0.0), prob)
+
+    scored_tags = sorted(merged_scores.items(), key=lambda x: x[1], reverse=True)
     top_tags = [t for t, _ in scored_tags[:5]]
     top_conf = scored_tags[0][1] if scored_tags else 0.0
 
@@ -1422,6 +1547,7 @@ def _step_book_tagging(
         payload={
             "recommended_tags": top_tags,
             "tag_scores": {t: round(p, 3) for t, p in scored_tags[:8]},
+            "partial_safety_skipped": split_out["had_partial_block"],
         },
     )
     applied_cnt = 0
@@ -1431,7 +1557,7 @@ def _step_book_tagging(
             applied_cnt = 1
 
     db.commit()
-    return {"calls": 1, "items": 1, "hits": len(top_tags), "applied": applied_cnt, "exhausted": False}
+    return {"calls": split_out["calls"], "items": 1, "hits": len(top_tags), "applied": applied_cnt, "deferred": 0, "exhausted": False}
 
 
 def _step_illustration_match(
@@ -1439,7 +1565,9 @@ def _step_illustration_match(
     *,
     auto_apply: bool = False,
     stop_check: Optional[Callable[[], bool]] = None,
+    skip_keys: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
+    skip_set = skip_keys if skip_keys is not None else set()
     excluded = _get_excluded_decision_folders(db)
     evaluated_ids = {
         r[0]
@@ -1453,12 +1581,13 @@ def _step_illustration_match(
             it
             for it in illusts
             if f"illust:{it.id}" not in evaluated_ids
+            and f"illust:{it.id}" not in skip_set
             and it.book_name not in excluded
         ),
         None,
     )
     if not target_illu:
-        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "exhausted": True}
+        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "deferred": 0, "exhausted": True}
 
     img_path = os.path.join(settings.data_dir, "illustrations", target_illu.file_rel_path)
     if not os.path.isfile(img_path):
@@ -1475,7 +1604,7 @@ def _step_illustration_match(
             payload={"illustration_id": target_illu.id},
         )
         db.commit()
-        return {"calls": 0, "items": 1, "hits": 0, "applied": 0, "exhausted": False}
+        return {"calls": 0, "items": 1, "hits": 0, "applied": 0, "deferred": 0, "exhausted": False}
 
     paras = (
         db.query(Translation)
@@ -1484,35 +1613,41 @@ def _step_illustration_match(
         .limit(220)
         .all()
     )
-    criteria: Dict[str, str] = {"TOP": "회차 최상단(권두)", "END": "회차 최하단"}
-    text_lines = [f"작품: {target_illu.book_name} / 회차: {target_illu.chapter_title}", ""]
+    para_items: List[Tuple[str, str]] = []
     for idx, p in enumerate(paras, start=1):
         pid = (p.pid or f"P{idx}").strip()
         line_txt = (p.translated or p.original or "").strip()
-        if not line_txt:
-            continue
-        text_lines.append(f"[{pid}] {line_txt[:150]}")
-        if pid not in criteria and len(criteria) < 250:
-            criteria[pid] = line_txt[:50]
+        if line_txt:
+            para_items.append((pid, line_txt))
+    if not para_items:
+        para_items = [("__EMPTY__", "")]
 
     with open(img_path, "rb") as f:
         b64_data = base64.b64encode(f.read()).decode("ascii")
 
-    input_payload = {
-        "parts": [
-            {"inlineData": {"mimeType": target_illu.mime_type or "image/png", "data": b64_data}},
-            {"text": "\n".join(text_lines)},
-        ]
-    }
-    questions = {
-        "best_pid": {
-            "type": "choice",
-            "instructions": "첨부된 삽화를 본문 흐름상 어느 문단(pid) 직후에 배치하는 것이 가장 자연스럽습니까?",
-            "criteria": criteria,
-        }
-    }
+    def _call_illust_chunk(sub_para_items: List[Tuple[str, str]]) -> Tuple[str, float, Dict[str, Any]]:
+        criteria: Dict[str, str] = {"TOP": "회차 최상단(권두)", "END": "회차 최하단"}
+        text_lines = [f"작품: {target_illu.book_name} / 회차: {target_illu.chapter_title}", ""]
+        for pid, line_txt in sub_para_items:
+            if pid == "__EMPTY__":
+                continue
+            text_lines.append(f"[{pid}] {line_txt[:150]}")
+            if pid not in criteria and len(criteria) < 250:
+                criteria[pid] = line_txt[:50]
 
-    try:
+        input_payload = {
+            "parts": [
+                {"inlineData": {"mimeType": target_illu.mime_type or "image/png", "data": b64_data}},
+                {"text": "\n".join(text_lines)},
+            ]
+        }
+        questions = {
+            "best_pid": {
+                "type": "choice",
+                "instructions": "첨부된 삽화를 본문 흐름상 어느 문단(pid) 직후에 배치하는 것이 가장 자연스럽습니까?",
+                "criteria": criteria,
+            }
+        }
         res = call_decisions_api(
             input_payload,
             questions,
@@ -1522,27 +1657,20 @@ def _step_illustration_match(
             hits_counter=lambda ans: 1 if (ans.get("best_pid") or {}).get("choice") else 0,
             stop_check=stop_check,
         )
-    except DecisionApiError as e:
-        if e.is_safety_blocked:
-            _upsert_evaluation(
-                db,
-                module_key="illustration_match",
-                entity_key=f"illust:{target_illu.id}",
-                folder_name=target_illu.book_name,
-                target_url=target_illu.chapter_url,
-                verdict="safety_blocked",
-                confidence=1.0,
-                score=None,
-                applied=-1,
-                payload={"illustration_id": target_illu.id, "error": str(e)[:300]},
-            )
-            db.commit()
-            return {"calls": 1, "items": 1, "hits": 0, "applied": 0, "exhausted": False}
-        raise
-    ans = (res.get("answers") or {}).get("best_pid") or {}
-    rec_pid = str(ans.get("choice") or "END")
-    conf = float(ans.get("confidence") or 0.0)
+        ans = (res.get("answers") or {}).get("best_pid") or {}
+        return str(ans.get("choice") or "END"), float(ans.get("confidence") or 0.0), (ans.get("probabilities") or {})
 
+    def _defer_illust(err_msg: str):
+        skip_set.add(f"illust:{target_illu.id}")
+        logger.info(
+            f"[DecisionSplit] illustration_match #{target_illu.id} 차단으로 대기 거치 및 다음 삽화 이동 ({err_msg[:120]})"
+        )
+
+    split_out = _execute_context_with_single_safety_split(para_items, _call_illust_chunk, _defer_illust, stop_check)
+    if split_out["deferred"]:
+        return {"calls": split_out["calls"], "items": 0, "hits": 0, "applied": 0, "deferred": 1, "exhausted": False}
+
+    rec_pid, conf, probs = max(split_out["results"], key=lambda r: r[1])
     ev = _upsert_evaluation(
         db,
         module_key="illustration_match",
@@ -1557,7 +1685,8 @@ def _step_illustration_match(
             "illustration_id": target_illu.id,
             "current_after_pid": target_illu.after_pid,
             "recommended_pid": rec_pid,
-            "probabilities": ans.get("probabilities") or {},
+            "probabilities": probs,
+            "partial_safety_skipped": split_out["had_partial_block"],
         },
     )
     applied_cnt = 0
@@ -1567,7 +1696,7 @@ def _step_illustration_match(
             applied_cnt = 1
 
     db.commit()
-    return {"calls": 1, "items": 1, "hits": 1, "applied": applied_cnt, "exhausted": False}
+    return {"calls": split_out["calls"], "items": 1, "hits": 1, "applied": applied_cnt, "deferred": 0, "exhausted": False}
 
 
 STEP_RUNNERS = {
@@ -1591,13 +1720,17 @@ def run_decisions_sweep_bg(
 ) -> Dict[str, Any]:
     """
     백그라운드 워커: 효율 순위 1위부터(또는 지정 모듈 1개만) 남는 RPD 예산 내에서 순차 소진합니다.
+    안전 차단된 묶음은 1회 반분할 후에도 실패 시 대기에 거치하고 같은 작업 내 다음 묶음/대상으로 계속 넘어갑니다.
     """
     calls_made = 0
     total_items = 0
     total_hits = 0
     total_applied = 0
+    total_deferred = 0
     stop_reason = "completed"
     errored_modules: Set[str] = set()
+    exhausted_modules: Set[str] = set()
+    skip_keys_by_module: Dict[str, Set[str]] = {k: set() for k in STEP_RUNNERS}
 
     def _is_cancelled() -> bool:
         return bool(task_id and task_manager.is_cancelled(task_id))
@@ -1615,13 +1748,19 @@ def run_decisions_sweep_bg(
                 break
 
             if module_key:
-                ordered_keys = [module_key] if module_key not in errored_modules else []
+                ordered_keys = (
+                    [module_key]
+                    if module_key not in errored_modules and module_key not in exhausted_modules
+                    else []
+                )
             else:
                 ranked = get_ranked_modules_status(db)
                 ordered_keys = [
                     m["module_key"]
                     for m in ranked
-                    if m["pending_count"] > 0 and m["module_key"] not in errored_modules
+                    if m["pending_count"] > 0
+                    and m["module_key"] not in errored_modules
+                    and m["module_key"] not in exhausted_modules
                 ]
 
             if not ordered_keys:
@@ -1655,7 +1794,12 @@ def run_decisions_sweep_bg(
                     )
 
                 try:
-                    step_res = runner(db, auto_apply=auto_apply, stop_check=_is_cancelled)
+                    step_res = runner(
+                        db,
+                        auto_apply=auto_apply,
+                        stop_check=_is_cancelled,
+                        skip_keys=skip_keys_by_module[mkey],
+                    )
                 except DecisionApiError as api_err:
                     if api_err.is_rate_limit:
                         stop_reason = f"rate_limited_429: {api_err}"
@@ -1665,6 +1809,7 @@ def run_decisions_sweep_bg(
                             "total_items": total_items,
                             "total_hits": total_hits,
                             "total_applied": total_applied,
+                            "total_deferred": total_deferred,
                             "stop_reason": stop_reason,
                         }
                     if api_err.status_code == 499:
@@ -1674,6 +1819,7 @@ def run_decisions_sweep_bg(
                             "total_items": total_items,
                             "total_hits": total_hits,
                             "total_applied": total_applied,
+                            "total_deferred": total_deferred,
                             "stop_reason": stop_reason,
                         }
                     logger.warning(f"[DecisionSweep] 모듈 '{mkey}' 오류로 이번 실행에서 제외: {api_err}")
@@ -1684,6 +1830,10 @@ def run_decisions_sweep_bg(
                 total_items += int(step_res.get("items", 0))
                 total_hits += int(step_res.get("hits", 0))
                 total_applied += int(step_res.get("applied", 0))
+                total_deferred += int(step_res.get("deferred", 0))
+
+                if step_res.get("exhausted", False):
+                    exhausted_modules.add(mkey)
 
                 if step_res.get("calls", 0) > 0 or not step_res.get("exhausted", True):
                     progressed_in_round = True
@@ -1698,17 +1848,19 @@ def run_decisions_sweep_bg(
                 break
 
         if task_id:
+            defer_suffix = f" / {total_deferred}건 대기거치" if total_deferred else ""
             task_manager.report_progress(
                 task_id=task_id,
                 current=calls_made,
                 total=max_calls,
-                status_text=f"완료 ({stop_reason}) — {calls_made}호출 / {total_items}건 평가 / {total_hits}건 적중 / {total_applied}건 자동반영",
+                status_text=f"완료 ({stop_reason}) — {calls_made}호출 / {total_items}건 평가 / {total_hits}건 적중 / {total_applied}건 자동반영{defer_suffix}",
             )
         return {
             "calls_made": calls_made,
             "total_items": total_items,
             "total_hits": total_hits,
             "total_applied": total_applied,
+            "total_deferred": total_deferred,
             "stop_reason": stop_reason,
         }
     finally:
