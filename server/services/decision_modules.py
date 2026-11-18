@@ -10,7 +10,7 @@ import math
 import os
 import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 import server.database as sdb
@@ -123,10 +123,12 @@ MODULE_SPECS: Dict[str, Dict[str, Any]] = {
 
 # 빠른 상태 조회용 경량 TTL 캐시 (폴링 부하 방지)
 _NORMAL_EP_CACHE: Dict[str, Any] = {"ts": 0.0, "count": 0}
+_EXCLUDED_FOLDERS_CACHE: Dict[str, Any] = {"ts": 0.0, "folders": set()}
 
 
 def invalidate_overview_cache() -> None:
     _NORMAL_EP_CACHE["ts"] = 0.0
+    _EXCLUDED_FOLDERS_CACHE["ts"] = 0.0
 
 
 def _is_adult_url(url: Optional[str]) -> bool:
@@ -139,6 +141,58 @@ def _get_censored_folders(db: Session) -> Set[str]:
         ManualTranslationNovel.folderName.isnot(None)
     ).all()
     return {r[0] for r in rows if r[0]}
+
+
+def _get_excluded_decision_folders(db: Session) -> Set[str]:
+    """
+    Decisions API 호출에서 제외할 소설 폴더 집합:
+    1) ManualTranslationNovel (검열 서재 등록 소설)
+    2) 성인 도메인(novel18 / noc / mid / mnlt) URL을 가진 소설
+    """
+    now = time.monotonic()
+    if (now - _EXCLUDED_FOLDERS_CACHE["ts"]) < 60.0 and _EXCLUDED_FOLDERS_CACHE["ts"] > 0:
+        return set(_EXCLUDED_FOLDERS_CACHE["folders"])
+
+    excluded = _get_censored_folders(db)
+    book_rows = (
+        db.query(Translation.folderName)
+        .filter(Translation.folderName.isnot(None), Translation.folderName != "")
+        .distinct()
+        .all()
+    )
+    for (folder,) in book_rows:
+        if not folder or folder in excluded:
+            continue
+        sample = (
+            db.query(Translation.url)
+            .filter(Translation.folderName == folder, Translation.url.isnot(None))
+            .first()
+        )
+        if sample and _is_adult_url(sample[0]):
+            excluded.add(folder)
+
+    _EXCLUDED_FOLDERS_CACHE["ts"] = now
+    _EXCLUDED_FOLDERS_CACHE["folders"] = set(excluded)
+    return excluded
+
+
+def _apply_safe_translation_filter(query, excluded_folders: Set[str]):
+    """AiReviewQueue + Translation 아우터 조인 쿼리에서 검열/성인 도메인 항목을 제외합니다."""
+    if excluded_folders:
+        query = query.filter(
+            or_(
+                Translation.folderName.is_(None),
+                Translation.folderName.notin_(excluded_folders),
+            )
+        )
+    adult_conds = [Translation.url.contains(dom) for dom in ADULT_DOMAIN_KEYWORDS]
+    query = query.filter(
+        or_(
+            Translation.url.is_(None),
+            ~or_(*adult_conds),
+        )
+    )
+    return query
 
 
 def _get_evaluated_id_set(db: Session, module_key: str, prefix: str) -> Set[int]:
@@ -158,14 +212,14 @@ def _get_evaluated_id_set(db: Session, module_key: str, prefix: str) -> Set[int]
 
 
 def _get_normal_books(db: Session) -> List[str]:
-    censored = _get_censored_folders(db)
+    excluded = _get_excluded_decision_folders(db)
     rows = (
         db.query(Translation.folderName)
         .filter(Translation.folderName.isnot(None), Translation.folderName != "", Translation.folderName != "미분류")
         .distinct()
         .all()
     )
-    return sorted(r[0] for r in rows if r[0] and r[0] not in censored)
+    return sorted(r[0] for r in rows if r[0] and r[0] not in excluded)
 
 
 def _count_normal_episodes(db: Session, normal_books: List[str]) -> int:
@@ -234,17 +288,28 @@ def get_ranked_modules_status(db: Session) -> List[Dict[str, Any]]:
     """
     normal_books = _get_normal_books(db)
     normal_books_set = set(normal_books)
+    excluded_folders = _get_excluded_decision_folders(db)
 
-    # 1. ai_review_triage 대기 건수
+    # 1. ai_review_triage 대기 건수 (검열·성인 도메인 제외)
     evaluated_triage_ids = _get_evaluated_id_set(db, "ai_review_triage", "queue:")
-    triage_q = db.query(func.count(AiReviewQueue.id)).filter(AiReviewQueue.status == "pending_review")
+    triage_q = (
+        db.query(func.count(AiReviewQueue.id))
+        .outerjoin(Translation, AiReviewQueue.translation_id == Translation.id)
+        .filter(AiReviewQueue.status == "pending_review")
+    )
+    triage_q = _apply_safe_translation_filter(triage_q, excluded_folders)
     if evaluated_triage_ids:
         triage_q = triage_q.filter(AiReviewQueue.id.notin_(evaluated_triage_ids))
     triage_pending = int(triage_q.scalar() or 0)
 
-    # 2. reretranslate_routing 대기 건수
+    # 2. reretranslate_routing 대기 건수 (검열·성인 도메인 제외)
     evaluated_reret_ids = _get_evaluated_id_set(db, "reretranslate_routing", "reret:")
-    reret_q = db.query(func.count(AiReviewQueue.id)).filter(AiReviewQueue.status == "pending_reretranslate")
+    reret_q = (
+        db.query(func.count(AiReviewQueue.id))
+        .outerjoin(Translation, AiReviewQueue.translation_id == Translation.id)
+        .filter(AiReviewQueue.status == "pending_reretranslate")
+    )
+    reret_q = _apply_safe_translation_filter(reret_q, excluded_folders)
     if evaluated_reret_ids:
         reret_q = reret_q.filter(AiReviewQueue.id.notin_(evaluated_reret_ids))
     reret_pending = int(reret_q.scalar() or 0)
@@ -581,97 +646,159 @@ def apply_evaluation_record(db: Session, ev: DecisionEvaluation) -> Tuple[bool, 
 # 각 모듈별 단일 배치 스텝 실행기 (1 Step = 1 API Call, TPM/RPD 안전 관리)
 # ---------------------------------------------------------------------------
 
+def _execute_with_safety_split(
+    batch: List[Any],
+    run_chunk_fn: Callable[[List[Any]], Dict[str, Any]],
+    mark_blocked_fn: Callable[[Any, str], None],
+    stop_check: Optional[Callable[[], bool]] = None,
+) -> Dict[str, Any]:
+    """
+    배치 호출 중 정책/안전 차단(prohibited_content/SAFETY)이 발생하면 재귀 이진 분할로
+    정상 문장은 모두 살리고 문제 문장 1건만 safety_blocked(applied=-1)로 영구 격리합니다.
+    """
+    if not batch:
+        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "exhausted": False}
+    if stop_check and stop_check():
+        raise DecisionApiError("사용자에 의해 작업이 취소되었습니다.", status_code=499)
+
+    try:
+        return run_chunk_fn(batch)
+    except DecisionApiError as err:
+        if not err.is_safety_blocked:
+            raise
+        if len(batch) == 1:
+            mark_blocked_fn(batch[0], str(err))
+            return {"calls": 1, "items": 1, "hits": 0, "applied": 0, "exhausted": False}
+
+        mid = len(batch) // 2
+        left_res = _execute_with_safety_split(batch[:mid], run_chunk_fn, mark_blocked_fn, stop_check)
+        right_res = _execute_with_safety_split(batch[mid:], run_chunk_fn, mark_blocked_fn, stop_check)
+        return {
+            "calls": 1 + left_res["calls"] + right_res["calls"],
+            "items": left_res["items"] + right_res["items"],
+            "hits": left_res["hits"] + right_res["hits"],
+            "applied": left_res["applied"] + right_res["applied"],
+            "exhausted": False,
+        }
+
+
 def _step_ai_review_triage(
     db: Session,
     *,
     auto_apply: bool = False,
     stop_check: Optional[Callable[[], bool]] = None,
 ) -> Dict[str, Any]:
+    excluded_folders = _get_excluded_decision_folders(db)
     evaluated_ids = _get_evaluated_id_set(db, "ai_review_triage", "queue:")
     q = (
         db.query(AiReviewQueue, Translation.folderName, Translation.url)
         .outerjoin(Translation, AiReviewQueue.translation_id == Translation.id)
         .filter(AiReviewQueue.status == "pending_review")
     )
+    q = _apply_safe_translation_filter(q, excluded_folders)
     if evaluated_ids:
         q = q.filter(AiReviewQueue.id.notin_(evaluated_ids))
     rows = q.order_by(AiReviewQueue.id.asc()).limit(30).all()
     if not rows:
         return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "exhausted": True}
 
-    lines = [
-        "다음 일본어 라이트노벨 문단의 [원문], [기존번역], [AI번역]을 비교해 AI번역의 품질을 판정하세요.",
-        "판정 기준: approve_ai(원문 의미·어조 보존 및 자연스러운 한국어), needs_human(애매함/고유명사 확인 필요), reject_reretranslate(오역/누락/번역투 불량).",
-        "",
-    ]
-    questions: Dict[str, Dict[str, Any]] = {}
-    meta_by_qkey: Dict[str, Tuple[AiReviewQueue, Optional[str], Optional[str]]] = {}
+    def _run_chunk(sub_rows):
+        lines = [
+            "다음 일본어 라이트노벨 문단의 [원문], [기존번역], [AI번역]을 비교해 AI번역의 품질을 판정하세요.",
+            "판정 기준: approve_ai(원문 의미·어조 보존 및 자연스러운 한국어), needs_human(애매함/고유명사 확인 필요), reject_reretranslate(오역/누락/번역투 불량).",
+            "",
+        ]
+        questions: Dict[str, Dict[str, Any]] = {}
+        meta_by_qkey: Dict[str, Tuple[AiReviewQueue, Optional[str], Optional[str]]] = {}
 
-    for q_item, folder_name, url in rows:
-        qkey = f"q_{q_item.id}"
-        lines.append(
-            f"[ID:{q_item.id}] 원문: {(q_item.original_text or '')[:300]} | "
-            f"기존: {(q_item.old_translated_text or '')[:220]} | "
-            f"AI번역: {(q_item.ai_translated_text or '')[:300]}"
+        for q_item, folder_name, url in sub_rows:
+            qkey = f"q_{q_item.id}"
+            lines.append(
+                f"[ID:{q_item.id}] 원문: {(q_item.original_text or '')[:300]} | "
+                f"기존: {(q_item.old_translated_text or '')[:220]} | "
+                f"AI번역: {(q_item.ai_translated_text or '')[:300]}"
+            )
+            questions[qkey] = {
+                "type": "choice",
+                "instructions": f"ID:{q_item.id}의 AI번역 판정",
+                "criteria": {
+                    "approve_ai": "원문 의미·뉘앙스 정상 번역",
+                    "needs_human": "애매하여 수동 확인 필요",
+                    "reject_reretranslate": "오역·누락·부자연스러워 재번역 필요",
+                },
+            }
+            meta_by_qkey[qkey] = (q_item, folder_name, url)
+
+        res = call_decisions_api(
+            "\n".join(lines),
+            questions,
+            module_key="ai_review_triage",
+            target_label=f"AI검수 배치 {len(sub_rows)}건 (#{sub_rows[0][0].id}~#{sub_rows[-1][0].id})",
+            items_processed=len(sub_rows),
+            hits_counter=lambda ans: sum(
+                1 for v in ans.values() if isinstance(v, dict) and v.get("choice") in ("approve_ai", "reject_reretranslate")
+            ),
+            stop_check=stop_check,
         )
-        questions[qkey] = {
-            "type": "choice",
-            "instructions": f"ID:{q_item.id}의 AI번역 판정",
-            "criteria": {
-                "approve_ai": "원문 의미·뉘앙스 정상 번역",
-                "needs_human": "애매하여 수동 확인 필요",
-                "reject_reretranslate": "오역·누락·부자연스러워 재번역 필요",
-            },
-        }
-        meta_by_qkey[qkey] = (q_item, folder_name, url)
 
-    res = call_decisions_api(
-        "\n".join(lines),
-        questions,
-        module_key="ai_review_triage",
-        target_label=f"AI검수 배치 {len(rows)}건 (#{rows[0][0].id}~#{rows[-1][0].id})",
-        items_processed=len(rows),
-        hits_counter=lambda ans: sum(
-            1 for v in ans.values() if isinstance(v, dict) and v.get("choice") in ("approve_ai", "reject_reretranslate")
-        ),
-        stop_check=stop_check,
-    )
+        answers = res.get("answers") or {}
+        applied_cnt = 0
+        hits = 0
+        for qkey, (q_item, folder_name, url) in meta_by_qkey.items():
+            ans = answers.get(qkey) or {}
+            verdict = str(ans.get("choice") or "needs_human")
+            conf = float(ans.get("confidence") or 0.0)
+            if verdict in ("approve_ai", "reject_reretranslate"):
+                hits += 1
+            ev = _upsert_evaluation(
+                db,
+                module_key="ai_review_triage",
+                entity_key=f"queue:{q_item.id}",
+                folder_name=folder_name,
+                target_url=url,
+                verdict=verdict,
+                confidence=conf,
+                score=None,
+                applied=0,
+                payload={
+                    "queue_id": q_item.id,
+                    "translation_id": q_item.translation_id,
+                    "original_text": q_item.original_text,
+                    "old_translated_text": q_item.old_translated_text,
+                    "ai_translated_text": q_item.ai_translated_text,
+                    "probabilities": ans.get("probabilities") or {},
+                },
+            )
+            if auto_apply and conf >= 0.90 and verdict in ("approve_ai", "reject_reretranslate"):
+                ok, _ = apply_evaluation_record(db, ev)
+                if ok:
+                    applied_cnt += 1
 
-    answers = res.get("answers") or {}
-    applied_cnt = 0
-    hits = 0
-    for qkey, (q_item, folder_name, url) in meta_by_qkey.items():
-        ans = answers.get(qkey) or {}
-        verdict = str(ans.get("choice") or "needs_human")
-        conf = float(ans.get("confidence") or 0.0)
-        if verdict in ("approve_ai", "reject_reretranslate"):
-            hits += 1
-        ev = _upsert_evaluation(
+        db.commit()
+        return {"calls": 1, "items": len(sub_rows), "hits": hits, "applied": applied_cnt, "exhausted": False}
+
+    def _mark_blocked(single_row, err_msg: str):
+        q_item, folder_name, url = single_row
+        _upsert_evaluation(
             db,
             module_key="ai_review_triage",
             entity_key=f"queue:{q_item.id}",
             folder_name=folder_name,
             target_url=url,
-            verdict=verdict,
-            confidence=conf,
+            verdict="safety_blocked",
+            confidence=1.0,
             score=None,
-            applied=0,
+            applied=-1,
             payload={
                 "queue_id": q_item.id,
                 "translation_id": q_item.translation_id,
                 "original_text": q_item.original_text,
-                "old_translated_text": q_item.old_translated_text,
-                "ai_translated_text": q_item.ai_translated_text,
-                "probabilities": ans.get("probabilities") or {},
+                "error": err_msg[:300],
             },
         )
-        if auto_apply and conf >= 0.90 and verdict in ("approve_ai", "reject_reretranslate"):
-            ok, _ = apply_evaluation_record(db, ev)
-            if ok:
-                applied_cnt += 1
+        db.commit()
 
-    db.commit()
-    return {"calls": 1, "items": len(rows), "hits": hits, "applied": applied_cnt, "exhausted": False}
+    return _execute_with_safety_split(rows, _run_chunk, _mark_blocked, stop_check)
 
 
 def _step_separator_detect(
@@ -783,20 +910,38 @@ def _step_separator_detect(
             "criteria": bot_criteria,
         }
 
-    res = call_decisions_api(
-        "\n".join(slice_lines),
-        questions,
-        module_key="separator_detect",
-        target_label=f"구분선 탐지: {target_book}",
-        items_processed=1,
-        hits_counter=lambda ans: 1
-        if (
-            (ans.get("preface_sep") or {}).get("choice", "NONE") != "NONE"
-            or (ans.get("afterword_sep") or {}).get("choice", "NONE") != "NONE"
+    try:
+        res = call_decisions_api(
+            "\n".join(slice_lines),
+            questions,
+            module_key="separator_detect",
+            target_label=f"구분선 탐지: {target_book}",
+            items_processed=1,
+            hits_counter=lambda ans: 1
+            if (
+                (ans.get("preface_sep") or {}).get("choice", "NONE") != "NONE"
+                or (ans.get("afterword_sep") or {}).get("choice", "NONE") != "NONE"
+            )
+            else 0,
+            stop_check=stop_check,
         )
-        else 0,
-        stop_check=stop_check,
-    )
+    except DecisionApiError as e:
+        if e.is_safety_blocked:
+            _upsert_evaluation(
+                db,
+                module_key="separator_detect",
+                entity_key=f"book:{target_book}",
+                folder_name=target_book,
+                target_url=ep_urls[0],
+                verdict="safety_blocked",
+                confidence=1.0,
+                score=None,
+                applied=-1,
+                payload={"detected_separators": [], "error": str(e)[:300]},
+            )
+            db.commit()
+            return {"calls": 1, "items": 1, "hits": 0, "applied": 0, "exhausted": False}
+        raise
 
     answers = res.get("answers") or {}
     detected: List[str] = []
@@ -1007,69 +1152,90 @@ def _step_reretranslate_routing(
     auto_apply: bool = False,
     stop_check: Optional[Callable[[], bool]] = None,
 ) -> Dict[str, Any]:
+    excluded_folders = _get_excluded_decision_folders(db)
     evaluated_ids = _get_evaluated_id_set(db, "reretranslate_routing", "reret:")
     q = (
         db.query(AiReviewQueue, Translation.folderName, Translation.url)
         .outerjoin(Translation, AiReviewQueue.translation_id == Translation.id)
         .filter(AiReviewQueue.status == "pending_reretranslate")
     )
+    q = _apply_safe_translation_filter(q, excluded_folders)
     if evaluated_ids:
         q = q.filter(AiReviewQueue.id.notin_(evaluated_ids))
     rows = q.order_by(AiReviewQueue.id.asc()).limit(40).all()
     if not rows:
         return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "exhausted": True}
 
-    lines = ["거절된 일본어 문장을 재번역할 때 필요한 모델 등급을 난이도 기준으로 선택하세요.", ""]
-    questions: Dict[str, Dict[str, Any]] = {}
-    meta: Dict[str, Tuple[AiReviewQueue, Optional[str], Optional[str]]] = {}
-    for q_item, folder_name, url in rows:
-        qkey = f"r_{q_item.id}"
-        lines.append(f"[ID:{q_item.id}] {(q_item.original_text or '')[:300]}")
-        questions[qkey] = {
-            "type": "choice",
-            "instructions": f"ID:{q_item.id} 재번역 난이도 적합 모델",
-            "criteria": {
-                "gemini-3.5-flash": "짧고 단순한 문장",
-                "gemini-3.6-flash": "무난한 일반 서술·대화",
-                "gemini-3.7-flash": "감정·구어체·복문 포함",
-                "gemini-3.8-flash": "고난도 은유·소형가나·고유명사 밀집",
-            },
-        }
-        meta[qkey] = (q_item, folder_name, url)
+    def _run_chunk(sub_rows):
+        lines = ["거절된 일본어 문장을 재번역할 때 필요한 모델 등급을 난이도 기준으로 선택하세요.", ""]
+        questions: Dict[str, Dict[str, Any]] = {}
+        meta: Dict[str, Tuple[AiReviewQueue, Optional[str], Optional[str]]] = {}
+        for q_item, folder_name, url in sub_rows:
+            qkey = f"r_{q_item.id}"
+            lines.append(f"[ID:{q_item.id}] {(q_item.original_text or '')[:300]}")
+            questions[qkey] = {
+                "type": "choice",
+                "instructions": f"ID:{q_item.id} 재번역 난이도 적합 모델",
+                "criteria": {
+                    "gemini-3.5-flash": "짧고 단순한 문장",
+                    "gemini-3.6-flash": "무난한 일반 서술·대화",
+                    "gemini-3.7-flash": "감정·구어체·복문 포함",
+                    "gemini-3.8-flash": "고난도 은유·소형가나·고유명사 밀집",
+                },
+            }
+            meta[qkey] = (q_item, folder_name, url)
 
-    res = call_decisions_api(
-        "\n".join(lines),
-        questions,
-        module_key="reretranslate_routing",
-        target_label=f"재번역 난이도 라우팅 {len(rows)}건",
-        items_processed=len(rows),
-        hits_counter=lambda ans: len(ans),
-        stop_check=stop_check,
-    )
-    answers = res.get("answers") or {}
-    for qkey, (q_item, folder_name, url) in meta.items():
-        ans = answers.get(qkey) or {}
-        rec_model = str(ans.get("choice") or "gemini-3.6-flash")
-        conf = float(ans.get("confidence") or 0.0)
+        res = call_decisions_api(
+            "\n".join(lines),
+            questions,
+            module_key="reretranslate_routing",
+            target_label=f"재번역 난이도 라우팅 {len(sub_rows)}건",
+            items_processed=len(sub_rows),
+            hits_counter=lambda ans: len(ans),
+            stop_check=stop_check,
+        )
+        answers = res.get("answers") or {}
+        for qkey, (q_item, folder_name, url) in meta.items():
+            ans = answers.get(qkey) or {}
+            rec_model = str(ans.get("choice") or "gemini-3.6-flash")
+            conf = float(ans.get("confidence") or 0.0)
+            _upsert_evaluation(
+                db,
+                module_key="reretranslate_routing",
+                entity_key=f"reret:{q_item.id}",
+                folder_name=folder_name,
+                target_url=url,
+                verdict=rec_model,
+                confidence=conf,
+                score=None,
+                applied=1 if auto_apply else 0,
+                payload={
+                    "queue_id": q_item.id,
+                    "original_text": q_item.original_text,
+                    "recommended_model": rec_model,
+                    "probabilities": ans.get("probabilities") or {},
+                },
+            )
+        db.commit()
+        return {"calls": 1, "items": len(sub_rows), "hits": len(sub_rows), "applied": len(sub_rows) if auto_apply else 0, "exhausted": False}
+
+    def _mark_blocked(single_row, err_msg: str):
+        q_item, folder_name, url = single_row
         _upsert_evaluation(
             db,
             module_key="reretranslate_routing",
             entity_key=f"reret:{q_item.id}",
             folder_name=folder_name,
             target_url=url,
-            verdict=rec_model,
-            confidence=conf,
+            verdict="safety_blocked",
+            confidence=1.0,
             score=None,
-            applied=1 if auto_apply else 0,
-            payload={
-                "queue_id": q_item.id,
-                "original_text": q_item.original_text,
-                "recommended_model": rec_model,
-                "probabilities": ans.get("probabilities") or {},
-            },
+            applied=-1,
+            payload={"queue_id": q_item.id, "original_text": q_item.original_text, "error": err_msg[:300]},
         )
-    db.commit()
-    return {"calls": 1, "items": len(rows), "hits": len(rows), "applied": len(rows) if auto_apply else 0, "exhausted": False}
+        db.commit()
+
+    return _execute_with_safety_split(rows, _run_chunk, _mark_blocked, stop_check)
 
 
 def _step_character_disambig(
@@ -1127,42 +1293,67 @@ def _step_character_disambig(
     if not candidates:
         return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "exhausted": True}
 
-    lines = ["일본어 원문의 한자/단어가 실제 등장인물·고유명사로 쓰였는지(예) 아니면 일반 단어(아니오)인지 판별하세요.", ""]
-    questions: Dict[str, Dict[str, Any]] = {}
-    by_qkey: Dict[str, Dict[str, Any]] = {}
+    def _run_chunk(sub_cands):
+        lines = ["일본어 원문의 한자/단어가 실제 등장인물·고유명사로 쓰였는지(예) 아니면 일반 단어(아니오)인지 판별하세요.", ""]
+        questions: Dict[str, Dict[str, Any]] = {}
+        by_qkey: Dict[str, Dict[str, Any]] = {}
 
-    for idx, c in enumerate(candidates, start=1):
-        row = c["row"]
-        qkey = f"c_{idx}"
-        lines.append(
-            f"[{qkey}] 원문키워드='{c['source']}'(인명:'{c['target']}' {c['desc']}) | "
-            f"원문: {(row.original or '')[:200]} | 번역: {(row.translated or '')[:200]}"
+        for idx, c in enumerate(sub_cands, start=1):
+            row = c["row"]
+            qkey = f"c_{idx}"
+            lines.append(
+                f"[{qkey}] 원문키워드='{c['source']}'(인명:'{c['target']}' {c['desc']}) | "
+                f"원문: {(row.original or '')[:200]} | 번역: {(row.translated or '')[:200]}"
+            )
+            questions[qkey] = {
+                "type": "noul",
+                "instructions": f"{qkey}: 원문의 '{c['source']}'는 실제 인명/고유명사입니까?",
+            }
+            by_qkey[qkey] = c
+
+        res = call_decisions_api(
+            "\n".join(lines),
+            questions,
+            module_key="character_disambig",
+            target_label=f"인명 오탐 판별 {len(sub_cands)}건",
+            items_processed=len(sub_cands),
+            hits_counter=lambda ans: sum(
+                1 for v in ans.values() if isinstance(v, dict) and float(v.get("noul") or 0.0) >= 0.80
+            ),
+            stop_check=stop_check,
         )
-        questions[qkey] = {
-            "type": "noul",
-            "instructions": f"{qkey}: 원문의 '{c['source']}'는 실제 인명/고유명사입니까?",
-        }
-        by_qkey[qkey] = c
+        answers = res.get("answers") or {}
+        hits = 0
+        for qkey, c in by_qkey.items():
+            ans = answers.get(qkey) or {}
+            prob = float(ans.get("noul") or 0.0)
+            verdict = "character_name" if prob >= 0.70 else ("false_positive" if prob <= 0.30 else "ambiguous")
+            if verdict == "character_name":
+                hits += 1
+            row = c["row"]
+            _upsert_evaluation(
+                db,
+                module_key="character_disambig",
+                entity_key=c["entity_key"],
+                folder_name=row.folderName,
+                target_url=row.url,
+                verdict=verdict,
+                confidence=max(prob, 1.0 - prob),
+                score=prob,
+                applied=1 if (auto_apply and verdict in ("character_name", "false_positive")) else 0,
+                payload={
+                    "translation_id": row.id,
+                    "source": c["source"],
+                    "target": c["target"],
+                    "original": row.original,
+                    "translated": row.translated,
+                    "noul_prob": prob,
+                },
+            )
+        db.commit()
+        return {"calls": 1, "items": len(sub_cands), "hits": hits, "applied": len(sub_cands) if auto_apply else 0, "exhausted": False}
 
-    res = call_decisions_api(
-        "\n".join(lines),
-        questions,
-        module_key="character_disambig",
-        target_label=f"인명 오탐 판별 {len(candidates)}건",
-        items_processed=len(candidates),
-        hits_counter=lambda ans: sum(
-            1 for v in ans.values() if isinstance(v, dict) and float(v.get("noul") or 0.0) >= 0.80
-        ),
-        stop_check=stop_check,
-    )
-    answers = res.get("answers") or {}
-    hits = 0
-    for qkey, c in by_qkey.items():
-        ans = answers.get(qkey) or {}
-        prob = float(ans.get("noul") or 0.0)
-        verdict = "character_name" if prob >= 0.70 else ("false_positive" if prob <= 0.30 else "ambiguous")
-        if verdict == "character_name":
-            hits += 1
+    def _mark_blocked(c, err_msg: str):
         row = c["row"]
         _upsert_evaluation(
             db,
@@ -1170,21 +1361,15 @@ def _step_character_disambig(
             entity_key=c["entity_key"],
             folder_name=row.folderName,
             target_url=row.url,
-            verdict=verdict,
-            confidence=max(prob, 1.0 - prob),
-            score=prob,
-            applied=1 if (auto_apply and verdict in ("character_name", "false_positive")) else 0,
-            payload={
-                "translation_id": row.id,
-                "source": c["source"],
-                "target": c["target"],
-                "original": row.original,
-                "translated": row.translated,
-                "noul_prob": prob,
-            },
+            verdict="safety_blocked",
+            confidence=1.0,
+            score=None,
+            applied=-1,
+            payload={"translation_id": row.id, "source": c["source"], "error": err_msg[:300]},
         )
-    db.commit()
-    return {"calls": 1, "items": len(candidates), "hits": hits, "applied": len(candidates) if auto_apply else 0, "exhausted": False}
+        db.commit()
+
+    return _execute_with_safety_split(candidates, _run_chunk, _mark_blocked, stop_check)
 
 
 def _step_book_tagging(
@@ -1233,17 +1418,35 @@ def _step_book_tagging(
         for i, tname in enumerate(candidate_tags)
     }
 
-    res = call_decisions_api(
-        "\n".join(context_lines)[:5000],
-        questions,
-        module_key="book_tagging",
-        target_label=f"도서 태깅: {target_book}",
-        items_processed=1,
-        hits_counter=lambda ans: sum(
-            1 for v in ans.values() if isinstance(v, dict) and float(v.get("noul") or 0.0) >= 0.72
-        ),
-        stop_check=stop_check,
-    )
+    try:
+        res = call_decisions_api(
+            "\n".join(context_lines)[:5000],
+            questions,
+            module_key="book_tagging",
+            target_label=f"도서 태깅: {target_book}",
+            items_processed=1,
+            hits_counter=lambda ans: sum(
+                1 for v in ans.values() if isinstance(v, dict) and float(v.get("noul") or 0.0) >= 0.72
+            ),
+            stop_check=stop_check,
+        )
+    except DecisionApiError as e:
+        if e.is_safety_blocked:
+            _upsert_evaluation(
+                db,
+                module_key="book_tagging",
+                entity_key=f"book:{target_book}",
+                folder_name=target_book,
+                target_url=None,
+                verdict="safety_blocked",
+                confidence=1.0,
+                score=None,
+                applied=-1,
+                payload={"recommended_tags": [], "error": str(e)[:300]},
+            )
+            db.commit()
+            return {"calls": 1, "items": 1, "hits": 0, "applied": 0, "exhausted": False}
+        raise
     answers = res.get("answers") or {}
     scored_tags: List[Tuple[str, float]] = []
     for i, tname in enumerate(candidate_tags):
@@ -1285,7 +1488,7 @@ def _step_illustration_match(
     auto_apply: bool = False,
     stop_check: Optional[Callable[[], bool]] = None,
 ) -> Dict[str, Any]:
-    censored = _get_censored_folders(db)
+    excluded = _get_excluded_decision_folders(db)
     evaluated_ids = {
         r[0]
         for r in db.query(DecisionEvaluation.entity_key)
@@ -1297,7 +1500,9 @@ def _step_illustration_match(
         (
             it
             for it in illusts
-            if f"illust:{it.id}" not in evaluated_ids and it.book_name not in censored
+            if f"illust:{it.id}" not in evaluated_ids
+            and it.book_name not in excluded
+            and not _is_adult_url(it.chapter_url)
         ),
         None,
     )
@@ -1356,15 +1561,33 @@ def _step_illustration_match(
         }
     }
 
-    res = call_decisions_api(
-        input_payload,
-        questions,
-        module_key="illustration_match",
-        target_label=f"삽화 매칭 #{target_illu.id} ({target_illu.book_name})",
-        items_processed=1,
-        hits_counter=lambda ans: 1 if (ans.get("best_pid") or {}).get("choice") else 0,
-        stop_check=stop_check,
-    )
+    try:
+        res = call_decisions_api(
+            input_payload,
+            questions,
+            module_key="illustration_match",
+            target_label=f"삽화 매칭 #{target_illu.id} ({target_illu.book_name})",
+            items_processed=1,
+            hits_counter=lambda ans: 1 if (ans.get("best_pid") or {}).get("choice") else 0,
+            stop_check=stop_check,
+        )
+    except DecisionApiError as e:
+        if e.is_safety_blocked:
+            _upsert_evaluation(
+                db,
+                module_key="illustration_match",
+                entity_key=f"illust:{target_illu.id}",
+                folder_name=target_illu.book_name,
+                target_url=target_illu.chapter_url,
+                verdict="safety_blocked",
+                confidence=1.0,
+                score=None,
+                applied=-1,
+                payload={"illustration_id": target_illu.id, "error": str(e)[:300]},
+            )
+            db.commit()
+            return {"calls": 1, "items": 1, "hits": 0, "applied": 0, "exhausted": False}
+        raise
     ans = (res.get("answers") or {}).get("best_pid") or {}
     rec_pid = str(ans.get("choice") or "END")
     conf = float(ans.get("confidence") or 0.0)
@@ -1423,6 +1646,7 @@ def run_decisions_sweep_bg(
     total_hits = 0
     total_applied = 0
     stop_reason = "completed"
+    errored_modules: Set[str] = set()
 
     def _is_cancelled() -> bool:
         return bool(task_id and task_manager.is_cancelled(task_id))
@@ -1440,13 +1664,17 @@ def run_decisions_sweep_bg(
                 break
 
             if module_key:
-                ordered_keys = [module_key]
+                ordered_keys = [module_key] if module_key not in errored_modules else []
             else:
                 ranked = get_ranked_modules_status(db)
-                ordered_keys = [m["module_key"] for m in ranked if m["pending_count"] > 0]
+                ordered_keys = [
+                    m["module_key"]
+                    for m in ranked
+                    if m["pending_count"] > 0 and m["module_key"] not in errored_modules
+                ]
 
             if not ordered_keys:
-                stop_reason = "all_queues_empty"
+                stop_reason = "all_queues_empty" if not errored_modules else "errored_or_empty"
                 break
 
             progressed_in_round = False
@@ -1497,7 +1725,8 @@ def run_decisions_sweep_bg(
                             "total_applied": total_applied,
                             "stop_reason": stop_reason,
                         }
-                    logger.warning(f"[DecisionSweep] 모듈 '{mkey}' 오류 스킵: {api_err}")
+                    logger.warning(f"[DecisionSweep] 모듈 '{mkey}' 오류로 이번 실행에서 제외: {api_err}")
+                    errored_modules.add(mkey)
                     continue
 
                 calls_made += int(step_res.get("calls", 0))

@@ -288,7 +288,11 @@ def call_decisions_api(
 
             if status_code >= 400:
                 err_msg = f"HTTP {status_code}: {resp.text[:300]}"
-                is_safety = "safety" in resp.text.lower() or "prohibited" in resp.text.lower()
+                lower_txt = resp.text.lower()
+                is_safety = any(
+                    tok in lower_txt
+                    for tok in ("prohibited_content", "prohibited", "safety", "input blocked", "use-policy")
+                )
                 record_decision_call(
                     module_key=module_key,
                     target_label=target_label,
