@@ -1044,10 +1044,686 @@ def test_decision_analytics_cumulative_daily_detail_and_modal_cross_links():
     assert "decisionStatsModal" in dec_html.text
     assert "switchDecisionStatsSource" in dec_html.text
     assert "/admin?open_stats=1" in dec_html.text
+    assert "evalFocusPopupModal" in dec_html.text
+    assert "globalCompletionOverlay" in dec_html.text
+    assert "webInspectFolderSelect" in dec_html.text
+    assert "undoLastAction" in dec_html.text
 
     adm_html = client.get("/admin")
     assert adm_html.status_code == 200
     assert "switchStatsSourceDecisionsBtn" in adm_html.text
     assert "adminDecisionStatsPane" in adm_html.text
     assert "/decisions?open_stats=1" in adm_html.text
+
+
+def test_pre_apply_override_and_undo_across_modules(monkeypatch, tmp_path):
+    from server.models import SentenceHighlight
+
+    Base.metadata.create_all(bind=sdb.engine)
+    _clear_decision_tables()
+    with sdb.SessionLocal() as db:
+        db.query(SentenceHighlight).delete()
+        db.commit()
+
+    monkeypatch.setattr("server.services.decision_client.settings.gemini_api_key", "test-key-123")
+    monkeypatch.setattr(
+        "server.services.decision_client._DEFAULT_RATE_LIMITER",
+        DecisionRateLimiter(max_rpm=1000, max_tpm=1000000),
+    )
+    monkeypatch.setattr("server.services.illustration_service.settings.data_dir", str(tmp_path))
+
+    fake_rules_store = {
+        "테스트작품": [{"source": "さくら", "target": "사쿠라", "exceptions": []}],
+    }
+    monkeypatch.setattr("server.services.decision_modules.load_character_rules", lambda: json.loads(json.dumps(fake_rules_store)))
+
+    def fake_save_rules(new_rules):
+        fake_rules_store.clear()
+        fake_rules_store.update(new_rules)
+
+    monkeypatch.setattr("server.services.decision_modules.save_character_rules", fake_save_rules)
+
+    now = int(time.time())
+
+    with sdb.SessionLocal() as db:
+        t1 = Translation(
+            url="https://ncode.syosetu.com/n9900xx/1/",
+            pid="p1",
+            original="これはテスト文です。",
+            translated="이것은 구번역입니다.",
+            timestamp=now,
+            updated_at=now,
+            folderName="테스트작품",
+            title="1화",
+        )
+        t2 = Translation(
+            url="https://ncode.syosetu.com/n9900xx/1/",
+            pid="p2",
+            original="さくらが咲いた。",
+            translated="사쿠라 꽃이 피었다.",
+            timestamp=now,
+            updated_at=now,
+            folderName="테스트작품",
+            title="1화",
+        )
+        db.add_all([t1, t2])
+        db.flush()
+
+        q1 = AiReviewQueue(
+            translation_id=t1.id,
+            original_text=t1.original,
+            old_translated_text=t1.translated,
+            ai_translated_text="이것은 AI 기본 번역입니다.",
+            status="pending_review",
+            model_used="gemini-2.5-flash",
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(q1)
+        db.flush()
+
+        ev_triage = DecisionEvaluation(
+            module_key="ai_review_triage",
+            entity_key=f"queue:{q1.id}",
+            folder_name="테스트작품",
+            target_url=t1.url,
+            verdict="approve_ai",
+            confidence=0.92,
+            payload_json=json.dumps(
+                {
+                    "queue_id": q1.id,
+                    "translation_id": t1.id,
+                    "original_text": t1.original,
+                    "old_translated_text": t1.translated,
+                    "ai_translated_text": q1.ai_translated_text,
+                },
+                ensure_ascii=False,
+            ),
+            applied=0,
+            created_at=now,
+            updated_at=now,
+        )
+        ev_sem_save = DecisionEvaluation(
+            module_key="semantic_audit",
+            entity_key=f"ep:{t1.url}",
+            folder_name="테스트작품",
+            target_url=t1.url,
+            verdict="suspect",
+            confidence=0.88,
+            payload_json=json.dumps(
+                {
+                    "flagged": [
+                        {
+                            "translation_id": t2.id,
+                            "pid": "p2",
+                            "prob": 0.9,
+                            "original": t2.original,
+                            "translated": t2.translated,
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            applied=0,
+            created_at=now,
+            updated_at=now,
+        )
+        ev_sem_hl = DecisionEvaluation(
+            module_key="semantic_audit",
+            entity_key=f"ep_hl:{t1.url}",
+            folder_name="테스트작품",
+            target_url=t1.url,
+            verdict="suspect",
+            confidence=0.86,
+            payload_json=json.dumps(
+                {
+                    "flagged": [
+                        {
+                            "translation_id": t2.id,
+                            "pid": "p2",
+                            "prob": 0.86,
+                            "original": t2.original,
+                            "translated": t2.translated,
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            applied=0,
+            created_at=now,
+            updated_at=now,
+        )
+        ev_sep = DecisionEvaluation(
+            module_key="separator_detect",
+            entity_key="book:테스트작품",
+            folder_name="테스트작품",
+            target_url=t1.url,
+            verdict="detected",
+            confidence=0.95,
+            payload_json=json.dumps({"detected_separators": ["◇◇◇"]}, ensure_ascii=False),
+            applied=0,
+            created_at=now,
+            updated_at=now,
+        )
+        ev_tag = DecisionEvaluation(
+            module_key="book_tagging",
+            entity_key="book:테스트작품",
+            folder_name="테스트작품",
+            target_url=None,
+            verdict="tagged",
+            confidence=0.93,
+            payload_json=json.dumps({"recommended_tags": ["판타지"]}, ensure_ascii=False),
+            applied=0,
+            created_at=now,
+            updated_at=now,
+        )
+        ill0 = NovelIllustration(
+            book_name="테스트작품",
+            chapter_url=t1.url,
+            chapter_title="1화",
+            after_pid="p1",
+            sort_order=0,
+            caption="초기 캡션",
+            file_rel_path="test/ill0.png",
+            mime_type="image/png",
+            width=32,
+            height=32,
+            file_size=128,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(ill0)
+        db.flush()
+
+        ev_illu = DecisionEvaluation(
+            module_key="illustration_match",
+            entity_key=f"illu:{ill0.id}",
+            folder_name="테스트작품",
+            target_url=t1.url,
+            verdict="matched",
+            confidence=0.91,
+            payload_json=json.dumps({"illustration_id": ill0.id, "recommended_pid": "p1", "caption": "초기 캡션"}, ensure_ascii=False),
+            applied=0,
+            created_at=now,
+            updated_at=now,
+        )
+        ev_rere = DecisionEvaluation(
+            module_key="reretranslate_routing",
+            entity_key=f"queue:{q1.id}",
+            folder_name="테스트작품",
+            target_url=t1.url,
+            verdict="gemini-2.5-pro",
+            confidence=0.90,
+            payload_json=json.dumps(
+                {
+                    "queue_id": q1.id,
+                    "translation_id": t1.id,
+                    "recommended_model": "gemini-2.5-pro",
+                    "original_text": t1.original,
+                    "translated": t1.translated,
+                },
+                ensure_ascii=False,
+            ),
+            applied=0,
+            created_at=now,
+            updated_at=now,
+        )
+        ev_char = DecisionEvaluation(
+            module_key="character_disambig",
+            entity_key=f"char:{t2.id}:さくら",
+            folder_name="테스트작품",
+            target_url=t2.url,
+            verdict="false_positive",
+            confidence=0.89,
+            payload_json=json.dumps(
+                {"translation_id": t2.id, "source": "さくら", "translated": t2.translated},
+                ensure_ascii=False,
+            ),
+            applied=0,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add_all([ev_triage, ev_sem_save, ev_sem_hl, ev_sep, ev_tag, ev_illu, ev_rere, ev_char])
+        db.commit()
+        ids = {
+            "t1": t1.id,
+            "t2": t2.id,
+            "q1": q1.id,
+            "triage": ev_triage.id,
+            "sem_save": ev_sem_save.id,
+            "sem_hl": ev_sem_hl.id,
+            "sep": ev_sep.id,
+            "tag": ev_tag.id,
+            "illu": ev_illu.id,
+            "rere": ev_rere.id,
+            "char": ev_char.id,
+        }
+
+    app = FastAPI()
+    app.include_router(decisions_router.router)
+    client = TestClient(app)
+
+    # 1) ai_review_triage with pre-apply edited_translated + Undo
+    r = client.post(
+        f"/api/decisions/evaluations/{ids['triage']}/apply",
+        json={"override": {"verdict": "approve_ai", "edited_translated": "사용자가 직접 수정한 번역"}},
+    )
+    assert r.status_code == 200 and r.json()["success"] is True
+    assert r.json()["item"]["can_undo"] is True
+    with sdb.SessionLocal() as db:
+        assert db.get(Translation, ids["t1"]).translated == "사용자가 직접 수정한 번역"
+        assert db.get(AiReviewQueue, ids["q1"]).status == "approved"
+    ru = client.post(f"/api/decisions/evaluations/{ids['triage']}/undo")
+    assert ru.status_code == 200 and ru.json()["success"] is True
+    with sdb.SessionLocal() as db:
+        assert db.get(Translation, ids["t1"]).translated == "이것은 구번역입니다."
+        assert db.get(AiReviewQueue, ids["q1"]).status == "pending_review"
+        assert db.get(DecisionEvaluation, ids["triage"]).applied == 0
+
+    # 2) semantic_audit direct_save override + Undo, then highlight override + Undo
+    r2 = client.post(
+        f"/api/decisions/evaluations/{ids['sem_save']}/apply",
+        json={
+            "override": {
+                "target_action": "direct_save",
+                "selected_tids": [ids["t2"]],
+                "edited_paragraphs": {str(ids["t2"]): "벚꽃이 활짝 피었다."},
+            }
+        },
+    )
+    assert r2.status_code == 200 and r2.json()["success"] is True
+    with sdb.SessionLocal() as db:
+        assert db.get(Translation, ids["t2"]).translated == "벚꽃이 활짝 피었다."
+    assert client.post(f"/api/decisions/evaluations/{ids['sem_save']}/undo").json()["success"] is True
+    with sdb.SessionLocal() as db:
+        assert db.get(Translation, ids["t2"]).translated == "사쿠라 꽃이 피었다."
+
+    r2b = client.post(
+        f"/api/decisions/evaluations/{ids['sem_hl']}/apply",
+        json={"override": {"target_action": "highlight", "selected_tids": [ids["t2"]], "note": "표시 메모"}},
+    )
+    assert r2b.status_code == 200 and r2b.json()["success"] is True
+    with sdb.SessionLocal() as db:
+        assert db.query(SentenceHighlight).count() == 1
+    assert client.post(f"/api/decisions/evaluations/{ids['sem_hl']}/undo").json()["success"] is True
+    with sdb.SessionLocal() as db:
+        assert db.query(SentenceHighlight).count() == 0
+
+    # 3) separator_detect override + Undo
+    r3 = client.post(
+        f"/api/decisions/evaluations/{ids['sep']}/apply",
+        json={"override": {"separators": ["***", "◇◇◇"]}},
+    )
+    assert r3.status_code == 200 and r3.json()["success"] is True
+    with sdb.SessionLocal() as db:
+        sep_row = db.query(NovelSeparatorSetting).filter(NovelSeparatorSetting.novel_title == "테스트작품").first()
+        assert "***" in json.loads(sep_row.separators)
+    assert client.post(f"/api/decisions/evaluations/{ids['sep']}/undo").json()["success"] is True
+    with sdb.SessionLocal() as db:
+        assert db.query(NovelSeparatorSetting).filter(NovelSeparatorSetting.novel_title == "테스트작품").first() is None
+
+    # 4) book_tagging override + Undo
+    r4 = client.post(
+        f"/api/decisions/evaluations/{ids['tag']}/apply",
+        json={"override": {"tags": ["이세계", "힐링"]}},
+    )
+    assert r4.status_code == 200 and r4.json()["success"] is True
+    with sdb.SessionLocal() as db:
+        assert db.query(BookTag).filter(BookTag.book_folderName == "테스트작품").count() == 2
+    assert client.post(f"/api/decisions/evaluations/{ids['tag']}/undo").json()["success"] is True
+    with sdb.SessionLocal() as db:
+        assert db.query(BookTag).filter(BookTag.book_folderName == "테스트작품").count() == 0
+
+    # 5) illustration_match override + Undo
+    r5 = client.post(
+        f"/api/decisions/evaluations/{ids['illu']}/apply",
+        json={"override": {"recommended_pid": "p2", "caption": "수정된 캡션"}},
+    )
+    assert r5.status_code == 200 and r5.json()["success"] is True
+    with sdb.SessionLocal() as db:
+        ill = db.query(NovelIllustration).first()
+        assert ill is not None and ill.after_pid == "p2" and ill.caption == "수정된 캡션"
+    assert client.post(f"/api/decisions/evaluations/{ids['illu']}/undo").json()["success"] is True
+    with sdb.SessionLocal() as db:
+        ill = db.query(NovelIllustration).first()
+        assert ill is not None and ill.after_pid == "p1" and ill.caption == "초기 캡션"
+
+    # 6) reretranslate_routing override (model update + Undo)
+    r6 = client.post(
+        f"/api/decisions/evaluations/{ids['rere']}/apply",
+        json={"override": {"recommended_model": "gemini-3.6-pro"}},
+    )
+    assert r6.status_code == 200 and r6.json()["success"] is True
+    with sdb.SessionLocal() as db:
+        assert db.get(AiReviewQueue, ids["q1"]).model_used == "gemini-3.6-pro"
+    assert client.post(f"/api/decisions/evaluations/{ids['rere']}/undo").json()["success"] is True
+    with sdb.SessionLocal() as db:
+        assert db.get(AiReviewQueue, ids["q1"]).model_used == "gemini-2.5-flash"
+
+    # 7) character_disambig add_exception override + Undo
+    r7 = client.post(
+        f"/api/decisions/evaluations/{ids['char']}/apply",
+        json={"override": {"action": "add_exception", "exception_word": "さくらが咲いた"}},
+    )
+    assert r7.status_code == 200 and r7.json()["success"] is True
+    assert "さくらが咲いた" in fake_rules_store["테스트작품"][0]["exceptions"]
+    assert client.post(f"/api/decisions/evaluations/{ids['char']}/undo").json()["success"] is True
+    assert "さくらが咲いた" not in fake_rules_store["테스트작품"][0]["exceptions"]
+
+
+def test_evaluations_facet_counts_and_filters():
+    Base.metadata.create_all(bind=sdb.engine)
+    _clear_decision_tables()
+    now = int(time.time())
+
+    with sdb.SessionLocal() as db:
+        db.add_all(
+            [
+                DecisionEvaluation(
+                    module_key="ai_review_triage",
+                    entity_key="f1",
+                    folder_name="소설A",
+                    target_url="https://example.com/1",
+                    verdict="approve_ai",
+                    confidence=0.95,
+                    payload_json=json.dumps({"reason": "알파"}, ensure_ascii=False),
+                    applied=0,
+                    created_at=now,
+                    updated_at=now,
+                ),
+                DecisionEvaluation(
+                    module_key="semantic_audit",
+                    entity_key="f2",
+                    folder_name="소설B",
+                    target_url="https://example.com/2",
+                    verdict="clean",
+                    confidence=0.62,
+                    payload_json=json.dumps({"low_conf_clean": True, "recheck_count": 0}, ensure_ascii=False),
+                    applied=0,
+                    created_at=now,
+                    updated_at=now,
+                ),
+                DecisionEvaluation(
+                    module_key="book_tagging",
+                    entity_key="f3",
+                    folder_name="소설A",
+                    target_url=None,
+                    verdict="tagged",
+                    confidence=0.82,
+                    payload_json=json.dumps({"reason": "베타"}, ensure_ascii=False),
+                    applied=1,
+                    created_at=now,
+                    updated_at=now,
+                ),
+            ]
+        )
+        db.commit()
+
+    app = FastAPI()
+    app.include_router(decisions_router.router)
+    client = TestClient(app)
+
+    res = client.get("/api/decisions/evaluations", params={"applied": 0})
+    assert res.status_code == 200
+    data = res.json()
+    assert data["total"] == 2
+    facets = data["facet_counts"]
+    assert facets["by_applied"]["0"] == 2
+    assert facets["by_applied"]["1"] == 1
+    assert facets["by_applied"]["all"] == 3
+    assert facets["by_module"]["ai_review_triage"] == 1
+    assert facets["by_module"]["semantic_audit"] == 1
+    assert facets["by_confidence"]["0.90"] == 1
+    assert facets["by_confidence"]["low_70"] == 1
+    assert facets["by_confidence"]["low_clean"] == 1
+    assert facets["folder_total"] == 2
+    folder_map = {f["folder_name"]: f["count"] for f in facets["by_folder"]}
+    assert folder_map == {"소설A": 1, "소설B": 1}
+
+    # Verify low_conf_clean_only & max_confidence & search filters
+    low_clean_res = client.get("/api/decisions/evaluations", params={"low_conf_clean_only": "true"})
+    assert low_clean_res.json()["total"] == 1
+    assert low_clean_res.json()["items"][0]["folder_name"] == "소설B"
+
+    search_res = client.get("/api/decisions/evaluations", params={"search": "알파"})
+    assert search_res.json()["total"] == 1
+    assert search_res.json()["items"][0]["folder_name"] == "소설A"
+
+    max_conf_res = client.get("/api/decisions/evaluations", params={"max_confidence": 0.70})
+    assert max_conf_res.json()["total"] == 1
+    assert max_conf_res.json()["items"][0]["folder_name"] == "소설B"
+
+
+def test_low_confidence_clean_recorded_and_rechecked_after_queues_empty(monkeypatch):
+    Base.metadata.create_all(bind=sdb.engine)
+    _clear_decision_tables()
+    now = int(time.time())
+
+    monkeypatch.setattr("server.services.decision_client.settings.gemini_api_key", "test-key-123")
+    monkeypatch.setattr(
+        "server.services.decision_client._DEFAULT_RATE_LIMITER",
+        DecisionRateLimiter(max_rpm=1000, max_tpm=1000000),
+    )
+
+    with sdb.SessionLocal() as db:
+        t1 = Translation(
+            url="https://ncode.syosetu.com/n7777aa/1/",
+            pid="p1",
+            original="彼が静かに歩いた。",
+            translated="그가 조용히 걸었다.",
+            timestamp=now,
+            updated_at=now,
+            folderName="정상소설",
+            title="1화",
+        )
+        db.add(t1)
+        db.flush()
+        tid = t1.id
+        db.commit()
+
+    pass_state = {"call_idx": 0}
+
+    def fake_post(url, json=None, headers=None, timeout=60):
+        qs = (json or {}).get("questions") or {}
+        pass_state["call_idx"] += 1
+        answers = {}
+        for k, spec in qs.items():
+            # Pass 1: semantic_audit returns near-miss uncertain probability (0.42 < 0.85, conf 0.58 < 0.70)
+            if k.startswith("p_") and spec.get("type") == "noul":
+                answers[k] = {"type": "noul", "noul": 0.42, "confidence": 0.58}
+            # Pass 2 recheck: finds a suspect translation
+            elif k.startswith("rc_") and spec.get("type") == "noul":
+                answers[k] = {"type": "noul", "noul": 0.88, "confidence": 0.91}
+            elif spec.get("type") == "choice":
+                first_k = next(iter((spec.get("criteria") or {}).keys()), "NONE")
+                answers[k] = {"type": "choice", "choice": first_k, "confidence": 0.90}
+            elif spec.get("type") == "bool":
+                answers[k] = {"type": "bool", "bool": False, "confidence": 0.92}
+            else:
+                answers[k] = {"type": "noul", "noul": 0.05, "confidence": 0.95}
+        return _FakeResp(200, {"answers": answers, "usage": {"promptTokenCount": 180, "candidatesTokenCount": 0}})
+
+    monkeypatch.setattr(
+        "server.services.decision_client.get_decision_session",
+        lambda: SimpleNamespace(post=fake_post),
+    )
+
+    with sdb.SessionLocal() as db:
+        step1 = dm._step_semantic_audit(db, auto_apply=False)
+        assert step1["calls"] == 1
+        assert step1["hits"] == 0
+        ev = db.query(DecisionEvaluation).filter(DecisionEvaluation.module_key == "semantic_audit").first()
+        assert ev is not None
+        assert ev.verdict == "clean"
+        p1 = json.loads(ev.payload_json)
+        assert p1.get("low_conf_clean") is True
+        assert int(p1.get("recheck_count") or 0) == 0
+
+        # Pass 2 recheck finds high-prob issue on rc_<tid> and sets recheck_count=1 so it won't loop
+        rec1 = dm.run_low_conf_clean_recheck_step(db, module_key="semantic_audit", auto_apply=False)
+        assert rec1["calls"] == 1
+        assert rec1["rechecked"] == 1
+        assert rec1["hits"] == 1
+
+        db.refresh(ev)
+        p2 = json.loads(ev.payload_json)
+        assert int(p2.get("recheck_count") or 0) == 1
+        assert p2.get("low_conf_clean") is False
+        assert ev.verdict == "mistranslated"
+        assert any(f.get("translation_id") == tid for f in (p2.get("flagged") or []))
+
+        # Calling recheck again skips already rechecked items (exhausted=True)
+        rec2 = dm.run_low_conf_clean_recheck_step(db, module_key="semantic_audit", auto_apply=False)
+        assert rec2["exhausted"] is True
+
+
+def test_web_inspector_illustrations_ruby_pids_and_apply_undo(monkeypatch, tmp_path):
+    from server.services import decision_web_inspector as dwi
+
+    Base.metadata.create_all(bind=sdb.engine)
+    _clear_decision_tables()
+    now = int(time.time())
+
+    monkeypatch.setattr("server.services.decision_client.settings.gemini_api_key", "test-key-123")
+    monkeypatch.setattr(
+        "server.services.decision_client._DEFAULT_RATE_LIMITER",
+        DecisionRateLimiter(max_rpm=1000, max_tpm=1000000),
+    )
+    monkeypatch.setattr("server.services.illustration_service.settings.data_dir", str(tmp_path))
+
+    ep_url = "https://ncode.syosetu.com/n8888bb/1/"
+    sample_html = """
+    <html><head><title>웹 검사 테스트</title></head><body>
+      <h1 class="p-novel__title">제1화 웹 진단</h1>
+      <div class="p-novel__text p-novel__text--preface"><p id="Lp1">작가 머리말</p></div>
+      <div class="p-novel__text js-novel-text">
+        <p id="L1">普通の段落です。</p>
+        <p id="L2"><ruby>魔法<rt>まほう</rt></ruby>と<ruby>剣<rt>つるぎ</rt></ruby>の世界だ。</p>
+        <p id="L3"><img src="https://img.example.com/scene01.png" alt="삽화1" /></p>
+        <p id="L4"><em class="emphasisDots"><span>強</span><span>調</span></em>の場面。</p>
+      </div>
+    </body></html>
+    """
+
+    with sdb.SessionLocal() as db:
+        t1 = Translation(
+            url=ep_url,
+            pid="p1",
+            original="普通の段落です。",
+            translated="평범한 문단입니다.",
+            timestamp=now,
+            updated_at=now,
+            folderName="테스트작품",
+            title="1화",
+        )
+        t2 = Translation(
+            url=ep_url,
+            pid="p2",
+            # Simulate ruby-concatenated DB corruption: 魔法まほう + 剣つるぎ
+            original="魔法まほうと剣つるぎの世界だ。",
+            translated="마법마호우와 검츠루기의 세계다.",
+            timestamp=now,
+            updated_at=now,
+            folderName="테스트작품",
+            title="1화",
+        )
+        t4 = Translation(
+            url=ep_url,
+            pid="p4",
+            original="強調の場面。",
+            translated="강조의 장면.",
+            timestamp=now,
+            updated_at=now,
+            folderName="테스트작품",
+            title="1화",
+        )
+        db.add_all([t1, t2, t4])
+        db.flush()
+        t2_id = t2.id
+        db.commit()
+
+    def fake_post(url, json=None, headers=None, timeout=60):
+        qs = (json or {}).get("questions") or {}
+        answers = {}
+        for k, spec in qs.items():
+            if spec.get("type") == "noul":
+                answers[k] = {"type": "noul", "noul": 0.91, "confidence": 0.93}
+            else:
+                answers[k] = {"type": "choice", "choice": "p2", "confidence": 0.94}
+        return _FakeResp(200, {"answers": answers, "usage": {"promptTokenCount": 220, "candidatesTokenCount": 0}})
+
+    monkeypatch.setattr(
+        "server.services.decision_client.get_decision_session",
+        lambda: SimpleNamespace(post=fake_post),
+    )
+
+    with sdb.SessionLocal() as db:
+        report = dwi.inspect_original_episode_web(
+            db,
+            url=ep_url,
+            folder_name="테스트작품",
+            html_override=sample_html,
+            run_decision_api=True,
+            auto_save_eval=True,
+        )
+
+    assert report["reachable"] is True
+    assert report["platform"] == "syosetu"
+    assert report["ruby_pids"] == ["p2"]
+    assert len(report["ruby_paragraphs"]) == 1
+    assert report["ruby_paragraphs"][0]["has_concatenated_in_db"] is True
+    assert len(report["illustrations_found"]) == 1
+    assert report["illustrations_found"][0]["after_pid"] == "p2"
+    assert any(ep.get("pid") == "p4" for ep in (report["extra_diagnostics"].get("emphasis_pids") or []))
+    assert len(report["created_evaluations"]) >= 2
+
+    # Mock image download for web_illustration_scan apply + Undo
+    img_bytes_io = io.BytesIO()
+    Image.new("RGB", (40, 40), color=(200, 60, 40)).save(img_bytes_io, format="PNG")
+    raw_png = img_bytes_io.getvalue()
+    monkeypatch.setattr(
+        dwi,
+        "requests",
+        SimpleNamespace(
+            get=lambda *a, **kw: SimpleNamespace(status_code=200, content=raw_png, raise_for_status=lambda: None)
+        ),
+    )
+
+    app = FastAPI()
+    app.include_router(decisions_router.router)
+    client = TestClient(app)
+
+    evals = client.get("/api/decisions/evaluations").json()["items"]
+    ill_ev = next(x for x in evals if x["module_key"] == "web_illustration_scan")
+    ruby_ev = next(x for x in evals if x["module_key"] == "web_ruby_audit")
+
+    # Apply web_illustration_scan + verify NovelIllustration created + Undo deletes it
+    app_res = client.post(
+        f"/api/decisions/evaluations/{ill_ev['id']}/apply",
+        json={"override": {"recommended_pid": "p2", "caption": "웹 삽화 등록"}},
+    )
+    assert app_res.status_code == 200 and app_res.json()["success"] is True
+    with sdb.SessionLocal() as db:
+        ill = db.query(NovelIllustration).first()
+        assert ill is not None and ill.after_pid == "p2" and ill.caption == "웹 삽화 등록"
+    assert client.post(f"/api/decisions/evaluations/{ill_ev['id']}/undo").json()["success"] is True
+    with sdb.SessionLocal() as db:
+        assert db.query(NovelIllustration).count() == 0
+
+    # Apply web_ruby_audit with clean original + edited translation + Undo restores DB
+    ruby_res = client.post(
+        f"/api/decisions/evaluations/{ruby_ev['id']}/apply",
+        json={"override": {"edited_translated": "마법과 검의 세계다.", "apply_clean_original": True}},
+    )
+    assert ruby_res.status_code == 200 and ruby_res.json()["success"] is True
+    with sdb.SessionLocal() as db:
+        row = db.get(Translation, t2_id)
+        assert row.translated == "마법과 검의 세계다."
+        assert "魔法(まほう)" in row.original
+    assert client.post(f"/api/decisions/evaluations/{ruby_ev['id']}/undo").json()["success"] is True
+    with sdb.SessionLocal() as db:
+        row = db.get(Translation, t2_id)
+        assert row.translated == "마법마호우와 검츠루기의 세계다."
+        assert row.original == "魔法まほうと剣つるぎの世界だ。"
+
 

@@ -5,14 +5,16 @@ import '../../services/sync_service.dart';
 import '../../services/character_fixer_service.dart';
 import '../../services/ai_review_service.dart';
 import '../../services/special_batch_service.dart';
+import '../../services/decisions_service.dart';
 import '../themes/reader_themes.dart';
 import '../themes/hyper_aesthetic_theme.dart';
 import '../glossary/character_fixer_screen.dart';
 import '../ai_review/ai_review_screen.dart';
 import '../ai_review/ai_reretranslate_screen.dart';
 import '../special_batch/special_batch_screen.dart';
+import '../decisions/decisions_hub_screen.dart';
 
-/// LANOVEL 4대 통합 검수 센터 (Comprehensive Review Center)
+/// LANOVEL 통합 검수 센터 (Comprehensive Review Center)
 class ReviewCenterScreen extends StatefulWidget {
   const ReviewCenterScreen({super.key});
 
@@ -25,11 +27,12 @@ class _ReviewCenterScreenState extends State<ReviewCenterScreen> with SingleTick
   bool _isServerOnline = false;
   bool _isLoadingCounts = true;
 
-  // 4대 검수 시스템별 실시간 대기 건수
+  // 통합 검수 시스템별 실시간 대기 건수
   int _charFixCount = 0;
   int _aiReviewCount = 0;
   int _aiReretranslateCount = 0;
   int _specialBatchCount = 0;
+  int _decisionsPendingCount = 0;
 
   @override
   void initState() {
@@ -52,6 +55,7 @@ class _ReviewCenterScreenState extends State<ReviewCenterScreen> with SingleTick
     int aiRev = 0;
     int aiRere = 0;
     int specBatch = 0;
+    int decPending = 0;
 
     if (online) {
       try {
@@ -79,6 +83,14 @@ class _ReviewCenterScreenState extends State<ReviewCenterScreen> with SingleTick
           specBatch += n.stagedCount;
         }
       } catch (_) {}
+
+      try {
+        final ov = await DecisionsService.fetchOverview();
+        final summary = ov['evaluation_summary'];
+        if (summary is Map) {
+          decPending = (summary['pending'] as num?)?.toInt() ?? 0;
+        }
+      } catch (_) {}
     }
 
     if (!mounted) return;
@@ -88,6 +100,7 @@ class _ReviewCenterScreenState extends State<ReviewCenterScreen> with SingleTick
       _aiReviewCount = aiRev;
       _aiReretranslateCount = aiRere;
       _specialBatchCount = specBatch;
+      _decisionsPendingCount = decPending;
       _isLoadingCounts = false;
     });
   }
@@ -171,9 +184,9 @@ class _ReviewCenterScreenState extends State<ReviewCenterScreen> with SingleTick
           _buildSummaryBanner(theme, primary),
           const SizedBox(height: 16),
 
-          // 2. 4대 검수 시스템 카드 리스트
+          // 2. 통합 검수 시스템 카드 리스트
           Text(
-            '4대 검수 파이프라인 (Admin Systems)',
+            '통합 검수 파이프라인 (Admin Systems)',
             style: TextStyle(color: theme.textColor, fontWeight: FontWeight.bold, fontSize: 15),
           ),
           const SizedBox(height: 10),
@@ -260,6 +273,26 @@ class _ReviewCenterScreenState extends State<ReviewCenterScreen> with SingleTick
               ).then((_) => _checkServerAndCounts());
             },
           ),
+          const SizedBox(height: 12),
+          // 시스템 5: Gemini Decisions 허브 스튜디오 (/decisions)
+          _buildSystemCard(
+            title: '디시전 허브 스튜디오',
+            subtitle: '집중 검수 · 원격 Auto-Sweep · Undo (/decisions)',
+            description: '7대 코어 + 원문 웹 진단(삽화·루비 PID) • 1건 집중 검토 • 수정 후 DB 반영 및 Undo',
+            icon: Icons.balance_rounded,
+            badge: '통합 허브',
+            badgeColor: Colors.tealAccent,
+            color: Colors.teal,
+            queueCount: _decisionsPendingCount,
+            queueUnit: '건 대기',
+            theme: theme,
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const DecisionsHubScreen()),
+              ).then((_) => _checkServerAndCounts());
+            },
+          ),
         ],
       ),
     );
@@ -327,6 +360,7 @@ class _ReviewCenterScreenState extends State<ReviewCenterScreen> with SingleTick
               _buildMetricItem('AI 검수', _aiReviewCount, '건', Colors.amber, theme),
               _buildMetricItem('재재번역', _aiReretranslateCount, '건', Colors.cyan, theme),
               _buildMetricItem('특별 적재', _specialBatchCount, '건', Colors.purpleAccent, theme),
+              _buildMetricItem('디시전', _decisionsPendingCount, '건', Colors.teal, theme),
             ],
           ),
         ],

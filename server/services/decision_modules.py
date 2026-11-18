@@ -22,17 +22,24 @@ from server.models import (
     ManualTranslationNovel,
     NovelIllustration,
     NovelSeparatorSetting,
+    SentenceHighlight,
     Tag,
     Translation,
 )
 from server.quota import get_decision_quota_summary
 from server.rule_classifier import is_pure_punctuation_only
-from server.routers.db_editor import check_rule_missing_status, load_character_rules
+from server.routers.db_editor import check_rule_missing_status, load_character_rules, save_character_rules
 from server.routers.separators import DEFAULT_GLOBAL_SEPARATORS
 from server.services.decision_client import (
     DecisionApiError,
     call_decisions_api,
 )
+from server.services.decision_web_inspector import (
+    WEB_MODULE_SPECS,
+    download_and_store_web_illustration,
+    run_web_module_step,
+)
+from server.services.illustration_service import delete_stored_file, normalize_after_pid, store_illustration_image
 from server.services.reviewed_service import reviewed_service
 from server.services.task_manager import task_manager
 from server.services.translation_engine import strip_html_hallucinations
@@ -115,12 +122,16 @@ MODULE_SPECS: Dict[str, Dict[str, Any]] = {
     },
 }
 
+ALL_MODULE_SPECS: Dict[str, Dict[str, Any]] = {**MODULE_SPECS, **WEB_MODULE_SPECS}
+
 # 빠른 상태 조회용 경량 TTL 캐시 (폴링 부하 방지)
 _NORMAL_EP_CACHE: Dict[str, Any] = {"ts": 0.0, "count": 0}
+_CHAR_CAND_CACHE: Dict[str, Any] = {"ts": 0.0, "count": 0}
 
 
 def invalidate_overview_cache() -> None:
     _NORMAL_EP_CACHE["ts"] = 0.0
+    _CHAR_CAND_CACHE["ts"] = 0.0
 
 
 def _get_censored_folders(db: Session) -> Set[str]:
@@ -231,8 +242,14 @@ def _count_normal_episodes(db: Session, normal_books: List[str]) -> int:
 
 
 def _count_character_candidates(db: Session, normal_books_set: Set[str]) -> int:
+    now = time.monotonic()
+    if (now - _CHAR_CAND_CACHE["ts"]) < 60.0 and _CHAR_CAND_CACHE["ts"] > 0:
+        return int(_CHAR_CAND_CACHE["count"])
+
     all_rules = load_character_rules()
     if not all_rules:
+        _CHAR_CAND_CACHE["ts"] = now
+        _CHAR_CAND_CACHE["count"] = 0
         return 0
     evaluated_keys = {
         r[0]
@@ -268,7 +285,83 @@ def _count_character_candidates(db: Session, normal_books_set: Set[str]) -> int:
                 is_miss, _, _ = check_rule_missing_status(orig or "", trans or "", rule)
                 if is_miss:
                     count += 1
+    _CHAR_CAND_CACHE["ts"] = now
+    _CHAR_CAND_CACHE["count"] = count
     return count
+
+
+def is_low_confidence_clean(
+    module_key: str,
+    verdict: str,
+    confidence: Optional[float],
+    payload: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """
+    신뢰도가 낮은 Clean/Pass 판정 여부 판단 (요구사항 #6).
+    1차 대기열이 모두 소진된 뒤 2차 정밀 재검사 대상으로 기록합니다.
+    """
+    p = payload or {}
+    conf = float(confidence) if confidence is not None else 1.0
+    if module_key == "semantic_audit":
+        return verdict == "clean" and (conf < 0.70 or bool(p.get("partial_safety_skipped")))
+    if module_key == "separator_detect":
+        pref_p = float(p.get("has_preface_prob") or 0.0)
+        aft_p = float(p.get("has_afterword_prob") or 0.0)
+        return verdict == "none_detected" and (conf < 0.72 or max(pref_p, aft_p) >= 0.35)
+    if module_key == "ai_review_triage":
+        return verdict == "approve_ai" and conf < 0.75
+    return False
+
+
+def get_low_conf_clean_counts_by_module(db: Session) -> Dict[str, int]:
+    """2차 재검사 대기 중인 저신뢰 Clean 항목 건수를 모듈별로 집계합니다."""
+    rows = (
+        db.query(DecisionEvaluation.module_key, DecisionEvaluation.payload_json)
+        .filter(DecisionEvaluation.payload_json.like('%"low_conf_clean": true%'))
+        .all()
+    )
+    counts: Dict[str, int] = {}
+    for m_key, p_json in rows:
+        try:
+            p = json.loads(p_json or "{}")
+        except Exception:
+            continue
+        if p.get("low_conf_clean") is True and int(p.get("recheck_count") or 0) == 0:
+            counts[m_key] = counts.get(m_key, 0) + 1
+    return counts
+
+
+def get_web_modules_status(db: Session) -> List[Dict[str, Any]]:
+    """원문 웹페이지 방문 진단 신규 모듈 상태 목록을 반환합니다."""
+    normal_books = _get_normal_books(db)
+    total_normal_eps = _count_normal_episodes(db, normal_books)
+    ready_rows = (
+        db.query(DecisionEvaluation.module_key, func.count(DecisionEvaluation.id))
+        .filter(DecisionEvaluation.applied == 0, DecisionEvaluation.module_key.in_(list(WEB_MODULE_SPECS.keys())))
+        .group_by(DecisionEvaluation.module_key)
+        .all()
+    )
+    ready_map = {k: int(v or 0) for k, v in ready_rows}
+
+    out: List[Dict[str, Any]] = []
+    for idx, (mkey, spec) in enumerate(WEB_MODULE_SPECS.items(), start=1):
+        done_urls = int(
+            db.query(func.count(func.distinct(DecisionEvaluation.target_url)))
+            .filter(DecisionEvaluation.module_key == mkey, DecisionEvaluation.target_url.isnot(None))
+            .scalar()
+            or 0
+        )
+        pending = max(0, total_normal_eps - done_urls)
+        out.append({
+            **spec,
+            "rank": idx,
+            "pending_count": pending,
+            "est_calls_needed": pending,
+            "ready_to_apply_count": ready_map.get(mkey, 0),
+            "recheck_pending_count": 0,
+            "efficiency_score": round(spec["impact_weight"] + min(10.0, math.log10(pending + 1) * 2.5), 1) if pending > 0 else 0.0,
+        })
+    return out
 
 
 def get_ranked_modules_status(db: Session) -> List[Dict[str, Any]]:
@@ -365,6 +458,7 @@ def get_ranked_modules_status(db: Session) -> List[Dict[str, Any]]:
         .all()
     )
     ready_map = {k: int(v or 0) for k, v in ready_to_apply_rows}
+    recheck_map = get_low_conf_clean_counts_by_module(db)
 
     ranked: List[Dict[str, Any]] = []
     for key, spec in MODULE_SPECS.items():
@@ -383,6 +477,7 @@ def get_ranked_modules_status(db: Session) -> List[Dict[str, Any]]:
             "pending_count": pending,
             "est_calls_needed": est_calls,
             "ready_to_apply_count": ready_map.get(key, 0),
+            "recheck_pending_count": recheck_map.get(key, 0),
             "efficiency_score": roi_score,
         })
 
@@ -406,7 +501,12 @@ def _upsert_evaluation(
     payload: Dict[str, Any],
 ) -> DecisionEvaluation:
     now_ts = int(time.time())
-    payload_str = json.dumps(payload, ensure_ascii=False)
+    enriched = dict(payload or {})
+    recheck_cnt = int(enriched.get("recheck_count") or 0)
+    enriched["recheck_count"] = recheck_cnt
+    if "low_conf_clean" not in enriched:
+        enriched["low_conf_clean"] = is_low_confidence_clean(module_key, verdict, confidence, enriched)
+    payload_str = json.dumps(enriched, ensure_ascii=False)
     existing = (
         db.query(DecisionEvaluation)
         .filter(
@@ -444,11 +544,23 @@ def _upsert_evaluation(
 
 
 # ---------------------------------------------------------------------------
-# 개별 적용(Apply) 핸들러
+# 개별 적용(Apply) & 되돌리기(Undo) 핸들러
 # ---------------------------------------------------------------------------
 
-def apply_evaluation_record(db: Session, ev: DecisionEvaluation) -> Tuple[bool, str]:
-    """DecisionEvaluation 레코드 1건을 실제 LANOVEL DB에 안전하게 반영합니다."""
+def _save_eval_payload(ev: DecisionEvaluation, payload: Dict[str, Any]) -> None:
+    ev.payload_json = json.dumps(payload, ensure_ascii=False)
+
+
+def apply_evaluation_record(
+    db: Session,
+    ev: DecisionEvaluation,
+    override: Optional[Dict[str, Any]] = None,
+) -> Tuple[bool, str]:
+    """
+    DecisionEvaluation 레코드 1건을 실제 LANOVEL DB에 안전하게 반영합니다.
+    - override가 전달되면 DB 반영 전 사용자가 수정한 내용/작업 종류를 우선 반영합니다.
+    - 반영 직전 원본 상태를 payload['_undo_snapshot']에 저장해 100% Undo를 지원합니다.
+    """
     if ev.applied == 1:
         return True, "이미 반영됨"
 
@@ -456,7 +568,10 @@ def apply_evaluation_record(db: Session, ev: DecisionEvaluation) -> Tuple[bool, 
         payload = json.loads(ev.payload_json or "{}")
     except Exception:
         payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
 
+    ov = override if isinstance(override, dict) else {}
     now_ts = int(time.time())
 
     if ev.module_key == "ai_review_triage":
@@ -469,90 +584,238 @@ def apply_evaluation_record(db: Session, ev: DecisionEvaluation) -> Tuple[bool, 
             ev.updated_at = now_ts
             return False, "AiReviewQueue 항목이 존재하지 않아 스킵함"
 
-        if ev.verdict == "approve_ai":
+        eff_verdict = (ov.get("verdict") or ev.verdict or "").strip()
+        edited_text = ov.get("edited_translated")
+
+        if eff_verdict == "approve_ai" or edited_text is not None:
             trans = db.query(Translation).filter(Translation.id == q_item.translation_id).first()
             if not trans:
                 ev.applied = -1
                 ev.updated_at = now_ts
                 return False, "원본 Translation 레코드 없음"
-            if reviewed_service.is_chapter_reviewed(trans.url, trans.folderName):
+            if reviewed_service.is_chapter_reviewed(trans.url, trans.folderName) and not ov.get("force_if_reviewed"):
                 ev.applied = -1
                 ev.updated_at = now_ts
                 return False, f"검수완료 잠금 회차 보호({trans.url})"
 
-            q_item.old_translated_text = trans.translated
-            final_text = (strip_html_hallucinations(q_item.ai_translated_text or "") or "").strip()
+            raw_final = edited_text if edited_text is not None else q_item.ai_translated_text
+            final_text = (strip_html_hallucinations(raw_final or "") or "").strip()
             if not final_text:
                 return False, "AI 번역문이 비어 있어 승인 불가"
+
+            payload["_undo_snapshot"] = {
+                "kind": "ai_review_triage_approve",
+                "queue_id": q_item.id,
+                "translation_id": q_item.translation_id,
+                "prev_ev_verdict": ev.verdict,
+                "prev_queue_status": q_item.status,
+                "prev_old_translated": q_item.old_translated_text,
+                "prev_ai_translated": q_item.ai_translated_text,
+                "prev_trans_translated": trans.translated,
+                "prev_trans_timestamp": trans.timestamp,
+                "prev_trans_updated_at": trans.updated_at,
+            }
+            q_item.old_translated_text = trans.translated
+            q_item.ai_translated_text = final_text
             trans.translated = final_text
             trans.timestamp = now_ts
             trans.updated_at = now_ts
             q_item.status = "approved"
             q_item.updated_at = now_ts
+            if edited_text is not None:
+                payload["ai_translated_text"] = final_text
+                payload["user_edited"] = True
+            ev.verdict = "approve_ai"
             ev.applied = 1
             ev.updated_at = now_ts
-            return True, "AI 번역 자동 승인 반영 완료"
+            _save_eval_payload(ev, payload)
+            return True, "AI 번역 수정/승인 반영 완료" if edited_text is not None else "AI 번역 자동 승인 반영 완료"
 
-        if ev.verdict == "reject_reretranslate":
+        if eff_verdict == "reject_reretranslate":
+            payload["_undo_snapshot"] = {
+                "kind": "ai_review_triage_reject",
+                "queue_id": q_item.id,
+                "prev_ev_verdict": ev.verdict,
+                "prev_queue_status": q_item.status,
+            }
             q_item.status = "pending_reretranslate"
             q_item.updated_at = now_ts
+            ev.verdict = "reject_reretranslate"
             ev.applied = 1
             ev.updated_at = now_ts
+            _save_eval_payload(ev, payload)
             return True, "재재번역 대기열(pending_reretranslate)로 이동 완료"
 
         return False, "수동 확인 필요(needs_human) 항목은 자동 반영 대상이 아닙니다"
 
     if ev.module_key == "semantic_audit":
         flagged = payload.get("flagged") or []
-        if not flagged:
+        near_misses = payload.get("near_miss_candidates") or []
+        all_candidates = list(flagged) + [
+            nm for nm in near_misses
+            if nm.get("translation_id") not in {f.get("translation_id") for f in flagged}
+        ]
+        selected_tids = ov.get("selected_tids")
+        edited_paras = ov.get("edited_paragraphs") or {}
+        target_action = (ov.get("target_action") or "ai_review").strip()
+
+        if selected_tids is not None:
+            sel_set = {int(x) for x in selected_tids if str(x).isdigit()}
+            target_items = [it for it in all_candidates if int(it.get("translation_id") or 0) in sel_set]
+            # 사용자가 edited_paragraphs에 직접 입력했으나 candidate에 없으면 tid 기준으로도 보충
+            existing_tids = {int(it.get("translation_id") or 0) for it in target_items}
+            for tid_val in sel_set:
+                if tid_val not in existing_tids:
+                    target_items.append({"translation_id": tid_val})
+        else:
+            target_items = list(flagged)
+
+        if not target_items and not edited_paras:
+            payload["_undo_snapshot"] = {"kind": "clean_ack"}
             ev.applied = 1
             ev.updated_at = now_ts
+            _save_eval_payload(ev, payload)
             return True, "이상 없음(clean)"
 
-        if ev.target_url and reviewed_service.is_chapter_reviewed(ev.target_url, ev.folder_name):
+        if ev.target_url and reviewed_service.is_chapter_reviewed(ev.target_url, ev.folder_name) and not ov.get("force_if_reviewed"):
             ev.applied = -1
             ev.updated_at = now_ts
             return False, "검수완료 잠금 회차 보호"
 
-        added = 0
-        for item in flagged:
+        created_queue_ids: List[int] = []
+        updated_queue_prevs: List[Dict[str, Any]] = []
+        prev_translations: Dict[str, Dict[str, Any]] = {}
+        created_highlight_ids: List[int] = []
+        updated_highlight_prevs: List[Dict[str, Any]] = []
+        added_or_saved = 0
+
+        for item in target_items:
             tid = item.get("translation_id")
             if not tid:
-                continue
-            exists_q = db.query(AiReviewQueue.id).filter(AiReviewQueue.translation_id == tid).first()
-            if exists_q:
                 continue
             trans = db.query(Translation).filter(Translation.id == tid).first()
             if not trans:
                 continue
-            db.add(
-                AiReviewQueue(
-                    translation_id=trans.id,
-                    original_text=trans.original or "",
-                    old_translated_text=trans.translated or "",
-                    ai_translated_text=trans.translated or "",
-                    status="pending_review",
-                    model_used="Decision-Audit",
-                    created_at=now_ts,
-                    updated_at=now_ts,
+
+            custom_txt = edited_paras.get(str(tid))
+            if custom_txt is None:
+                custom_txt = edited_paras.get(tid)
+            cleaned_custom = (strip_html_hallucinations(custom_txt) or "").strip() if custom_txt is not None else None
+
+            if target_action == "direct_save":
+                new_trans_txt = cleaned_custom if cleaned_custom is not None else (trans.translated or "")
+                if not new_trans_txt:
+                    continue
+                prev_translations[str(trans.id)] = {
+                    "translated": trans.translated,
+                    "timestamp": trans.timestamp,
+                    "updated_at": trans.updated_at,
+                }
+                trans.translated = new_trans_txt
+                trans.timestamp = now_ts
+                trans.updated_at = now_ts
+                added_or_saved += 1
+            elif target_action == "highlight":
+                pid_val = (trans.pid or item.get("pid") or f"T{trans.id}").strip()
+                hl = (
+                    db.query(SentenceHighlight)
+                    .filter(SentenceHighlight.url == trans.url, SentenceHighlight.pid == pid_val)
+                    .first()
                 )
-            )
-            added += 1
+                if hl:
+                    updated_highlight_prevs.append({
+                        "id": hl.id,
+                        "is_resolved": hl.is_resolved,
+                        "note": hl.note,
+                        "translated": hl.translated,
+                        "updated_at": hl.updated_at,
+                    })
+                    hl.is_resolved = 0
+                    hl.note = (ov.get("note") or f"Decisions 감사 (확률 {item.get('prob', '-')})")
+                    hl.translated = cleaned_custom or trans.translated or ""
+                    hl.updated_at = now_ts
+                else:
+                    hl = SentenceHighlight(
+                        book_name=trans.folderName or ev.folder_name or "미분류",
+                        chapter_title=trans.title or payload.get("episode_title") or "",
+                        url=trans.url,
+                        pid=pid_val,
+                        original=trans.original or "",
+                        translated=cleaned_custom or trans.translated or "",
+                        note=ov.get("note") or f"Decisions 감사 (확률 {item.get('prob', '-')})",
+                        created_at=now_ts,
+                        updated_at=now_ts,
+                        is_resolved=0,
+                    )
+                    db.add(hl)
+                    db.flush()
+                    created_highlight_ids.append(hl.id)
+                added_or_saved += 1
+            else:
+                q_status = "pending_reretranslate" if target_action == "reretranslate" else "pending_review"
+                exists_q = db.query(AiReviewQueue).filter(AiReviewQueue.translation_id == tid).first()
+                if exists_q:
+                    updated_queue_prevs.append({
+                        "id": exists_q.id,
+                        "status": exists_q.status,
+                        "ai_translated_text": exists_q.ai_translated_text,
+                        "updated_at": exists_q.updated_at,
+                    })
+                    exists_q.status = q_status
+                    if cleaned_custom:
+                        exists_q.ai_translated_text = cleaned_custom
+                    exists_q.updated_at = now_ts
+                    added_or_saved += 1
+                else:
+                    new_q = AiReviewQueue(
+                        translation_id=trans.id,
+                        original_text=trans.original or "",
+                        old_translated_text=trans.translated or "",
+                        ai_translated_text=cleaned_custom or trans.translated or "",
+                        status=q_status,
+                        model_used="Decision-Audit",
+                        created_at=now_ts,
+                        updated_at=now_ts,
+                    )
+                    db.add(new_q)
+                    db.flush()
+                    created_queue_ids.append(new_q.id)
+                    added_or_saved += 1
+
+        payload["_undo_snapshot"] = {
+            "kind": "semantic_audit",
+            "target_action": target_action,
+            "created_queue_ids": created_queue_ids,
+            "updated_queue_prevs": updated_queue_prevs,
+            "prev_translations": prev_translations,
+            "created_highlight_ids": created_highlight_ids,
+            "updated_highlight_prevs": updated_highlight_prevs,
+        }
+        if edited_paras:
+            payload["edited_paragraphs"] = edited_paras
         ev.applied = 1
         ev.updated_at = now_ts
-        return True, f"의심 문단 {added}건을 AI 검수 큐에 등록함"
+        _save_eval_payload(ev, payload)
+        action_msg = {
+            "direct_save": f"의심 문단 {added_or_saved}건의 수정 번역문을 본 DB에 직접 반영함",
+            "highlight": f"의심 문단 {added_or_saved}건을 수정 대기 마킹으로 등록함",
+            "reretranslate": f"의심 문단 {added_or_saved}건을 재재번역 대기열에 등록함",
+        }.get(target_action, f"의심 문단 {added_or_saved}건을 AI 검수 큐에 등록함")
+        return True, action_msg
 
     if ev.module_key == "separator_detect":
         folder_name = (ev.folder_name or "").strip()
-        candidates = payload.get("detected_separators") or []
+        raw_seps = ov.get("separators") if isinstance(ov.get("separators"), list) else (payload.get("detected_separators") or [])
         valid_seps = [
             s.strip()
-            for s in candidates
+            for s in raw_seps
             if isinstance(s, str) and 1 <= len(s.strip()) <= 40 and s.strip() not in DEFAULT_GLOBAL_SEPARATORS
         ]
         if not folder_name or not valid_seps:
+            payload["_undo_snapshot"] = {"kind": "clean_ack"}
             ev.applied = 1
             ev.updated_at = now_ts
+            _save_eval_payload(ev, payload)
             return True, "추가 등록할 고유 구분선 없음"
 
         setting_row = (
@@ -560,6 +823,13 @@ def apply_evaluation_record(db: Session, ev: DecisionEvaluation) -> Tuple[bool, 
             .filter(NovelSeparatorSetting.novel_title == folder_name)
             .first()
         )
+        payload["_undo_snapshot"] = {
+            "kind": "separator_detect",
+            "folder_name": folder_name,
+            "existed": bool(setting_row),
+            "prev_separators": setting_row.separators if setting_row else None,
+            "prev_updated_at": setting_row.updated_at if setting_row else None,
+        }
         existing_seps: List[str] = []
         if setting_row:
             try:
@@ -579,19 +849,26 @@ def apply_evaluation_record(db: Session, ev: DecisionEvaluation) -> Tuple[bool, 
                     updated_at=now_ts,
                 )
             )
+        payload["detected_separators"] = valid_seps
+        ev.verdict = "detected"
         ev.applied = 1
         ev.updated_at = now_ts
+        _save_eval_payload(ev, payload)
         return True, f"구분선 {len(valid_seps)}개 등록 완료"
 
     if ev.module_key == "book_tagging":
         folder_name = (ev.folder_name or "").strip()
-        rec_tags = [t.strip() for t in (payload.get("recommended_tags") or []) if isinstance(t, str) and t.strip()]
+        raw_tags = ov.get("tags") if isinstance(ov.get("tags"), list) else (payload.get("recommended_tags") or [])
+        rec_tags = [t.strip() for t in raw_tags if isinstance(t, str) and t.strip()]
         if not folder_name or not rec_tags:
+            payload["_undo_snapshot"] = {"kind": "clean_ack"}
             ev.applied = 1
             ev.updated_at = now_ts
+            _save_eval_payload(ev, payload)
             return True, "추천 태그 없음"
 
-        for tag_name in rec_tags[:5]:
+        added_tag_ids: List[int] = []
+        for tag_name in rec_tags[:10]:
             tag_row = db.query(Tag).filter(Tag.name == tag_name).first()
             if not tag_row:
                 tag_row = Tag(name=tag_name)
@@ -604,13 +881,22 @@ def apply_evaluation_record(db: Session, ev: DecisionEvaluation) -> Tuple[bool, 
             )
             if not exists_bt:
                 db.add(BookTag(book_folderName=folder_name, tag_id=tag_row.id))
+                added_tag_ids.append(tag_row.id)
+
+        payload["_undo_snapshot"] = {
+            "kind": "book_tagging",
+            "folder_name": folder_name,
+            "added_tag_ids": added_tag_ids,
+        }
+        payload["recommended_tags"] = rec_tags[:10]
         ev.applied = 1
         ev.updated_at = now_ts
-        return True, f"태그 {len(rec_tags[:5])}개 적용 완료"
+        _save_eval_payload(ev, payload)
+        return True, f"태그 {len(rec_tags[:10])}개 적용 완료 (신규 {len(added_tag_ids)}개)"
 
     if ev.module_key == "illustration_match":
         illu_id = payload.get("illustration_id")
-        rec_pid = (payload.get("recommended_pid") or "").strip()
+        rec_pid = normalize_after_pid(ov.get("recommended_pid") or payload.get("recommended_pid") or "")
         if not illu_id or not rec_pid:
             return False, "추천 PID 정보 없음"
         illu = db.query(NovelIllustration).filter(NovelIllustration.id == illu_id).first()
@@ -618,18 +904,426 @@ def apply_evaluation_record(db: Session, ev: DecisionEvaluation) -> Tuple[bool, 
             ev.applied = -1
             ev.updated_at = now_ts
             return False, "삽화 레코드 없음"
+        payload["_undo_snapshot"] = {
+            "kind": "illustration_match",
+            "illustration_id": illu.id,
+            "prev_after_pid": illu.after_pid,
+            "prev_caption": illu.caption,
+            "prev_updated_at": illu.updated_at,
+        }
         illu.after_pid = rec_pid
+        if ov.get("caption") is not None:
+            illu.caption = str(ov.get("caption") or "").strip()
         illu.updated_at = now_ts
+        payload["recommended_pid"] = rec_pid
         ev.applied = 1
         ev.updated_at = now_ts
+        _save_eval_payload(ev, payload)
         return True, f"삽화 after_pid를 '{rec_pid}'로 업데이트 완료"
 
-    if ev.module_key in ("reretranslate_routing", "character_disambig"):
+    if ev.module_key == "reretranslate_routing":
+        queue_id = payload.get("queue_id")
+        if not queue_id and ev.entity_key.startswith("reret:"):
+            raw_q = ev.entity_key.split(":", 1)[1]
+            if raw_q.isdigit():
+                queue_id = int(raw_q)
+        rec_model = (ov.get("recommended_model") or payload.get("recommended_model") or ev.verdict or "gemini-3.6-flash").strip()
+        edited_text = ov.get("edited_translated")
+
+        q_item = db.query(AiReviewQueue).filter(AiReviewQueue.id == queue_id).first() if queue_id else None
+        trans = db.query(Translation).filter(Translation.id == q_item.translation_id).first() if q_item else None
+        payload["_undo_snapshot"] = {
+            "kind": "reretranslate_routing",
+            "queue_id": q_item.id if q_item else None,
+            "prev_ev_verdict": ev.verdict,
+            "prev_model_used": q_item.model_used if q_item else None,
+            "prev_queue_status": q_item.status if q_item else None,
+            "prev_ai_translated": q_item.ai_translated_text if q_item else None,
+            "translation_id": trans.id if trans else None,
+            "prev_trans_translated": trans.translated if trans else None,
+            "prev_trans_timestamp": trans.timestamp if trans else None,
+            "prev_trans_updated_at": trans.updated_at if trans else None,
+        }
+
+        if edited_text is not None and str(edited_text).strip():
+            final_txt = (strip_html_hallucinations(str(edited_text)) or "").strip()
+            if trans:
+                if reviewed_service.is_chapter_reviewed(trans.url, trans.folderName) and not ov.get("force_if_reviewed"):
+                    return False, f"검수완료 잠금 회차 보호({trans.url})"
+                trans.translated = final_txt
+                trans.timestamp = now_ts
+                trans.updated_at = now_ts
+            if q_item:
+                q_item.ai_translated_text = final_txt
+                q_item.status = "approved"
+                q_item.updated_at = now_ts
+            msg = "직접 수정한 번역문을 DB에 즉시 반영하고 재번역 대기열을 완료 처리했습니다"
+        else:
+            if q_item:
+                q_item.model_used = rec_model
+                q_item.updated_at = now_ts
+            payload["recommended_model"] = rec_model
+            ev.verdict = rec_model
+            msg = f"재재번역 추천 모델 '{rec_model}' 배정 완료"
+
         ev.applied = 1
         ev.updated_at = now_ts
-        return True, "판정 결과 확인/확정 완료"
+        _save_eval_payload(ev, payload)
+        return True, msg
+
+    if ev.module_key == "character_disambig":
+        tid = payload.get("translation_id")
+        edited_text = ov.get("edited_translated")
+        action = (ov.get("action") or ("apply_translation" if (edited_text is not None and str(edited_text).strip()) else "confirm_only")).strip()
+        exc_word = (ov.get("exception_word") or "").strip()
+        src_word = (payload.get("source") or "").strip()
+
+        if action == "apply_translation" and tid:
+            trans = db.query(Translation).filter(Translation.id == tid).first()
+            if not trans:
+                return False, "원본 Translation 레코드 없음"
+            if reviewed_service.is_chapter_reviewed(trans.url, trans.folderName) and not ov.get("force_if_reviewed"):
+                return False, f"검수완료 잠금 회차 보호({trans.url})"
+            final_txt = (strip_html_hallucinations(str(edited_text if edited_text is not None else trans.translated or "")) or "").strip()
+            if not final_txt:
+                return False, "수정할 번역문이 비어 있습니다"
+            payload["_undo_snapshot"] = {
+                "kind": "character_disambig_trans",
+                "translation_id": trans.id,
+                "prev_translated": trans.translated,
+                "prev_timestamp": trans.timestamp,
+                "prev_updated_at": trans.updated_at,
+            }
+            trans.translated = final_txt
+            trans.timestamp = now_ts
+            trans.updated_at = now_ts
+            payload["translated"] = final_txt
+            ev.applied = 1
+            ev.updated_at = now_ts
+            _save_eval_payload(ev, payload)
+            return True, "인명 교정 번역문 DB 반영 완료"
+
+        if action == "add_exception":
+            word_to_add = exc_word or src_word
+            folder_name = (ev.folder_name or "").strip()
+            if not folder_name or not word_to_add:
+                return False, "제외 단어 또는 소설 폴더 정보가 없습니다"
+            all_rules = load_character_rules()
+            book_rules = all_rules.get(folder_name) or []
+            added_to_rule = False
+            for r in book_rules:
+                if not isinstance(r, dict):
+                    continue
+                if not src_word or (r.get("source") or "").strip() == src_word:
+                    excs = r.setdefault("exceptions", [])
+                    if isinstance(excs, list) and word_to_add not in excs:
+                        excs.append(word_to_add)
+                        added_to_rule = True
+            if added_to_rule:
+                save_character_rules(all_rules)
+            payload["_undo_snapshot"] = {
+                "kind": "character_disambig_exception",
+                "folder_name": folder_name,
+                "source": src_word,
+                "word": word_to_add if added_to_rule else None,
+            }
+            ev.applied = 1
+            ev.updated_at = now_ts
+            _save_eval_payload(ev, payload)
+            invalidate_overview_cache()
+            return True, f"오탐 예외 단어 '{word_to_add}' 규칙에 등록 완료"
+
+        payload["_undo_snapshot"] = {"kind": "clean_ack"}
+        ev.applied = 1
+        ev.updated_at = now_ts
+        _save_eval_payload(ev, payload)
+        return True, "인명 판정 확인/확정 완료"
+
+    if ev.module_key == "web_ruby_audit":
+        tid = payload.get("translation_id")
+        trans = db.query(Translation).filter(Translation.id == tid).first() if tid else None
+        if not trans and ev.target_url and payload.get("pid"):
+            trans = (
+                db.query(Translation)
+                .filter(Translation.url == ev.target_url, Translation.pid == payload["pid"])
+                .first()
+            )
+        if not trans:
+            payload["_undo_snapshot"] = {"kind": "clean_ack"}
+            ev.applied = 1
+            ev.updated_at = now_ts
+            _save_eval_payload(ev, payload)
+            return True, "루비 판정 확인 완료 (매칭 DB 단락 없음)"
+
+        if reviewed_service.is_chapter_reviewed(trans.url, trans.folderName) and not ov.get("force_if_reviewed"):
+            return False, f"검수완료 잠금 회차 보호({trans.url})"
+
+        edited_text = ov.get("edited_translated")
+        apply_clean_orig = bool(ov.get("apply_clean_original", payload.get("has_concatenated_in_db")))
+
+        payload["_undo_snapshot"] = {
+            "kind": "web_ruby_audit",
+            "translation_id": trans.id,
+            "prev_translated": trans.translated,
+            "prev_original": trans.original,
+            "prev_timestamp": trans.timestamp,
+            "prev_updated_at": trans.updated_at,
+        }
+        changed_parts: List[str] = []
+        if edited_text is not None and str(edited_text).strip():
+            final_txt = (strip_html_hallucinations(str(edited_text)) or "").strip()
+            trans.translated = final_txt
+            trans.timestamp = now_ts
+            trans.updated_at = now_ts
+            payload["db_translated"] = final_txt
+            changed_parts.append("번역문 수정")
+        if apply_clean_orig and payload.get("clean_original_with_parens"):
+            trans.original = str(payload["clean_original_with_parens"])
+            trans.updated_at = now_ts
+            payload["db_original"] = trans.original
+            changed_parts.append("원문 루비(괄호) 정제")
+
+        ev.applied = 1
+        ev.updated_at = now_ts
+        _save_eval_payload(ev, payload)
+        return True, f"원문 루비 검수 반영 완료 ({', '.join(changed_parts) or '확인'})"
+
+    if ev.module_key == "web_illustration_scan":
+        book_name = (ev.folder_name or "미분류").strip()
+        chapter_url = (ev.target_url or "").strip()
+        chapter_title = (payload.get("episode_title") or "").strip()
+        rec_pid = normalize_after_pid(ov.get("recommended_pid") or payload.get("recommended_pid") or "END")
+        caption = str(ov.get("caption") if ov.get("caption") is not None else (payload.get("caption") or "")).strip()
+
+        if payload.get("image_base64"):
+            stored = store_illustration_image(book_name, image_base64=payload["image_base64"])
+            illu = NovelIllustration(
+                book_name=book_name,
+                chapter_url=chapter_url,
+                chapter_title=chapter_title,
+                after_pid=rec_pid,
+                sort_order=0,
+                caption=caption,
+                file_rel_path=stored["file_rel_path"],
+                mime_type=stored["mime_type"],
+                width=stored["width"],
+                height=stored["height"],
+                file_size=stored["file_size"],
+                created_at=now_ts,
+                updated_at=now_ts,
+            )
+            db.add(illu)
+            db.flush()
+        else:
+            img_url = (ov.get("img_url") or payload.get("img_url") or "").strip()
+            if not img_url:
+                return False, "삽화 이미지 URL이 없습니다"
+            illu = download_and_store_web_illustration(
+                db,
+                book_name=book_name,
+                chapter_url=chapter_url,
+                chapter_title=chapter_title,
+                img_url=img_url,
+                after_pid=rec_pid,
+                caption=caption,
+            )
+
+        payload["_undo_snapshot"] = {
+            "kind": "web_illustration_scan",
+            "created_illustration_id": illu.id,
+            "file_rel_path": illu.file_rel_path,
+        }
+        payload["recommended_pid"] = rec_pid
+        payload["illustration_id"] = illu.id
+        ev.applied = 1
+        ev.updated_at = now_ts
+        _save_eval_payload(ev, payload)
+        return True, f"원문 웹 삽화를 본문({rec_pid})에 등록 완료"
+
+    if ev.module_key == "web_page_audit":
+        payload["_undo_snapshot"] = {"kind": "clean_ack"}
+        ev.applied = 1
+        ev.updated_at = now_ts
+        _save_eval_payload(ev, payload)
+        return True, "원문 웹 진단 결과 확인 완료"
 
     return False, f"지원하지 않는 모듈: {ev.module_key}"
+
+
+def undo_evaluation_record(db: Session, ev: DecisionEvaluation) -> Tuple[bool, str]:
+    """
+    DB 반영 완료(applied=1) 또는 무시(applied=-1) 처리된 판정 결과를
+    원래의 반영 대기(applied=0) 상태로 100% 역복원(Undo)합니다 (요구사항 #5).
+    """
+    now_ts = int(time.time())
+    if ev.applied == 0:
+        return False, "이미 반영 대기 상태입니다."
+
+    if ev.applied == -1:
+        ev.applied = 0
+        ev.updated_at = now_ts
+        invalidate_overview_cache()
+        return True, "무시 처리를 취소하고 반영 대기 상태로 복원했습니다."
+
+    try:
+        payload = json.loads(ev.payload_json or "{}")
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+
+    snap = payload.pop("_undo_snapshot", None)
+    if not isinstance(snap, dict):
+        ev.applied = 0
+        ev.updated_at = now_ts
+        _save_eval_payload(ev, payload)
+        invalidate_overview_cache()
+        return True, "반영 상태를 대기열로 되돌렸습니다 (스냅샷 없는 이전 기록)."
+
+    kind = snap.get("kind")
+
+    if kind == "ai_review_triage_approve":
+        q_item = db.query(AiReviewQueue).filter(AiReviewQueue.id == snap.get("queue_id")).first()
+        trans = db.query(Translation).filter(Translation.id == snap.get("translation_id")).first()
+        if trans:
+            trans.translated = snap.get("prev_trans_translated")
+            if snap.get("prev_trans_timestamp") is not None:
+                trans.timestamp = snap["prev_trans_timestamp"]
+            trans.updated_at = snap.get("prev_trans_updated_at")
+        if q_item:
+            q_item.status = snap.get("prev_queue_status") or "pending_review"
+            q_item.old_translated_text = snap.get("prev_old_translated")
+            q_item.ai_translated_text = snap.get("prev_ai_translated")
+            q_item.updated_at = now_ts
+        if snap.get("prev_ev_verdict"):
+            ev.verdict = snap["prev_ev_verdict"]
+
+    elif kind == "ai_review_triage_reject":
+        q_item = db.query(AiReviewQueue).filter(AiReviewQueue.id == snap.get("queue_id")).first()
+        if q_item:
+            q_item.status = snap.get("prev_queue_status") or "pending_review"
+            q_item.updated_at = now_ts
+        if snap.get("prev_ev_verdict"):
+            ev.verdict = snap["prev_ev_verdict"]
+
+    elif kind == "semantic_audit":
+        for qid in snap.get("created_queue_ids") or []:
+            db.query(AiReviewQueue).filter(AiReviewQueue.id == qid).delete(synchronize_session=False)
+        for qprev in snap.get("updated_queue_prevs") or []:
+            q_item = db.query(AiReviewQueue).filter(AiReviewQueue.id == qprev.get("id")).first()
+            if q_item:
+                q_item.status = qprev.get("status") or "pending_review"
+                q_item.ai_translated_text = qprev.get("ai_translated_text")
+                q_item.updated_at = qprev.get("updated_at") or now_ts
+        for tid_str, prev_tr in (snap.get("prev_translations") or {}).items():
+            trans = db.query(Translation).filter(Translation.id == int(tid_str)).first()
+            if trans:
+                trans.translated = prev_tr.get("translated")
+                if prev_tr.get("timestamp") is not None:
+                    trans.timestamp = prev_tr["timestamp"]
+                trans.updated_at = prev_tr.get("updated_at")
+        for hl_id in snap.get("created_highlight_ids") or []:
+            db.query(SentenceHighlight).filter(SentenceHighlight.id == hl_id).delete(synchronize_session=False)
+        for hl_prev in snap.get("updated_highlight_prevs") or []:
+            hl = db.query(SentenceHighlight).filter(SentenceHighlight.id == hl_prev.get("id")).first()
+            if hl:
+                hl.is_resolved = hl_prev.get("is_resolved", 0)
+                hl.note = hl_prev.get("note")
+                hl.translated = hl_prev.get("translated") or ""
+                hl.updated_at = hl_prev.get("updated_at")
+
+    elif kind == "separator_detect":
+        folder_name = snap.get("folder_name")
+        if folder_name:
+            row = (
+                db.query(NovelSeparatorSetting)
+                .filter(NovelSeparatorSetting.novel_title == folder_name)
+                .first()
+            )
+            if snap.get("existed"):
+                if row:
+                    row.separators = snap.get("prev_separators") or "[]"
+                    row.updated_at = snap.get("prev_updated_at")
+            elif row:
+                db.delete(row)
+
+    elif kind == "book_tagging":
+        folder_name = snap.get("folder_name")
+        added_ids = snap.get("added_tag_ids") or []
+        if folder_name and added_ids:
+            db.query(BookTag).filter(
+                BookTag.book_folderName == folder_name,
+                BookTag.tag_id.in_(added_ids),
+            ).delete(synchronize_session=False)
+
+    elif kind == "illustration_match":
+        illu = db.query(NovelIllustration).filter(NovelIllustration.id == snap.get("illustration_id")).first()
+        if illu:
+            illu.after_pid = snap.get("prev_after_pid") or "END"
+            illu.caption = snap.get("prev_caption")
+            illu.updated_at = snap.get("prev_updated_at") or now_ts
+
+    elif kind == "reretranslate_routing":
+        q_item = db.query(AiReviewQueue).filter(AiReviewQueue.id == snap.get("queue_id")).first() if snap.get("queue_id") else None
+        trans = db.query(Translation).filter(Translation.id == snap.get("translation_id")).first() if snap.get("translation_id") else None
+        if trans:
+            trans.translated = snap.get("prev_trans_translated")
+            if snap.get("prev_trans_timestamp") is not None:
+                trans.timestamp = snap["prev_trans_timestamp"]
+            trans.updated_at = snap.get("prev_trans_updated_at")
+        if q_item:
+            q_item.model_used = snap.get("prev_model_used")
+            q_item.status = snap.get("prev_queue_status") or "pending_reretranslate"
+            q_item.ai_translated_text = snap.get("prev_ai_translated")
+            q_item.updated_at = now_ts
+        if snap.get("prev_ev_verdict"):
+            ev.verdict = snap["prev_ev_verdict"]
+
+    elif kind == "character_disambig_trans":
+        trans = db.query(Translation).filter(Translation.id == snap.get("translation_id")).first()
+        if trans:
+            trans.translated = snap.get("prev_translated")
+            if snap.get("prev_timestamp") is not None:
+                trans.timestamp = snap["prev_timestamp"]
+            trans.updated_at = snap.get("prev_updated_at")
+
+    elif kind == "character_disambig_exception":
+        word = snap.get("word")
+        folder_name = snap.get("folder_name")
+        src_word = snap.get("source")
+        if word and folder_name:
+            all_rules = load_character_rules()
+            modified = False
+            for r in all_rules.get(folder_name) or []:
+                if isinstance(r, dict) and (not src_word or (r.get("source") or "").strip() == src_word):
+                    excs = r.get("exceptions")
+                    if isinstance(excs, list) and word in excs:
+                        r["exceptions"] = [e for e in excs if e != word]
+                        modified = True
+            if modified:
+                save_character_rules(all_rules)
+
+    elif kind == "web_ruby_audit":
+        trans = db.query(Translation).filter(Translation.id == snap.get("translation_id")).first()
+        if trans:
+            trans.translated = snap.get("prev_translated")
+            trans.original = snap.get("prev_original") or trans.original
+            if snap.get("prev_timestamp") is not None:
+                trans.timestamp = snap["prev_timestamp"]
+            trans.updated_at = snap.get("prev_updated_at")
+
+    elif kind == "web_illustration_scan":
+        illu_id = snap.get("created_illustration_id")
+        if illu_id:
+            db.query(NovelIllustration).filter(NovelIllustration.id == illu_id).delete(synchronize_session=False)
+        if snap.get("file_rel_path"):
+            delete_stored_file(snap["file_rel_path"])
+
+    ev.applied = 0
+    ev.updated_at = now_ts
+    _save_eval_payload(ev, payload)
+    invalidate_overview_cache()
+    return True, "DB 반영을 취소(Undo)하고 원래 상태로 복원했습니다."
 
 
 # ---------------------------------------------------------------------------
@@ -1172,6 +1866,7 @@ def _step_semantic_audit(
         )
         answers = res.get("answers") or {}
         part_flagged: List[Dict[str, Any]] = []
+        part_near_miss: List[Dict[str, Any]] = []
         part_max_prob = 0.0
         for qkey, p in by_qkey.items():
             ans = answers.get(qkey) or {}
@@ -1185,7 +1880,15 @@ def _step_semantic_audit(
                     "original": p.original,
                     "translated": p.translated,
                 })
-        return part_flagged, part_max_prob, len(sub_paras)
+            elif prob >= 0.25:
+                part_near_miss.append({
+                    "translation_id": p.id,
+                    "pid": p.pid,
+                    "prob": round(prob, 3),
+                    "original": p.original,
+                    "translated": p.translated,
+                })
+        return part_flagged, part_near_miss, part_max_prob, len(sub_paras)
 
     def _defer_ep(err_msg: str):
         skip_set.add(f"ep:{ep_url}")
@@ -1196,14 +1899,18 @@ def _step_semantic_audit(
         return {"calls": split_out["calls"], "items": 0, "hits": 0, "applied": 0, "deferred": 1, "exhausted": False}
 
     flagged: List[Dict[str, Any]] = []
+    near_miss_candidates: List[Dict[str, Any]] = []
     max_prob = 0.0
     total_checked = 0
-    for part_flagged, part_max, part_len in split_out["results"]:
+    for part_flagged, part_near, part_max, part_len in split_out["results"]:
         flagged.extend(part_flagged)
+        near_miss_candidates.extend(part_near)
         max_prob = max(max_prob, part_max)
         total_checked += part_len
 
+    near_miss_candidates.sort(key=lambda x: x.get("prob", 0.0), reverse=True)
     verdict = "mistranslated" if flagged else "clean"
+    conf_val = max_prob if flagged else (1.0 - max_prob)
     ev = _upsert_evaluation(
         db,
         module_key="semantic_audit",
@@ -1211,13 +1918,15 @@ def _step_semantic_audit(
         folder_name=folder_name,
         target_url=ep_url,
         verdict=verdict,
-        confidence=max_prob if flagged else (1.0 - max_prob),
+        confidence=conf_val,
         score=None,
         applied=0 if flagged else 1,
         payload={
             "episode_title": ep_title,
             "checked_count": total_checked,
             "flagged": flagged,
+            "near_miss_candidates": near_miss_candidates[:15],
+            "max_prob": round(max_prob, 4),
             "partial_safety_skipped": split_out["had_partial_block"],
         },
     )
@@ -1281,11 +1990,12 @@ def _step_reretranslate_routing(
             stop_check=stop_check,
         )
         answers = res.get("answers") or {}
+        applied_cnt = 0
         for qkey, (q_item, folder_name, url) in meta.items():
             ans = answers.get(qkey) or {}
             rec_model = str(ans.get("choice") or "gemini-3.6-flash")
             conf = float(ans.get("confidence") or 0.0)
-            _upsert_evaluation(
+            ev = _upsert_evaluation(
                 db,
                 module_key="reretranslate_routing",
                 entity_key=f"reret:{q_item.id}",
@@ -1294,16 +2004,21 @@ def _step_reretranslate_routing(
                 verdict=rec_model,
                 confidence=conf,
                 score=None,
-                applied=1 if auto_apply else 0,
+                applied=0,
                 payload={
                     "queue_id": q_item.id,
                     "original_text": q_item.original_text,
+                    "old_translated_text": q_item.old_translated_text,
                     "recommended_model": rec_model,
                     "probabilities": ans.get("probabilities") or {},
                 },
             )
+            if auto_apply:
+                ok, _ = apply_evaluation_record(db, ev)
+                if ok:
+                    applied_cnt += 1
         db.commit()
-        return {"calls": 1, "items": len(sub_rows), "hits": len(sub_rows), "applied": len(sub_rows) if auto_apply else 0, "exhausted": False}
+        return {"calls": 1, "items": len(sub_rows), "hits": len(sub_rows), "applied": applied_cnt, "exhausted": False}
 
     def _defer_rows(failed_rows, err_msg: str):
         for q_item, _, _ in failed_rows:
@@ -1403,6 +2118,7 @@ def _step_character_disambig(
         )
         answers = res.get("answers") or {}
         hits = 0
+        applied_cnt = 0
         for qkey, c in by_qkey.items():
             ans = answers.get(qkey) or {}
             prob = float(ans.get("noul") or 0.0)
@@ -1410,7 +2126,7 @@ def _step_character_disambig(
             if verdict == "character_name":
                 hits += 1
             row = c["row"]
-            _upsert_evaluation(
+            ev = _upsert_evaluation(
                 db,
                 module_key="character_disambig",
                 entity_key=c["entity_key"],
@@ -1419,9 +2135,10 @@ def _step_character_disambig(
                 verdict=verdict,
                 confidence=max(prob, 1.0 - prob),
                 score=prob,
-                applied=1 if (auto_apply and verdict in ("character_name", "false_positive")) else 0,
+                applied=0,
                 payload={
                     "translation_id": row.id,
+                    "pid": row.pid,
                     "source": c["source"],
                     "target": c["target"],
                     "original": row.original,
@@ -1429,8 +2146,12 @@ def _step_character_disambig(
                     "noul_prob": prob,
                 },
             )
+            if auto_apply and verdict in ("character_name", "false_positive"):
+                ok, _ = apply_evaluation_record(db, ev)
+                if ok:
+                    applied_cnt += 1
         db.commit()
-        return {"calls": 1, "items": len(sub_cands), "hits": hits, "applied": len(sub_cands) if auto_apply else 0, "exhausted": False}
+        return {"calls": 1, "items": len(sub_cands), "hits": hits, "applied": applied_cnt, "exhausted": False}
 
     def _defer_candidates(failed_cands, err_msg: str):
         for c in failed_cands:
@@ -1699,6 +2420,276 @@ def _step_illustration_match(
     return {"calls": split_out["calls"], "items": 1, "hits": 1, "applied": applied_cnt, "deferred": 0, "exhausted": False}
 
 
+def _step_web_ruby_audit(
+    db: Session,
+    *,
+    auto_apply: bool = False,
+    stop_check: Optional[Callable[[], bool]] = None,
+    skip_keys: Optional[Set[str]] = None,
+) -> Dict[str, Any]:
+    return run_web_module_step(db, "web_ruby_audit", auto_apply=auto_apply, stop_check=stop_check, skip_keys=skip_keys)
+
+
+def _step_web_illustration_scan(
+    db: Session,
+    *,
+    auto_apply: bool = False,
+    stop_check: Optional[Callable[[], bool]] = None,
+    skip_keys: Optional[Set[str]] = None,
+) -> Dict[str, Any]:
+    return run_web_module_step(db, "web_illustration_scan", auto_apply=auto_apply, stop_check=stop_check, skip_keys=skip_keys)
+
+
+def _step_web_page_audit(
+    db: Session,
+    *,
+    auto_apply: bool = False,
+    stop_check: Optional[Callable[[], bool]] = None,
+    skip_keys: Optional[Set[str]] = None,
+) -> Dict[str, Any]:
+    return run_web_module_step(db, "web_page_audit", auto_apply=auto_apply, stop_check=stop_check, skip_keys=skip_keys)
+
+
+def run_low_conf_clean_recheck_step(
+    db: Session,
+    *,
+    module_key: Optional[str] = None,
+    auto_apply: bool = False,
+    stop_check: Optional[Callable[[], bool]] = None,
+    skip_keys: Optional[Set[str]] = None,
+) -> Dict[str, Any]:
+    """
+    요구사항 #6: 1차 대기열이 모두 소진된 뒤, 기록해 둔 '신뢰도 낮은 Clean' 항목들을
+    정밀 재검사(Pass 2)합니다.
+    """
+    skip_set = skip_keys if skip_keys is not None else set()
+    q = db.query(DecisionEvaluation).filter(
+        DecisionEvaluation.payload_json.like('%"low_conf_clean": true%')
+    )
+    if module_key:
+        q = q.filter(DecisionEvaluation.module_key == module_key)
+
+    candidates = q.order_by(DecisionEvaluation.confidence.asc(), DecisionEvaluation.id.asc()).limit(50).all()
+    target_ev: Optional[DecisionEvaluation] = None
+    target_payload: Dict[str, Any] = {}
+    for ev in candidates:
+        if f"recheck:{ev.id}" in skip_set:
+            continue
+        try:
+            p = json.loads(ev.payload_json or "{}")
+        except Exception:
+            continue
+        if isinstance(p, dict) and p.get("low_conf_clean") is True and int(p.get("recheck_count") or 0) == 0:
+            target_ev = ev
+            target_payload = p
+            break
+
+    if not target_ev:
+        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "rechecked": 0, "deferred": 0, "exhausted": True}
+
+    skip_set.add(f"recheck:{target_ev.id}")
+    prev_conf = target_ev.confidence
+
+    if target_ev.module_key == "semantic_audit":
+        near_misses = target_payload.get("near_miss_candidates") or []
+        tids = [nm.get("translation_id") for nm in near_misses if nm.get("translation_id")]
+        if tids:
+            paras = db.query(Translation).filter(Translation.id.in_(tids)).order_by(Translation.id.asc()).all()
+        else:
+            paras = (
+                db.query(Translation)
+                .filter(
+                    Translation.url == target_ev.target_url,
+                    Translation.translated.isnot(None),
+                    Translation.translated != "",
+                )
+                .order_by(Translation.id.asc())
+                .limit(50)
+                .all()
+            )
+            paras = [p for p in paras if not is_pure_punctuation_only(p.original) and len((p.original or "").strip()) >= 2]
+
+        if not paras:
+            target_payload["low_conf_clean"] = False
+            target_payload["recheck_count"] = 1
+            _save_eval_payload(target_ev, target_payload)
+            db.commit()
+            return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "rechecked": 1, "deferred": 0, "exhausted": False}
+
+        def _call_recheck_audit(sub_paras: List[Translation]) -> Tuple[List[Dict[str, Any]], float, int]:
+            lines = [
+                f"[2차 정밀 재검사] 1차 Clean 신뢰도가 낮았던 '{target_ev.folder_name}' ({target_payload.get('episode_title') or target_ev.target_url}) 문단 목록입니다.",
+                "작은 오역·주어 혼동·누락·어색한 번역투까지 엄격히 판별하세요.",
+                "",
+            ]
+            questions: Dict[str, Dict[str, Any]] = {}
+            by_qkey: Dict[str, Translation] = {}
+            for p in sub_paras:
+                qk = f"rc_{p.id}"
+                lines.append(f"[#{p.id}] {(p.original or '')[:280]} => {(p.translated or '')[:280]}")
+                questions[qk] = {
+                    "type": "noul",
+                    "instructions": f"#{p.id}: 원문 대비 오역·누락·뉘앙스 왜곡 오류가 있습니까?",
+                }
+                by_qkey[qk] = p
+            res = call_decisions_api(
+                "\n".join(lines),
+                questions,
+                module_key="semantic_audit",
+                target_label=f"2차 재검사(저신뢰 Clean): {target_ev.folder_name} ({len(sub_paras)}문단)",
+                items_processed=len(sub_paras),
+                hits_counter=lambda ans: sum(
+                    1 for v in ans.values() if isinstance(v, dict) and float(v.get("noul") or 0.0) >= 0.70
+                ),
+                stop_check=stop_check,
+            )
+            answers = res.get("answers") or {}
+            flagged_out: List[Dict[str, Any]] = []
+            max_p = 0.0
+            for qk, p in by_qkey.items():
+                prob = float((answers.get(qk) or {}).get("noul") or 0.0)
+                max_p = max(max_p, prob)
+                if prob >= 0.70:
+                    flagged_out.append({
+                        "translation_id": p.id,
+                        "pid": p.pid,
+                        "prob": round(prob, 3),
+                        "original": p.original,
+                        "translated": p.translated,
+                    })
+            return flagged_out, max_p, len(sub_paras)
+
+        split_out = _execute_context_with_single_safety_split(
+            paras,
+            _call_recheck_audit,
+            lambda _err: None,
+            stop_check,
+        )
+        if split_out["deferred"]:
+            target_payload["recheck_count"] = 1
+            target_payload["low_conf_clean"] = False
+            _save_eval_payload(target_ev, target_payload)
+            db.commit()
+            return {"calls": split_out["calls"], "items": 0, "hits": 0, "applied": 0, "rechecked": 1, "deferred": 1, "exhausted": False}
+
+        re_flagged: List[Dict[str, Any]] = []
+        re_max_prob = 0.0
+        re_checked = 0
+        for pf, pm, pl in split_out["results"]:
+            re_flagged.extend(pf)
+            re_max_prob = max(re_max_prob, pm)
+            re_checked += pl
+
+        new_verdict = "mistranslated" if re_flagged else "clean"
+        new_conf = re_max_prob if re_flagged else (1.0 - re_max_prob)
+        target_payload.update({
+            "checked_count": re_checked,
+            "flagged": re_flagged,
+            "max_prob": round(re_max_prob, 4),
+            "recheck_count": 1,
+            "recheck_prev_confidence": prev_conf,
+            "low_conf_clean": False,
+        })
+        ev = _upsert_evaluation(
+            db,
+            module_key="semantic_audit",
+            entity_key=target_ev.entity_key,
+            folder_name=target_ev.folder_name,
+            target_url=target_ev.target_url,
+            verdict=new_verdict,
+            confidence=new_conf,
+            score=None,
+            applied=0 if re_flagged else 1,
+            payload=target_payload,
+        )
+        applied_cnt = 0
+        if auto_apply and re_flagged:
+            ok, _ = apply_evaluation_record(db, ev)
+            if ok:
+                applied_cnt = len(re_flagged)
+        db.commit()
+        invalidate_overview_cache()
+        return {"calls": split_out["calls"], "items": re_checked, "hits": len(re_flagged), "applied": applied_cnt, "rechecked": 1, "deferred": 0, "exhausted": False}
+
+    if target_ev.module_key == "ai_review_triage":
+        q_id = target_payload.get("queue_id")
+        q_item = db.query(AiReviewQueue).filter(AiReviewQueue.id == q_id).first() if q_id else None
+        if not q_item:
+            target_payload["low_conf_clean"] = False
+            target_payload["recheck_count"] = 1
+            _save_eval_payload(target_ev, target_payload)
+            db.commit()
+            return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "rechecked": 1, "deferred": 0, "exhausted": False}
+
+        prompt = (
+            "[2차 정밀 재검사] 1차 승인 신뢰도가 낮았던 항목입니다. 원문과 AI번역을 대조해 재판정하세요.\n"
+            f"원문: {(q_item.original_text or '')[:350]}\n"
+            f"기존번역: {(q_item.old_translated_text or '')[:250]}\n"
+            f"AI번역: {(q_item.ai_translated_text or '')[:350]}"
+        )
+        questions = {
+            "rc_q": {
+                "type": "choice",
+                "instructions": "2차 정밀 판정",
+                "criteria": {
+                    "approve_ai": "원문 의미·뉘앙스 정상 번역",
+                    "needs_human": "애매하여 수동 확인 필요",
+                    "reject_reretranslate": "오역·누락·부자연스러워 재번역 필요",
+                },
+            }
+        }
+        try:
+            res = call_decisions_api(
+                prompt,
+                questions,
+                module_key="ai_review_triage",
+                target_label=f"2차 재검사(저신뢰 Clean): queue #{q_item.id}",
+                items_processed=1,
+                hits_counter=lambda ans: 1 if (ans.get("rc_q") or {}).get("choice") != "approve_ai" else 0,
+                stop_check=stop_check,
+            )
+        except DecisionApiError as api_err:
+            if api_err.is_safety_blocked:
+                target_payload["low_conf_clean"] = False
+                target_payload["recheck_count"] = 1
+                _save_eval_payload(target_ev, target_payload)
+                db.commit()
+                return {"calls": 1, "items": 0, "hits": 0, "applied": 0, "rechecked": 1, "deferred": 1, "exhausted": False}
+            raise
+
+        ans = (res.get("answers") or {}).get("rc_q") or {}
+        new_v = str(ans.get("choice") or "needs_human")
+        new_c = float(ans.get("confidence") or 0.0)
+        target_payload.update({
+            "recheck_count": 1,
+            "recheck_prev_confidence": prev_conf,
+            "low_conf_clean": False,
+            "probabilities": ans.get("probabilities") or {},
+        })
+        ev = _upsert_evaluation(
+            db,
+            module_key="ai_review_triage",
+            entity_key=target_ev.entity_key,
+            folder_name=target_ev.folder_name,
+            target_url=target_ev.target_url,
+            verdict=new_v,
+            confidence=new_c,
+            score=None,
+            applied=0 if target_ev.applied == 0 or new_v != "approve_ai" else target_ev.applied,
+            payload=target_payload,
+        )
+        db.commit()
+        return {"calls": 1, "items": 1, "hits": 1 if new_v != "approve_ai" else 0, "applied": 0, "rechecked": 1, "deferred": 0, "exhausted": False}
+
+    # separator_detect 등 기타 저신뢰 Clean 항목 재검사 완료 마킹
+    target_payload["recheck_count"] = 1
+    target_payload["low_conf_clean"] = False
+    target_payload["recheck_prev_confidence"] = prev_conf
+    _save_eval_payload(target_ev, target_payload)
+    db.commit()
+    return {"calls": 0, "items": 1, "hits": 0, "applied": 0, "rechecked": 1, "deferred": 0, "exhausted": False}
+
+
 STEP_RUNNERS = {
     "ai_review_triage": _step_ai_review_triage,
     "separator_detect": _step_separator_detect,
@@ -1707,6 +2698,9 @@ STEP_RUNNERS = {
     "character_disambig": _step_character_disambig,
     "book_tagging": _step_book_tagging,
     "illustration_match": _step_illustration_match,
+    "web_ruby_audit": _step_web_ruby_audit,
+    "web_illustration_scan": _step_web_illustration_scan,
+    "web_page_audit": _step_web_page_audit,
 }
 
 
@@ -1721,16 +2715,20 @@ def run_decisions_sweep_bg(
     """
     백그라운드 워커: 효율 순위 1위부터(또는 지정 모듈 1개만) 남는 RPD 예산 내에서 순차 소진합니다.
     안전 차단된 묶음은 1회 반분할 후에도 실패 시 대기에 거치하고 같은 작업 내 다음 묶음/대상으로 계속 넘어갑니다.
+    모든 1차 대기열이 소진되면 기록된 '신뢰도 낮은 Clean' 항목들의 2차 정밀 재검사를 수행합니다.
     """
     calls_made = 0
     total_items = 0
     total_hits = 0
     total_applied = 0
     total_deferred = 0
+    rechecked_count = 0
     stop_reason = "completed"
     errored_modules: Set[str] = set()
     exhausted_modules: Set[str] = set()
+    recheck_exhausted = False
     skip_keys_by_module: Dict[str, Set[str]] = {k: set() for k in STEP_RUNNERS}
+    skip_keys_by_module["__recheck__"] = set()
 
     def _is_cancelled() -> bool:
         return bool(task_id and task_manager.is_cancelled(task_id))
@@ -1764,6 +2762,45 @@ def run_decisions_sweep_bg(
                 ]
 
             if not ordered_keys:
+                # 1차 대기열 소진 완료 -> 저신뢰 Clean 2차 재검사(Pass 2) 수행
+                if not recheck_exhausted and not errored_modules:
+                    if task_id:
+                        task_manager.report_progress(
+                            task_id=task_id,
+                            current=calls_made,
+                            total=max_calls,
+                            status_text=f"[2차 정밀 재검사] 저신뢰 Clean 항목 재검증 중 ({calls_made}/{max_calls} 호출)",
+                        )
+                    try:
+                        rc_res = run_low_conf_clean_recheck_step(
+                            db,
+                            module_key=module_key,
+                            auto_apply=auto_apply,
+                            stop_check=_is_cancelled,
+                            skip_keys=skip_keys_by_module["__recheck__"],
+                        )
+                    except DecisionApiError as api_err:
+                        if api_err.is_rate_limit:
+                            stop_reason = f"rate_limited_429: {api_err}"
+                            break
+                        if api_err.status_code == 499:
+                            stop_reason = "cancelled"
+                            break
+                        recheck_exhausted = True
+                        stop_reason = "all_queues_empty"
+                        break
+                    calls_made += int(rc_res.get("calls", 0))
+                    total_items += int(rc_res.get("items", 0))
+                    total_hits += int(rc_res.get("hits", 0))
+                    total_applied += int(rc_res.get("applied", 0))
+                    total_deferred += int(rc_res.get("deferred", 0))
+                    rechecked_count += int(rc_res.get("rechecked", 0))
+                    if rc_res.get("exhausted", False):
+                        recheck_exhausted = True
+                        stop_reason = "all_queues_empty"
+                        break
+                    continue
+
                 stop_reason = "all_queues_empty" if not errored_modules else "errored_or_empty"
                 break
 
@@ -1785,7 +2822,7 @@ def run_decisions_sweep_bg(
                     continue
 
                 if task_id:
-                    spec_title = MODULE_SPECS.get(mkey, {}).get("title", mkey)
+                    spec_title = ALL_MODULE_SPECS.get(mkey, {}).get("title", mkey)
                     task_manager.report_progress(
                         task_id=task_id,
                         current=calls_made,
@@ -1810,6 +2847,7 @@ def run_decisions_sweep_bg(
                             "total_hits": total_hits,
                             "total_applied": total_applied,
                             "total_deferred": total_deferred,
+                            "rechecked_count": rechecked_count,
                             "stop_reason": stop_reason,
                         }
                     if api_err.status_code == 499:
@@ -1820,6 +2858,7 @@ def run_decisions_sweep_bg(
                             "total_hits": total_hits,
                             "total_applied": total_applied,
                             "total_deferred": total_deferred,
+                            "rechecked_count": rechecked_count,
                             "stop_reason": stop_reason,
                         }
                     logger.warning(f"[DecisionSweep] 모듈 '{mkey}' 오류로 이번 실행에서 제외: {api_err}")
@@ -1844,16 +2883,19 @@ def run_decisions_sweep_bg(
             if stop_reason != "completed":
                 break
             if not progressed_in_round:
-                stop_reason = "all_queues_empty"
-                break
+                # 이번 라운드에서 1차 대기열이 모두 소진되었으므로 다음 루프에서 Pass 2 재검사 확인
+                if recheck_exhausted:
+                    stop_reason = "all_queues_empty"
+                    break
 
         if task_id:
             defer_suffix = f" / {total_deferred}건 대기거치" if total_deferred else ""
+            recheck_suffix = f" / 2차재검 {rechecked_count}건" if rechecked_count else ""
             task_manager.report_progress(
                 task_id=task_id,
                 current=calls_made,
                 total=max_calls,
-                status_text=f"완료 ({stop_reason}) — {calls_made}호출 / {total_items}건 평가 / {total_hits}건 적중 / {total_applied}건 자동반영{defer_suffix}",
+                status_text=f"완료 ({stop_reason}) — {calls_made}호출 / {total_items}건 평가 / {total_hits}건 적중 / {total_applied}건 자동반영{recheck_suffix}{defer_suffix}",
             )
         return {
             "calls_made": calls_made,
@@ -1861,6 +2903,7 @@ def run_decisions_sweep_bg(
             "total_hits": total_hits,
             "total_applied": total_applied,
             "total_deferred": total_deferred,
+            "rechecked_count": rechecked_count,
             "stop_reason": stop_reason,
         }
     finally:
