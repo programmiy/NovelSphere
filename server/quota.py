@@ -52,6 +52,8 @@ __all__ = [
     "DECISION_TPM_LIMIT",
     "get_decision_quota_summary",
     "get_decision_usage_history",
+    "get_decision_analytics_stats",
+    "get_decision_day_detail",
     "get_rpd_cumulative_stats",
     "get_rpd_daily_history",
     "get_rpd_day_detail",
@@ -1013,5 +1015,704 @@ def get_rpd_day_detail(quota_date: str, quota_limit: int = DEFAULT_QUOTA_LIMIT) 
         "summary": summary,
         "hourly": hourly,
         "by_model_status": by_model_status,
+    }
+
+
+def _summarize_decision_cycle_window(
+    cursor,
+    quota_date: str,
+    quota_limit: int,
+    *,
+    end_ts_exclusive: Optional[int] = None,
+    next_reset_ts: Optional[int] = None,
+) -> Dict[str, Any]:
+    """특정 쿼터 일자 윈도우의 Decisions API 호출 통계를 산출합니다."""
+    win = _get_quota_date_window_info(quota_date)
+    start_ts = win["window_start_ts"]
+    end_ts = end_ts_exclusive if end_ts_exclusive is not None else win["window_end_ts"]
+
+    row = cursor.execute(
+        """
+        SELECT
+            COUNT(*),
+            COALESCE(SUM(CASE WHEN status_code = 200 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN status_code != 200 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN status_code = 451 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN status_code = 429 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN status_code = 503 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN status_code NOT IN (200, 451, 429, 503) THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(input_tokens), 0),
+            COALESCE(SUM(items_processed), 0),
+            COALESCE(SUM(hits_count), 0),
+            COALESCE(AVG(latency_ms), 0)
+        FROM decision_call_logs
+        WHERE timestamp >= ? AND timestamp < ?
+        """,
+        (start_ts, end_ts),
+    ).fetchone()
+
+    total_calls = int((row[0] if row else 0) or 0)
+    ok_calls = int((row[1] if row else 0) or 0)
+    error_calls = int((row[2] if row else 0) or 0)
+    safety_blocked = int((row[3] if row else 0) or 0)
+    err_429 = int((row[4] if row else 0) or 0)
+    err_503 = int((row[5] if row else 0) or 0)
+    err_other = int((row[6] if row else 0) or 0)
+    input_tokens = int((row[7] if row else 0) or 0)
+    items_processed = int((row[8] if row else 0) or 0)
+    hits_count = int((row[9] if row else 0) or 0)
+    avg_latency_ms = round(float((row[10] if row else 0.0) or 0.0), 1)
+
+    limit = quota_limit if quota_limit > 0 else DECISION_DAILY_RPD_LIMIT
+    raw_pct = round((total_calls / limit) * 100, 2)
+    return {
+        "quota_date": quota_date,
+        "weekday_kr": win["weekday_kr"],
+        "window_start_ts": start_ts,
+        "window_end_ts": win["window_end_ts"],
+        "window_kst_label": win["window_kst_label"],
+        "reset_hour": win["reset_hour"],
+        "is_dst": win["is_dst"],
+        "next_reset_ts": next_reset_ts,
+        "quota_limit": limit,
+        "total_calls": total_calls,
+        "remaining_rpd": max(0, limit - total_calls),
+        "percentage": min(raw_pct, 100.0),
+        "raw_percentage": raw_pct,
+        "ok_calls": ok_calls,
+        "error_calls": error_calls,
+        "safety_blocked_calls": safety_blocked,
+        "error_429_calls": err_429,
+        "error_503_calls": err_503,
+        "error_other_calls": err_other,
+        "success_rate_pct": round((ok_calls / total_calls) * 100, 1) if total_calls > 0 else 0.0,
+        "input_tokens": input_tokens,
+        "items_processed": items_processed,
+        "hits_count": hits_count,
+        "avg_latency_ms": avg_latency_ms,
+    }
+
+
+def get_decision_analytics_stats(
+    days: Optional[int] = None,
+    quota_limit: int = DECISION_DAILY_RPD_LIMIT,
+) -> Dict[str, Any]:
+    """
+    Gemini Decisions API(gemini-decision-1) 누적 통계, 일별(쿼터 주기별) 사용 추이,
+    모듈별 DB 반영 성과, KST 24시간·요일별 분포를 산출합니다.
+    """
+    limit = quota_limit if quota_limit > 0 else DECISION_DAILY_RPD_LIMIT
+    cur_qdate, prev_qdate = _get_current_and_prev_quota_dates()
+    next_reset_ts = int(get_next_quota_reset_dt().timestamp())
+
+    try:
+        with sdb.db_connection() as conn:
+            cursor = conn.cursor()
+
+            agg = cursor.execute(
+                """
+                SELECT
+                    COUNT(*),
+                    COALESCE(SUM(CASE WHEN status_code = 200 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status_code != 200 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status_code = 451 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status_code = 429 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status_code = 503 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status_code NOT IN (200, 451, 429, 503) THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(input_tokens), 0),
+                    COALESCE(SUM(question_count), 0),
+                    COALESCE(SUM(items_processed), 0),
+                    COALESCE(SUM(hits_count), 0),
+                    COALESCE(AVG(latency_ms), 0),
+                    MIN(timestamp),
+                    MAX(timestamp)
+                FROM decision_call_logs
+                """
+            ).fetchone()
+
+            total_calls = int((agg[0] if agg else 0) or 0)
+            ok_calls = int((agg[1] if agg else 0) or 0)
+            error_calls = int((agg[2] if agg else 0) or 0)
+            safety_blocked_calls = int((agg[3] if agg else 0) or 0)
+            err_429 = int((agg[4] if agg else 0) or 0)
+            err_503 = int((agg[5] if agg else 0) or 0)
+            err_other = int((agg[6] if agg else 0) or 0)
+            total_tokens = int((agg[7] if agg else 0) or 0)
+            total_questions = int((agg[8] if agg else 0) or 0)
+            total_items = int((agg[9] if agg else 0) or 0)
+            total_hits = int((agg[10] if agg else 0) or 0)
+            avg_latency = round(float((agg[11] if agg else 0.0) or 0.0), 1)
+            min_ts = int(agg[12]) if agg and agg[12] is not None else None
+            max_ts = int(agg[13]) if agg and agg[13] is not None else None
+
+            # 판정 결과(decision_evaluations) 누적 및 모듈별 집계
+            eval_agg = cursor.execute(
+                """
+                SELECT
+                    COUNT(*),
+                    COALESCE(SUM(CASE WHEN applied = 1 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN applied = 0 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN applied = -1 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN verdict = 'safety_blocked' THEN 1 ELSE 0 END), 0)
+                FROM decision_evaluations
+                """
+            ).fetchone()
+            eval_summary = {
+                "total": int((eval_agg[0] if eval_agg else 0) or 0),
+                "applied": int((eval_agg[1] if eval_agg else 0) or 0),
+                "pending": int((eval_agg[2] if eval_agg else 0) or 0),
+                "dismissed": int((eval_agg[3] if eval_agg else 0) or 0),
+                "safety_blocked": int((eval_agg[4] if eval_agg else 0) or 0),
+            }
+
+            eval_mod_rows = cursor.execute(
+                """
+                SELECT
+                    module_key,
+                    COUNT(*),
+                    COALESCE(SUM(CASE WHEN applied = 1 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN applied = 0 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN applied = -1 THEN 1 ELSE 0 END), 0)
+                FROM decision_evaluations
+                GROUP BY module_key
+                """
+            ).fetchall()
+            eval_by_mod = {
+                r[0]: {
+                    "eval_total": int(r[1] or 0),
+                    "eval_applied": int(r[2] or 0),
+                    "eval_pending": int(r[3] or 0),
+                    "eval_dismissed": int(r[4] or 0),
+                }
+                for r in eval_mod_rows
+                if r[0]
+            }
+
+            applied_by_date_rows = cursor.execute(
+                """
+                SELECT TO_QUOTA_DATE(updated_at) AS qd, COUNT(*)
+                FROM decision_evaluations
+                WHERE applied = 1 AND updated_at > 0
+                GROUP BY qd
+                """
+            ).fetchall()
+            applied_by_date = {r[0]: int(r[1] or 0) for r in applied_by_date_rows if r[0]}
+
+            mod_rows = cursor.execute(
+                """
+                SELECT
+                    module_key,
+                    COUNT(*),
+                    COALESCE(SUM(CASE WHEN status_code = 200 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status_code != 200 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status_code = 451 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(input_tokens), 0),
+                    COALESCE(SUM(items_processed), 0),
+                    COALESCE(SUM(hits_count), 0),
+                    COALESCE(AVG(latency_ms), 0)
+                FROM decision_call_logs
+                GROUP BY module_key
+                ORDER BY COUNT(*) DESC
+                """
+            ).fetchall()
+
+            seen_mods = set()
+            by_module: List[Dict[str, Any]] = []
+            for r in mod_rows:
+                mk = r[0]
+                if not mk:
+                    continue
+                seen_mods.add(mk)
+                m_calls = int(r[1] or 0)
+                m_ok = int(r[2] or 0)
+                em = eval_by_mod.get(mk, {})
+                by_module.append({
+                    "module_key": mk,
+                    "calls": m_calls,
+                    "ok_calls": m_ok,
+                    "error_calls": int(r[3] or 0),
+                    "safety_blocked_calls": int(r[4] or 0),
+                    "success_rate_pct": round((m_ok / m_calls) * 100, 1) if m_calls > 0 else 0.0,
+                    "input_tokens": int(r[5] or 0),
+                    "items_processed": int(r[6] or 0),
+                    "hits_count": int(r[7] or 0),
+                    "avg_latency_ms": round(float(r[8] or 0.0), 1),
+                    "eval_total": em.get("eval_total", 0),
+                    "eval_applied": em.get("eval_applied", 0),
+                    "eval_pending": em.get("eval_pending", 0),
+                    "eval_dismissed": em.get("eval_dismissed", 0),
+                })
+
+            for mk, em in eval_by_mod.items():
+                if mk in seen_mods:
+                    continue
+                by_module.append({
+                    "module_key": mk,
+                    "calls": 0,
+                    "ok_calls": 0,
+                    "error_calls": 0,
+                    "safety_blocked_calls": 0,
+                    "success_rate_pct": 0.0,
+                    "input_tokens": 0,
+                    "items_processed": 0,
+                    "hits_count": 0,
+                    "avg_latency_ms": 0.0,
+                    "eval_total": em.get("eval_total", 0),
+                    "eval_applied": em.get("eval_applied", 0),
+                    "eval_pending": em.get("eval_pending", 0),
+                    "eval_dismissed": em.get("eval_dismissed", 0),
+                })
+
+            # 일자별 집계 (오래된 순)
+            day_rows = cursor.execute(
+                """
+                SELECT
+                    TO_QUOTA_DATE(timestamp) AS qd,
+                    COUNT(*),
+                    COALESCE(SUM(CASE WHEN status_code = 200 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status_code != 200 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status_code = 451 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status_code = 429 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status_code = 503 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status_code NOT IN (200, 451, 429, 503) THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(input_tokens), 0),
+                    COALESCE(SUM(items_processed), 0),
+                    COALESCE(SUM(hits_count), 0),
+                    COALESCE(AVG(latency_ms), 0),
+                    MIN(timestamp),
+                    MAX(timestamp)
+                FROM decision_call_logs
+                GROUP BY qd
+                ORDER BY qd ASC
+                """
+            ).fetchall()
+
+            day_mod_rows = cursor.execute(
+                """
+                SELECT TO_QUOTA_DATE(timestamp) AS qd, module_key, COUNT(*) AS cnt
+                FROM decision_call_logs
+                GROUP BY qd, module_key
+                ORDER BY qd ASC, cnt DESC
+                """
+            ).fetchall()
+            mods_by_date: Dict[str, List[Dict[str, Any]]] = {}
+            for qd, mk, cnt in day_mod_rows:
+                if qd and mk:
+                    mods_by_date.setdefault(qd, []).append({"module_key": mk, "calls": int(cnt or 0)})
+
+            all_daily_asc: List[Dict[str, Any]] = []
+            running_calls = 0
+            running_tokens = 0
+            running_items = 0
+            running_hits = 0
+            peak_date = None
+            peak_calls = 0
+
+            for r in day_rows:
+                qd = r[0]
+                if not qd:
+                    continue
+                win = _get_quota_date_window_info(qd)
+                d_calls = int(r[1] or 0)
+                d_ok = int(r[2] or 0)
+                d_err = int(r[3] or 0)
+                d_safety = int(r[4] or 0)
+                d_429 = int(r[5] or 0)
+                d_503 = int(r[6] or 0)
+                d_other = int(r[7] or 0)
+                d_tokens = int(r[8] or 0)
+                d_items = int(r[9] or 0)
+                d_hits = int(r[10] or 0)
+                d_lat = round(float(r[11] or 0.0), 1)
+                first_ts = int(r[12]) if r[12] is not None else None
+                last_ts = int(r[13]) if r[13] is not None else None
+
+                running_calls += d_calls
+                running_tokens += d_tokens
+                running_items += d_items
+                running_hits += d_hits
+
+                if d_calls > peak_calls or (d_calls == peak_calls and (peak_date is None or qd > peak_date)):
+                    peak_calls = d_calls
+                    peak_date = qd
+
+                day_mods = mods_by_date.get(qd, [])
+                raw_pct = round((d_calls / limit) * 100, 2)
+                all_daily_asc.append({
+                    "quota_date": qd,
+                    "weekday_kr": win["weekday_kr"],
+                    "window_kst_label": win["window_kst_label"],
+                    "total_calls": d_calls,
+                    "quota_limit": limit,
+                    "usage_pct": min(raw_pct, 100.0),
+                    "raw_usage_pct": raw_pct,
+                    "ok_calls": d_ok,
+                    "error_calls": d_err,
+                    "safety_blocked_calls": d_safety,
+                    "error_429_calls": d_429,
+                    "error_503_calls": d_503,
+                    "error_other_calls": d_other,
+                    "success_rate_pct": round((d_ok / d_calls) * 100, 1) if d_calls > 0 else 0.0,
+                    "input_tokens": d_tokens,
+                    "items_processed": d_items,
+                    "hits_count": d_hits,
+                    "applied_count": applied_by_date.get(qd, 0),
+                    "avg_latency_ms": d_lat,
+                    "modules": day_mods,
+                    "primary_module": day_mods[0]["module_key"] if day_mods else "-",
+                    "first_call_ts": first_ts,
+                    "last_call_ts": last_ts,
+                    "first_call_kst": (
+                        datetime.datetime.fromtimestamp(first_ts, tz=_KST_TZ).strftime("%m-%d %H:%M:%S")
+                        if first_ts is not None
+                        else None
+                    ),
+                    "last_call_kst": (
+                        datetime.datetime.fromtimestamp(last_ts, tz=_KST_TZ).strftime("%m-%d %H:%M:%S")
+                        if last_ts is not None
+                        else None
+                    ),
+                    "cum_calls": running_calls,
+                    "cum_tokens": running_tokens,
+                    "cum_items": running_items,
+                    "cum_hits": running_hits,
+                    "is_current_cycle": qd == cur_qdate,
+                    "is_prev_cycle": qd == prev_qdate,
+                })
+
+            active_days = len(all_daily_asc)
+            avg_rpd = round(total_calls / active_days, 1) if active_days > 0 else 0.0
+
+            filtered_asc = all_daily_asc
+            if days is not None and days > 0:
+                cutoff_date = (datetime.date.fromisoformat(cur_qdate) - datetime.timedelta(days=days - 1)).isoformat()
+                filtered_asc = [d for d in all_daily_asc if d["quota_date"] >= cutoff_date]
+            daily_history_desc = list(reversed(filtered_asc))
+
+            now_ts = int(time.time())
+            cur_cycle = _summarize_decision_cycle_window(
+                cursor,
+                cur_qdate,
+                limit,
+                end_ts_exclusive=now_ts + 1,
+                next_reset_ts=next_reset_ts,
+            )
+            prev_cycle = _summarize_decision_cycle_window(cursor, prev_qdate, limit)
+
+            # KST 24시간대별 누적 분포
+            hour_rows = cursor.execute(
+                """
+                SELECT
+                    TO_KST_HOUR(timestamp) AS h,
+                    COUNT(*),
+                    COALESCE(SUM(CASE WHEN status_code = 200 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(items_processed), 0),
+                    COALESCE(SUM(hits_count), 0),
+                    COALESCE(SUM(input_tokens), 0)
+                FROM decision_call_logs
+                GROUP BY h
+                """
+            ).fetchall()
+            hour_map = {
+                int(r[0]): {
+                    "calls": int(r[1] or 0),
+                    "ok_calls": int(r[2] or 0),
+                    "items_processed": int(r[3] or 0),
+                    "hits_count": int(r[4] or 0),
+                    "input_tokens": int(r[5] or 0),
+                }
+                for r in hour_rows
+                if r[0] is not None
+            }
+            hourly_list = []
+            peak_hour = 0
+            peak_hour_calls = 0
+            for h in range(24):
+                hm = hour_map.get(h, {})
+                hc = hm.get("calls", 0)
+                if hc > peak_hour_calls:
+                    peak_hour_calls = hc
+                    peak_hour = h
+                hourly_list.append({
+                    "hour": h,
+                    "calls": hc,
+                    "ok_calls": hm.get("ok_calls", 0),
+                    "items_processed": hm.get("items_processed", 0),
+                    "hits_count": hm.get("hits_count", 0),
+                    "input_tokens": hm.get("input_tokens", 0),
+                })
+
+            # 요일별 분포 (월~일 순서: strftime("%w") 1,2,3,4,5,6,0)
+            dow_rows = cursor.execute(
+                """
+                SELECT
+                    TO_QUOTA_DOW(timestamp) AS dw,
+                    COUNT(*),
+                    COALESCE(SUM(items_processed), 0),
+                    COALESCE(SUM(hits_count), 0)
+                FROM decision_call_logs
+                GROUP BY dw
+                """
+            ).fetchall()
+            dow_map = {
+                int(r[0]): {
+                    "calls": int(r[1] or 0),
+                    "items_processed": int(r[2] or 0),
+                    "hits_count": int(r[3] or 0),
+                }
+                for r in dow_rows
+                if r[0] is not None
+            }
+            dow_order = [(1, "월"), (2, "화"), (3, "수"), (4, "목"), (5, "금"), (6, "토"), (0, "일")]
+            dow_list = []
+            weekday_calls = 0
+            weekend_calls = 0
+            peak_dow_label = "-"
+            peak_dow_calls = -1
+            for dw_num, dw_lbl in dow_order:
+                dm = dow_map.get(dw_num, {})
+                dc = dm.get("calls", 0)
+                if dw_num in (0, 6):
+                    weekend_calls += dc
+                else:
+                    weekday_calls += dc
+                if dc > peak_dow_calls:
+                    peak_dow_calls = dc
+                    peak_dow_label = dw_lbl
+                dow_list.append({
+                    "dow": dw_num,
+                    "label": dw_lbl,
+                    "calls": dc,
+                    "items_processed": dm.get("items_processed", 0),
+                    "hits_count": dm.get("hits_count", 0),
+                })
+            dow_total = weekday_calls + weekend_calls
+            weekday_pct = round((weekday_calls / dow_total) * 100, 1) if dow_total > 0 else 0.0
+            weekend_pct = round((weekend_calls / dow_total) * 100, 1) if dow_total > 0 else 0.0
+
+            tracking_started_at = (
+                datetime.datetime.fromtimestamp(min_ts, tz=_KST_TZ).strftime("%Y-%m-%d %H:%M:%S")
+                if min_ts is not None
+                else None
+            )
+            tracking_started_qdate = (
+                datetime.datetime.fromtimestamp(min_ts, tz=_LA_TZ).strftime("%Y-%m-%d")
+                if min_ts is not None
+                else None
+            )
+
+            return {
+                "summary": {
+                    "model": DECISION_MODEL_NAME,
+                    "quota_limit": limit,
+                    "total_calls": total_calls,
+                    "ok_calls": ok_calls,
+                    "error_calls": error_calls,
+                    "safety_blocked_calls": safety_blocked_calls,
+                    "error_429_calls": err_429,
+                    "error_503_calls": err_503,
+                    "error_other_calls": err_other,
+                    "success_rate_pct": round((ok_calls / total_calls) * 100, 1) if total_calls > 0 else 0.0,
+                    "error_rate_pct": round((error_calls / total_calls) * 100, 1) if total_calls > 0 else 0.0,
+                    "total_input_tokens": total_tokens,
+                    "total_question_count": total_questions,
+                    "total_items_processed": total_items,
+                    "total_hits": total_hits,
+                    "hit_rate_pct": round((total_hits / total_items) * 100, 1) if total_items > 0 else 0.0,
+                    "avg_latency_ms": avg_latency,
+                    "active_days": active_days,
+                    "avg_rpd": avg_rpd,
+                    "peak_date": peak_date,
+                    "peak_calls": peak_calls,
+                    "tracking_started_ts": min_ts,
+                    "tracking_started_at": tracking_started_at,
+                    "tracking_started_quota_date": tracking_started_qdate,
+                    "last_call_ts": max_ts,
+                    "current_cycle": cur_cycle,
+                    "prev_cycle": prev_cycle,
+                    "evaluations": eval_summary,
+                },
+                "by_module": by_module,
+                "daily_series": filtered_asc,
+                "daily_history": daily_history_desc,
+                "hourly_distribution": {
+                    "hours": hourly_list,
+                    "peak_hour": peak_hour if total_calls > 0 else None,
+                    "peak_hour_calls": peak_hour_calls,
+                },
+                "dow_distribution": {
+                    "days": dow_list,
+                    "peak_dow_label": peak_dow_label if total_calls > 0 else "-",
+                    "weekday_pct": weekday_pct,
+                    "weekend_pct": weekend_pct,
+                },
+            }
+    except Exception as e:
+        logger.warning(f"[DecisionQuota] 누적/일별 통계 산출 실패: {e}")
+        cur_win = _get_quota_date_window_info(cur_qdate)
+        prev_win = _get_quota_date_window_info(prev_qdate)
+        empty_cycle = {
+            "quota_limit": limit,
+            "total_calls": 0,
+            "remaining_rpd": limit,
+            "percentage": 0.0,
+            "raw_percentage": 0.0,
+            "ok_calls": 0,
+            "error_calls": 0,
+            "safety_blocked_calls": 0,
+            "error_429_calls": 0,
+            "error_503_calls": 0,
+            "error_other_calls": 0,
+            "success_rate_pct": 0.0,
+            "input_tokens": 0,
+            "items_processed": 0,
+            "hits_count": 0,
+            "avg_latency_ms": 0.0,
+        }
+        return {
+            "summary": {
+                "model": DECISION_MODEL_NAME,
+                "quota_limit": limit,
+                "total_calls": 0,
+                "ok_calls": 0,
+                "error_calls": 0,
+                "safety_blocked_calls": 0,
+                "error_429_calls": 0,
+                "error_503_calls": 0,
+                "error_other_calls": 0,
+                "success_rate_pct": 0.0,
+                "error_rate_pct": 0.0,
+                "total_input_tokens": 0,
+                "total_question_count": 0,
+                "total_items_processed": 0,
+                "total_hits": 0,
+                "hit_rate_pct": 0.0,
+                "avg_latency_ms": 0.0,
+                "active_days": 0,
+                "avg_rpd": 0.0,
+                "peak_date": None,
+                "peak_calls": 0,
+                "tracking_started_ts": None,
+                "tracking_started_at": None,
+                "tracking_started_quota_date": None,
+                "last_call_ts": None,
+                "current_cycle": {**cur_win, "next_reset_ts": next_reset_ts, **empty_cycle},
+                "prev_cycle": {**prev_win, "next_reset_ts": None, **empty_cycle},
+                "evaluations": {"total": 0, "applied": 0, "pending": 0, "dismissed": 0, "safety_blocked": 0},
+            },
+            "by_module": [],
+            "daily_series": [],
+            "daily_history": [],
+            "hourly_distribution": {
+                "hours": [{"hour": h, "calls": 0, "ok_calls": 0, "items_processed": 0, "hits_count": 0, "input_tokens": 0} for h in range(24)],
+                "peak_hour": None,
+                "peak_hour_calls": 0,
+            },
+            "dow_distribution": {
+                "days": [{"dow": dw, "label": lbl, "calls": 0, "items_processed": 0, "hits_count": 0} for dw, lbl in [(1, "월"), (2, "화"), (3, "수"), (4, "목"), (5, "금"), (6, "토"), (0, "일")]],
+                "peak_dow_label": "-",
+                "weekday_pct": 0.0,
+                "weekend_pct": 0.0,
+            },
+        }
+
+
+def get_decision_day_detail(
+    quota_date: str,
+    quota_limit: int = DECISION_DAILY_RPD_LIMIT,
+) -> Dict[str, Any]:
+    """특정 쿼터 일자(YYYY-MM-DD)의 Decisions API KST 24시간대별·모듈별 세부 분포를 반환합니다."""
+    win = _get_quota_date_window_info(quota_date)
+    start_ts = win["window_start_ts"]
+    end_ts = win["window_end_ts"]
+    reset_hour = win["reset_hour"]
+
+    with sdb.db_connection() as conn:
+        cursor = conn.cursor()
+        summary = _summarize_decision_cycle_window(cursor, quota_date, quota_limit)
+
+        hour_rows = cursor.execute(
+            """
+            SELECT
+                TO_KST_HOUR(timestamp) AS kst_hour,
+                COUNT(*),
+                COALESCE(SUM(CASE WHEN status_code = 200 THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN status_code = 451 THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN status_code != 200 AND status_code != 451 THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(input_tokens), 0),
+                COALESCE(SUM(items_processed), 0),
+                COALESCE(SUM(hits_count), 0)
+            FROM decision_call_logs
+            WHERE timestamp >= ? AND timestamp < ?
+            GROUP BY kst_hour
+            """,
+            (start_ts, end_ts),
+        ).fetchall()
+
+        hour_map = {
+            int(r[0]): {
+                "total_calls": int(r[1] or 0),
+                "ok_calls": int(r[2] or 0),
+                "safety_blocked_calls": int(r[3] or 0),
+                "error_other_calls": int(r[4] or 0),
+                "input_tokens": int(r[5] or 0),
+                "items_processed": int(r[6] or 0),
+                "hits_count": int(r[7] or 0),
+            }
+            for r in hour_rows
+            if r[0] is not None
+        }
+
+        ordered_hours = [(reset_hour + i) % 24 for i in range(24)]
+        hourly = []
+        for h in ordered_hours:
+            info = hour_map.get(h, {})
+            hourly.append({
+                "hour": h,
+                "is_reset_start": h == reset_hour,
+                "total_calls": info.get("total_calls", 0),
+                "ok_calls": info.get("ok_calls", 0),
+                "safety_blocked_calls": info.get("safety_blocked_calls", 0),
+                "error_other_calls": info.get("error_other_calls", 0),
+                "input_tokens": info.get("input_tokens", 0),
+                "items_processed": info.get("items_processed", 0),
+                "hits_count": info.get("hits_count", 0),
+            })
+
+        mod_rows = cursor.execute(
+            """
+            SELECT
+                module_key,
+                status_code,
+                COUNT(*) AS cnt,
+                COALESCE(SUM(input_tokens), 0),
+                COALESCE(SUM(items_processed), 0),
+                COALESCE(SUM(hits_count), 0)
+            FROM decision_call_logs
+            WHERE timestamp >= ? AND timestamp < ?
+            GROUP BY module_key, status_code
+            ORDER BY cnt DESC
+            """,
+            (start_ts, end_ts),
+        ).fetchall()
+
+        by_module_status = [
+            {
+                "module_key": r[0],
+                "status_code": int(r[1] or 0),
+                "count": int(r[2] or 0),
+                "input_tokens": int(r[3] or 0),
+                "items_processed": int(r[4] or 0),
+                "hits_count": int(r[5] or 0),
+            }
+            for r in mod_rows
+        ]
+
+    return {
+        "quota_date": quota_date,
+        "window_kst_label": win["window_kst_label"],
+        "summary": summary,
+        "hourly": hourly,
+        "by_module_status": by_module_status,
     }
 

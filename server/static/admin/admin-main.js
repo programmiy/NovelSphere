@@ -38,8 +38,9 @@ import {
 } from './admin-dock.js';
 
 import {
-    initStatsAnalyticsModal
-} from './admin-analytics.js?v=4.8';
+    initStatsAnalyticsModal,
+    switchStatsSource
+} from './admin-analytics.js?v=4.9';
 
 import {
     openFindReplaceModal,
@@ -405,11 +406,23 @@ export function setupEventListeners() {
 window.addEventListener('online', () => showConnectionStatus(true));
 window.addEventListener('offline', () => showConnectionStatus(false));
 
-// --- URL Deep Linking (Auto-search & Novel Filter from Context Viewer) ---
+// --- URL Deep Linking (Auto-search & Novel Filter & Stats Modal Auto-Open) ---
 window.addEventListener('DOMContentLoaded', () => {
     const params = new URLSearchParams(window.location.search);
     const searchVal = params.get('search');
     const folderVal = params.get('folder');
+    const openStats = params.get('open_stats');
+
+    if (openStats) {
+        setTimeout(() => {
+            const btn = document.getElementById('openStatsModalBtn');
+            if (btn) btn.click();
+            if (openStats === 'decisions') {
+                switchStatsSource('decisions');
+            }
+        }, 120);
+    }
+
     if (searchVal || folderVal) {
         const tryApplyParams = () => {
             const folderDropdown = document.getElementById('folderFilterDropdown');

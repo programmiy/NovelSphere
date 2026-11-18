@@ -425,6 +425,183 @@
             display: none;
             max-width: 420px;
         }
+        /* Stats Modal & Source Switcher */
+        .stats-backdrop {
+            position: fixed;
+            inset: 0;
+            z-index: 80;
+            background: rgba(5, 10, 20, 0.78);
+            backdrop-filter: blur(8px);
+            display: none;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+        }
+        .stats-backdrop.open { display: flex; }
+        .stats-dialog {
+            width: min(1220px, 96vw);
+            max-height: 92vh;
+            background: var(--bg-panel);
+            border: 1px solid var(--border-bright);
+            border-radius: 16px;
+            box-shadow: 0 28px 65px rgba(0, 0, 0, 0.65), 0 0 30px rgba(34, 211, 238, 0.12);
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        .stats-dialog-head {
+            padding: 16px 22px;
+            background: rgba(11, 16, 27, 0.85);
+            border-bottom: 1px solid var(--border);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+        .stats-switcher-bar {
+            padding: 10px 22px;
+            background: var(--bg-soft);
+            border-bottom: 1px solid var(--border);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+        .source-switch-group {
+            display: inline-flex;
+            gap: 6px;
+            background: rgba(15, 22, 36, 0.9);
+            padding: 4px;
+            border-radius: 10px;
+            border: 1px solid var(--border);
+        }
+        .source-switch-btn {
+            padding: 6px 14px;
+            border-radius: 7px;
+            border: 1px solid transparent;
+            background: transparent;
+            color: var(--text-sub);
+            font-size: 12.5px;
+            font-weight: 700;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            transition: all 0.16s ease;
+        }
+        .source-switch-btn:hover { color: var(--text-main); }
+        .source-switch-btn.active {
+            background: linear-gradient(135deg, rgba(14,165,233,0.28), rgba(99,102,241,0.3));
+            border-color: rgba(34,211,238,0.55);
+            color: #fff;
+        }
+        .stats-dialog-body {
+            padding: 18px 22px 26px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+        }
+        .stats-card {
+            background: var(--bg-soft);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 16px;
+        }
+        .stats-card-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            margin-bottom: 12px;
+            flex-wrap: wrap;
+        }
+        .stats-card-title {
+            font-size: 14px;
+            font-weight: 700;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .btn-group-inline {
+            display: inline-flex;
+            gap: 4px;
+            flex-wrap: wrap;
+        }
+        .btn-chip {
+            padding: 4px 10px;
+            border-radius: 6px;
+            border: 1px solid var(--border);
+            background: var(--bg-card);
+            color: var(--text-sub);
+            font-size: 11.5px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .btn-chip.active {
+            background: rgba(34, 211, 238, 0.18);
+            border-color: var(--cyan);
+            color: var(--cyan);
+        }
+        .stats-svg-wrap {
+            position: relative;
+            width: 100%;
+            height: 220px;
+        }
+        .stats-svg-wrap svg {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+        .stats-tooltip {
+            position: absolute;
+            pointer-events: none;
+            z-index: 10;
+            background: rgba(15, 23, 42, 0.96);
+            border: 1px solid var(--cyan);
+            border-radius: 8px;
+            padding: 8px 10px;
+            font-size: 11.5px;
+            color: var(--text-main);
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+            display: none;
+            white-space: nowrap;
+        }
+        .stats-grid-2 {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+            gap: 14px;
+        }
+        .stats-kpi-8 {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+            gap: 10px;
+        }
+        .day-detail-box {
+            display: none;
+            margin-top: 12px;
+            padding: 14px;
+            border-radius: 10px;
+            background: rgba(14, 165, 233, 0.06);
+            border: 1px solid rgba(34, 211, 238, 0.35);
+        }
+        .day-detail-box.open { display: block; }
+        .close-x-btn {
+            background: transparent;
+            border: 1px solid var(--border);
+            color: var(--text-sub);
+            border-radius: 8px;
+            width: 32px;
+            height: 32px;
+            font-size: 18px;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .close-x-btn:hover { color: #fff; border-color: var(--rose); }
     </style>
 </head>
 <body>
@@ -441,8 +618,12 @@
         <div class="nav-links">
             <a href="/" class="btn"><span class="material-icons-round" style="font-size:16px;">local_library</span> 서재</a>
             <a href="/admin" class="btn"><span class="material-icons-round" style="font-size:16px;">dashboard</span> 번역 관리</a>
+            <a href="/rpd" class="btn"><span class="material-icons-round" style="font-size:16px;">calendar_month</span> RPD 일별 이력</a>
             <a href="/ai_review" class="btn"><span class="material-icons-round" style="font-size:16px;">fact_check</span> AI 검수</a>
             <a href="/db_editor" class="btn"><span class="material-icons-round" style="font-size:16px;">spellcheck</span> 인명 교정</a>
+            <button type="button" class="btn btn-primary" id="openDecisionStatsBtn" onclick="openDecisionStatsModal('decisions')">
+                <span class="material-icons-round" style="font-size:16px;">insights</span> 통계 &amp; 실적 분석
+            </button>
             <button type="button" class="btn" onclick="refreshAll()"><span class="material-icons-round" style="font-size:16px;">refresh</span> 새로고침</button>
         </div>
     </header>
@@ -644,6 +825,313 @@
             </div>
         </section>
     </main>
+
+    <!-- Decisions Hub Dedicated Statistics & Modal Cross-Switcher -->
+    <div id="decisionStatsModal" class="stats-backdrop" role="dialog" aria-modal="true" aria-labelledby="decisionStatsTitle">
+        <div class="stats-dialog">
+            <div class="stats-dialog-head">
+                <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                    <span class="material-icons-round" style="color:var(--cyan);">insights</span>
+                    <h2 id="decisionStatsTitle" style="margin:0; font-size:17px;">통계 &amp; 실적 심층 분석</h2>
+                    <span class="pill pill-cyan" id="decisionStatsScopePill">디시전 허브 전용 (gemini-decision-1)</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:8px;">
+                    <button type="button" class="btn btn-sm" id="decisionStatsRefreshBtn" onclick="refreshCurrentStatsSource()">
+                        <span class="material-icons-round" style="font-size:15px;">refresh</span> 새로고침
+                    </button>
+                    <button type="button" class="close-x-btn" onclick="closeDecisionStatsModal()" title="닫기">&times;</button>
+                </div>
+            </div>
+
+            <div class="stats-switcher-bar">
+                <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                    <span style="font-size:12px; color:var(--text-sub); font-weight:700;">통계 대상 전환:</span>
+                    <div class="source-switch-group">
+                        <button type="button" class="source-switch-btn active" id="srcBtnDecisions" onclick="switchDecisionStatsSource('decisions')">
+                            ⚖️ 디시전 허브 통계
+                        </button>
+                        <button type="button" class="source-switch-btn" id="srcBtnTranslation" onclick="switchDecisionStatsSource('translation')">
+                            📚 번역 관리 통계
+                        </button>
+                    </div>
+                    <span class="metric-sub" id="statsSeparationHint">* 디시전 API(10,000 RPD)와 일반 번역(500 RPD) 통계는 서로 섞이지 않고 분리 기록됩니다.</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:8px;" id="statsModalHeaderActions">
+                    <button type="button" class="btn btn-sm" id="decExportCsvBtn" onclick="exportDecisionStatsCsv()">
+                        <span class="material-icons-round" style="font-size:15px;">download</span> CSV 내보내기
+                    </button>
+                    <a href="/rpd" class="btn btn-sm" id="decGotoRpdLink">📅 RPD 일별 이력 ↗</a>
+                    <a href="/admin?open_stats=1" class="btn btn-sm btn-primary" id="decGotoAdminModalLink" style="display:none;">📚 번역 관리 전체 통계 모달 열기 ↗</a>
+                </div>
+            </div>
+
+            <div class="stats-dialog-body">
+                <!-- Pane 1: Decisions Hub Stats -->
+                <div id="decisionStatsPane" style="display:flex; flex-direction:column; gap:16px;">
+                    <div class="stats-kpi-8">
+                        <div class="metric-card">
+                            <div class="metric-label"><span>📊 누적 Decisions 호출 (RPD)</span><span class="pill pill-emerald" id="decStatSuccessBadge">성공률 0%</span></div>
+                            <div class="metric-value mono" id="decStatTotalCalls">0회</div>
+                            <div class="metric-sub" id="decStatTotalCallsSub">성공 0 · 차단 0 · 오류 0</div>
+                        </div>
+                        <div class="metric-card">
+                            <div class="metric-label"><span>⚡ 현재 주기 RPD</span><span class="pill pill-cyan" id="decStatCurPct">0%</span></div>
+                            <div class="metric-value mono" id="decStatCurCalls">0 / 10,000</div>
+                            <div class="metric-sub" id="decStatCurSub">잔여 10,000회</div>
+                        </div>
+                        <div class="metric-card">
+                            <div class="metric-label"><span>🕘 직전 마감 주기 RPD</span><span class="pill pill-amber" id="decStatPrevPct">0%</span></div>
+                            <div class="metric-value mono" id="decStatPrevCalls">0 / 10,000</div>
+                            <div class="metric-sub" id="decStatPrevSub">-</div>
+                        </div>
+                        <div class="metric-card">
+                            <div class="metric-label"><span>🏆 일평균 / 역대 최고 RPD</span><span class="pill pill-purple" id="decStatActiveDays">활동 0일</span></div>
+                            <div class="metric-value mono" id="decStatAvgRpd">0.0회/일</div>
+                            <div class="metric-sub" id="decStatPeakSub">최고: -</div>
+                        </div>
+                        <div class="metric-card">
+                            <div class="metric-label"><span>📦 누적 평가·처리 항목</span></div>
+                            <div class="metric-value mono" id="decStatTotalItems">0건</div>
+                            <div class="metric-sub" id="decStatQuestionsSub">질문 0개 처리</div>
+                        </div>
+                        <div class="metric-card">
+                            <div class="metric-label"><span>🎯 누적 적중 건수</span><span class="pill pill-cyan" id="decStatHitRate">적중률 0%</span></div>
+                            <div class="metric-value mono" id="decStatTotalHits">0건</div>
+                            <div class="metric-sub">고신뢰·탐지 합계</div>
+                        </div>
+                        <div class="metric-card">
+                            <div class="metric-label"><span>✅ 실제 DB 반영 누적</span></div>
+                            <div class="metric-value mono" id="decStatAppliedTotal">0건</div>
+                            <div class="metric-sub" id="decStatEvalBreakSub">반영대기 0 · 무시 0</div>
+                        </div>
+                        <div class="metric-card">
+                            <div class="metric-label"><span>🧠 누적 입력 토큰 (무료)</span></div>
+                            <div class="metric-value mono" id="decStatTotalTokens">0</div>
+                            <div class="metric-sub" id="decStatLatencySub">평균 응답 0 ms · 출력 과금 0</div>
+                        </div>
+                    </div>
+
+                    <div class="stats-card">
+                        <div class="stats-card-head">
+                            <div>
+                                <div class="stats-card-title">📅 일별 Decisions 사용량 및 실적 추이 <span class="pill pill-muted" id="decTrackingSincePill">실측 시작 확인 중</span></div>
+                                <div class="metric-sub">막대를 클릭하면 해당 쿼터 일자의 24시간·모듈별 상세 내역을 아래에 표시합니다.</div>
+                            </div>
+                            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                                <div class="btn-group-inline" id="decModeBtns">
+                                    <button type="button" class="btn-chip active" data-mode="daily">일별</button>
+                                    <button type="button" class="btn-chip" data-mode="cumulative">누적</button>
+                                </div>
+                                <div class="btn-group-inline" id="decPeriodBtns">
+                                    <button type="button" class="btn-chip active" data-period="14">최근 14일</button>
+                                    <button type="button" class="btn-chip" data-period="30">최근 30일</button>
+                                    <button type="button" class="btn-chip" data-period="all">전체</button>
+                                </div>
+                                <div class="btn-group-inline" id="decMetricBtns">
+                                    <button type="button" class="btn-chip active" data-metric="total_calls">API 호출(RPD)</button>
+                                    <button type="button" class="btn-chip" data-metric="items_processed">처리 항목</button>
+                                    <button type="button" class="btn-chip" data-metric="hits_count">적중 건수</button>
+                                    <button type="button" class="btn-chip" data-metric="input_tokens">입력 토큰</button>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="stats-svg-wrap">
+                            <div class="stats-tooltip" id="decDailyTooltip"></div>
+                            <svg id="decDailySvg"></svg>
+                        </div>
+                    </div>
+
+                    <div class="stats-grid-2">
+                        <div class="stats-card">
+                            <div class="stats-card-head">
+                                <div class="stats-card-title">⏰ KST 24시간대별 분포</div>
+                                <span class="pill pill-cyan" id="decPeakHourPill">피크: -</span>
+                            </div>
+                            <div class="stats-svg-wrap" style="height:175px;">
+                                <div class="stats-tooltip" id="decHourlyTooltip"></div>
+                                <svg id="decHourlySvg"></svg>
+                            </div>
+                        </div>
+                        <div class="stats-card">
+                            <div class="stats-card-head">
+                                <div class="stats-card-title">📆 요일별 작업 분포 (월~일)</div>
+                                <span class="pill pill-purple" id="decDowPill">평일 0% / 주말 0%</span>
+                            </div>
+                            <div class="stats-svg-wrap" style="height:175px;">
+                                <div class="stats-tooltip" id="decDowTooltip"></div>
+                                <svg id="decDowSvg"></svg>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="stats-card">
+                        <div class="stats-card-head">
+                            <div class="stats-card-title">🧩 모듈별 누적 사용량 &amp; DB 반영 성과</div>
+                            <span class="metric-sub">전체 기간 기준</span>
+                        </div>
+                        <div class="table-wrap">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th>모듈</th>
+                                        <th>누적 호출</th>
+                                        <th>성공률</th>
+                                        <th>차단(451)/오류</th>
+                                        <th>입력 토큰</th>
+                                        <th>평가 항목 / 적중</th>
+                                        <th>DB 반영완료</th>
+                                        <th>반영대기 / 무시</th>
+                                        <th>평균 지연</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="decModuleStatsBody">
+                                    <tr><td colspan="9" style="text-align:center; color:var(--text-muted);">데이터를 불러오는 중...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <div class="stats-card">
+                        <div class="stats-card-head">
+                            <div class="stats-card-title">🗓️ 매일 쿼터 주기별 Decisions 통계 기록</div>
+                            <span class="metric-sub">LA 자정(KST 16/17시) 리셋 기준</span>
+                        </div>
+                        <div class="table-wrap" style="max-height:280px;">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th>쿼터 일자 (LA)</th>
+                                        <th>한국 시간 구간 (KST)</th>
+                                        <th>총 RPD</th>
+                                        <th>성공 / 차단 / 오류</th>
+                                        <th>입력 토큰</th>
+                                        <th>처리 / 적중</th>
+                                        <th>DB 반영</th>
+                                        <th>주력 모듈</th>
+                                        <th>호출 시각 (KST)</th>
+                                        <th>상세</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="decDailyHistoryBody">
+                                    <tr><td colspan="10" style="text-align:center; color:var(--text-muted);">기록이 없습니다.</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                        <div class="day-detail-box" id="decisionDayDetailBox">
+                            <div class="stats-card-head" style="margin-bottom:8px;">
+                                <div class="stats-card-title" id="decDayDetailTitle">선택 일자 상세</div>
+                                <button type="button" class="btn btn-sm" onclick="document.getElementById('decisionDayDetailBox').classList.remove('open')">닫기</button>
+                            </div>
+                            <div class="stats-grid-2">
+                                <div class="stats-svg-wrap" style="height:165px;">
+                                    <svg id="decDayHourlySvg"></svg>
+                                </div>
+                                <div class="table-wrap" style="max-height:170px;">
+                                    <table>
+                                        <thead><tr><th>모듈</th><th>상태</th><th>호출</th><th>토큰</th><th>처리/적중</th></tr></thead>
+                                        <tbody id="decDayModBody"></tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Pane 2: Switched Translation Admin Stats View -->
+                <div id="switchedTranslationStatsPane" style="display:none; flex-direction:column; gap:16px;">
+                    <div class="stats-kpi-8">
+                        <div class="metric-card">
+                            <div class="metric-label"><span>🔥 오늘 번역 회차</span></div>
+                            <div class="metric-value mono" id="trStatTodayEps">0화</div>
+                            <div class="metric-sub" id="trStatTodaySub">0문단 · 0자</div>
+                        </div>
+                        <div class="metric-card">
+                            <div class="metric-label"><span>📊 확정 실측 번역 누적 RPD</span><span class="pill pill-emerald" id="trStatRpdRate">성공률 0%</span></div>
+                            <div class="metric-value mono" id="trStatRpdTotal">0회</div>
+                            <div class="metric-sub" id="trStatRpdSub">성공 0 · 오류 0</div>
+                        </div>
+                        <div class="metric-card">
+                            <div class="metric-label"><span>⚡ 현재 주기 번역 RPD</span></div>
+                            <div class="metric-value mono" id="trStatCurRpd">0 / 500</div>
+                            <div class="metric-sub" id="trStatCurSub">잔여 500회</div>
+                        </div>
+                        <div class="metric-card">
+                            <div class="metric-label"><span>🕘 직전 주기 번역 RPD</span></div>
+                            <div class="metric-value mono" id="trStatPrevRpd">0 / 500</div>
+                            <div class="metric-sub" id="trStatPrevSub">-</div>
+                        </div>
+                        <div class="metric-card">
+                            <div class="metric-label"><span>📅 일평균 번역량</span></div>
+                            <div class="metric-value mono" id="trStatDailyAvg">0화/일</div>
+                            <div class="metric-sub" id="trStatDailyAvgSub">0문단 · 0자/일</div>
+                        </div>
+                        <div class="metric-card">
+                            <div class="metric-label"><span>🏆 역대 최고 번역일</span></div>
+                            <div class="metric-value mono" id="trStatPeakCount">0건</div>
+                            <div class="metric-sub" id="trStatPeakDate">-</div>
+                        </div>
+                        <div class="metric-card">
+                            <div class="metric-label"><span>🔥 연속 번역 일수</span></div>
+                            <div class="metric-value mono" id="trStatStreak">0일</div>
+                            <div class="metric-sub">LA 쿼터 일자 기준</div>
+                        </div>
+                        <div class="metric-card">
+                            <div class="metric-label"><span>📚 최근 7일 번역 실적</span></div>
+                            <div class="metric-value mono" id="trStatLast7dEps">0화</div>
+                            <div class="metric-sub" id="trStatLast7dSub">0문단 · 0자</div>
+                        </div>
+                    </div>
+
+                    <div class="stats-card">
+                        <div class="stats-card-head">
+                            <div class="stats-card-title">📅 일별 번역 활동 &amp; 번역 RPD 추이</div>
+                            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                                <div class="btn-group-inline" id="trPeriodBtns">
+                                    <button type="button" class="btn-chip active" data-period="14">최근 14일</button>
+                                    <button type="button" class="btn-chip" data-period="30">최근 30일</button>
+                                    <button type="button" class="btn-chip" data-period="all">전체</button>
+                                </div>
+                                <div class="btn-group-inline" id="trMetricBtns">
+                                    <button type="button" class="btn-chip active" data-metric="episodes">회차 수</button>
+                                    <button type="button" class="btn-chip" data-metric="count">문단 수</button>
+                                    <button type="button" class="btn-chip" data-metric="kr_chars">글자 수</button>
+                                    <button type="button" class="btn-chip" data-metric="api_calls">번역 RPD</button>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="stats-svg-wrap">
+                            <div class="stats-tooltip" id="trDailyTooltip"></div>
+                            <svg id="trDailySvg"></svg>
+                        </div>
+                    </div>
+
+                    <div class="stats-grid-2">
+                        <div class="stats-card">
+                            <div class="stats-card-head">
+                                <div class="stats-card-title">⏰ 번역 KST 24시간대 분포</div>
+                                <span class="pill pill-cyan" id="trPeakHourPill">피크: -</span>
+                            </div>
+                            <div class="stats-svg-wrap" style="height:175px;">
+                                <svg id="trHourlySvg"></svg>
+                            </div>
+                        </div>
+                        <div class="stats-card">
+                            <div class="stats-card-head">
+                                <div class="stats-card-title">📖 작품별 번역량 Top 10</div>
+                                <span class="metric-sub">검열 서재 제외 전체</span>
+                            </div>
+                            <div class="table-wrap" style="max-height:190px;">
+                                <table>
+                                    <thead><tr><th>작품명</th><th>회차</th><th>문단</th><th>글자수</th></tr></thead>
+                                    <tbody id="trTopNovelsBody"></tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
 
     <div id="toast" class="toast"></div>
 
@@ -1074,8 +1562,522 @@
             }
         }
 
+        let decisionAnalyticsCache = null;
+        let adminAnalyticsCache = null;
+        let currentStatsSource = 'decisions';
+        let decTrendMode = 'daily';
+        let decTrendPeriod = '14';
+        let decTrendMetric = 'total_calls';
+        let trTrendPeriod = '14';
+        let trTrendMetric = 'episodes';
+
+        function renderBarChartSvg(svgEl, items, opts = {}) {
+            if (!svgEl) return;
+            const ns = 'http://www.w3.org/2000/svg';
+            svgEl.innerHTML = '';
+            const w = svgEl.clientWidth || (svgEl.parentElement ? svgEl.parentElement.clientWidth : 0) || 640;
+            const h = svgEl.clientHeight || 190;
+            svgEl.setAttribute('viewBox', `0 0 ${w} ${h}`);
+
+            if (!items || !items.length) {
+                const txt = document.createElementNS(ns, 'text');
+                txt.setAttribute('x', String(w / 2));
+                txt.setAttribute('y', String(h / 2));
+                txt.setAttribute('text-anchor', 'middle');
+                txt.setAttribute('fill', '#64748b');
+                txt.setAttribute('font-size', '12.5');
+                txt.textContent = opts.emptyText || '집계된 기록이 없습니다.';
+                svgEl.appendChild(txt);
+                return;
+            }
+
+            const padL = 48;
+            const padR = 14;
+            const padT = 16;
+            const padB = 28;
+            const plotW = Math.max(80, w - padL - padR);
+            const plotH = Math.max(60, h - padT - padB);
+            const vals = items.map(it => Number(it.value || 0));
+            const maxVal = Math.max(1, ...vals);
+
+            // Grid lines & Y ticks
+            for (let t = 0; t <= 4; t++) {
+                const gy = padT + (plotH * t) / 4;
+                const line = document.createElementNS(ns, 'line');
+                line.setAttribute('x1', String(padL));
+                line.setAttribute('x2', String(w - padR));
+                line.setAttribute('y1', String(gy));
+                line.setAttribute('y2', String(gy));
+                line.setAttribute('stroke', 'rgba(148,163,184,0.14)');
+                line.setAttribute('stroke-dasharray', t === 4 ? '' : '3,3');
+                svgEl.appendChild(line);
+
+                const lbl = document.createElementNS(ns, 'text');
+                lbl.setAttribute('x', String(padL - 6));
+                lbl.setAttribute('y', String(gy + 4));
+                lbl.setAttribute('text-anchor', 'end');
+                lbl.setAttribute('fill', '#64748b');
+                lbl.setAttribute('font-size', '10');
+                const tickVal = Math.round(maxVal * (1 - t / 4));
+                lbl.textContent = tickVal >= 10000 ? `${(tickVal / 1000).toFixed(0)}k` : tickVal.toLocaleString();
+                svgEl.appendChild(lbl);
+            }
+
+            const stepW = plotW / items.length;
+            const barW = Math.max(4, Math.min(34, stepW * 0.68));
+            const tooltipEl = opts.tooltipId ? document.getElementById(opts.tooltipId) : null;
+            const labelEvery = Math.max(1, Math.ceil(items.length / (plotW / 54)));
+
+            items.forEach((it, idx) => {
+                const v = Number(it.value || 0);
+                const bh = v > 0 ? Math.max(2, (v / maxVal) * plotH) : 0;
+                const bx = padL + idx * stepW + (stepW - barW) / 2;
+                const by = padT + plotH - bh;
+
+                const rect = document.createElementNS(ns, 'rect');
+                rect.setAttribute('x', String(bx));
+                rect.setAttribute('y', String(by));
+                rect.setAttribute('width', String(barW));
+                rect.setAttribute('height', String(bh));
+                rect.setAttribute('rx', '3');
+                rect.setAttribute('fill', it.color || opts.color || '#22d3ee');
+                if (opts.onClick) rect.style.cursor = 'pointer';
+
+                const hitArea = document.createElementNS(ns, 'rect');
+                hitArea.setAttribute('x', String(padL + idx * stepW));
+                hitArea.setAttribute('y', String(padT));
+                hitArea.setAttribute('width', String(stepW));
+                hitArea.setAttribute('height', String(plotH));
+                hitArea.setAttribute('fill', 'transparent');
+                if (opts.onClick) hitArea.style.cursor = 'pointer';
+
+                if (tooltipEl) {
+                    const showTip = (evt) => {
+                        const boxRect = svgEl.parentElement.getBoundingClientRect();
+                        tooltipEl.innerHTML = it.tooltip || `<b>${escapeHtml(it.label)}</b>: ${v.toLocaleString()}`;
+                        tooltipEl.style.display = 'block';
+                        const leftPos = Math.min(boxRect.width - 190, Math.max(6, evt.clientX - boxRect.left + 12));
+                        const topPos = Math.max(6, evt.clientY - boxRect.top - 42);
+                        tooltipEl.style.left = `${leftPos}px`;
+                        tooltipEl.style.top = `${topPos}px`;
+                    };
+                    hitArea.addEventListener('mousemove', showTip);
+                    hitArea.addEventListener('mouseleave', () => { tooltipEl.style.display = 'none'; });
+                }
+                if (opts.onClick) {
+                    hitArea.addEventListener('click', () => opts.onClick(it));
+                }
+
+                svgEl.appendChild(rect);
+                svgEl.appendChild(hitArea);
+
+                if (idx % labelEvery === 0 || idx === items.length - 1) {
+                    const xl = document.createElementNS(ns, 'text');
+                    xl.setAttribute('x', String(padL + idx * stepW + stepW / 2));
+                    xl.setAttribute('y', String(h - 8));
+                    xl.setAttribute('text-anchor', 'middle');
+                    xl.setAttribute('fill', '#94a3b8');
+                    xl.setAttribute('font-size', '10');
+                    xl.textContent = it.shortLabel || it.label || '';
+                    svgEl.appendChild(xl);
+                }
+            });
+        }
+
+        function openDecisionStatsModal(initialSource = 'decisions') {
+            const modal = document.getElementById('decisionStatsModal');
+            if (!modal) return;
+            modal.classList.add('open');
+            switchDecisionStatsSource(initialSource);
+        }
+
+        function closeDecisionStatsModal() {
+            const modal = document.getElementById('decisionStatsModal');
+            if (modal) modal.classList.remove('open');
+        }
+
+        async function switchDecisionStatsSource(source) {
+            currentStatsSource = source === 'translation' ? 'translation' : 'decisions';
+            const isDec = currentStatsSource === 'decisions';
+
+            document.getElementById('srcBtnDecisions').classList.toggle('active', isDec);
+            document.getElementById('srcBtnTranslation').classList.toggle('active', !isDec);
+            document.getElementById('decisionStatsPane').style.display = isDec ? 'flex' : 'none';
+            document.getElementById('switchedTranslationStatsPane').style.display = isDec ? 'none' : 'flex';
+            document.getElementById('decExportCsvBtn').style.display = isDec ? 'inline-flex' : 'none';
+            document.getElementById('decGotoRpdLink').style.display = isDec ? 'inline-flex' : 'none';
+            document.getElementById('decGotoAdminModalLink').style.display = isDec ? 'none' : 'inline-flex';
+
+            const pill = document.getElementById('decisionStatsScopePill');
+            if (pill) {
+                pill.textContent = isDec
+                    ? '디시전 허브 전용 (gemini-decision-1 · 10,000 RPD)'
+                    : '번역 관리 연동 뷰 (번역 모델 · 500 RPD)';
+                pill.className = isDec ? 'pill pill-cyan' : 'pill pill-purple';
+            }
+
+            if (isDec) {
+                await loadDecisionAnalyticsModalData(!decisionAnalyticsCache);
+            } else {
+                await loadSwitchedTranslationAnalytics(!adminAnalyticsCache);
+            }
+        }
+
+        async function refreshCurrentStatsSource() {
+            if (currentStatsSource === 'decisions') {
+                await loadDecisionAnalyticsModalData(true);
+            } else {
+                await loadSwitchedTranslationAnalytics(true);
+            }
+        }
+
+        async function loadDecisionAnalyticsModalData(force = false) {
+            if (!force && decisionAnalyticsCache) {
+                renderDecisionAnalyticsModal(decisionAnalyticsCache);
+                return;
+            }
+            try {
+                const data = await apiFetch('/api/decisions/analytics');
+                decisionAnalyticsCache = data;
+                renderDecisionAnalyticsModal(data);
+            } catch (e) {
+                showToast(`디시전 통계 조회 실패: ${e.message}`, true);
+            }
+        }
+
+        function renderDecisionDailyChart(data) {
+            const series = (data && data.daily_series) || [];
+            const sliced = decTrendPeriod === 'all' ? series : series.slice(-parseInt(decTrendPeriod, 10));
+            const cumKeyMap = {
+                total_calls: 'cum_calls',
+                items_processed: 'cum_items',
+                hits_count: 'cum_hits',
+                input_tokens: 'cum_tokens',
+            };
+            const field = decTrendMode === 'cumulative' ? cumKeyMap[decTrendMetric] : decTrendMetric;
+            const colorMap = {
+                total_calls: '#22d3ee',
+                items_processed: '#10b981',
+                hits_count: '#818cf8',
+                input_tokens: '#f59e0b',
+            };
+            const chartItems = sliced.map(d => ({
+                quota_date: d.quota_date,
+                label: d.quota_date,
+                shortLabel: (d.quota_date || '').slice(5),
+                value: Number(d[field] || 0),
+                color: colorMap[decTrendMetric] || '#22d3ee',
+                tooltip: `<b>${escapeHtml(d.quota_date)} (${escapeHtml(d.weekday_kr)})</b><br>호출: ${d.total_calls.toLocaleString()}회 (성공 ${d.ok_calls} · 차단 ${d.safety_blocked_calls})<br>처리: ${d.items_processed.toLocaleString()}건 · 적중: ${d.hits_count.toLocaleString()}건<br>입력 토큰: ${d.input_tokens.toLocaleString()}`,
+            }));
+            renderBarChartSvg(document.getElementById('decDailySvg'), chartItems, {
+                tooltipId: 'decDailyTooltip',
+                color: colorMap[decTrendMetric],
+                emptyText: '아직 누적된 Decisions 일별 기록이 없습니다.',
+                onClick: (it) => loadDecisionDayDetail(it.quota_date),
+            });
+        }
+
+        function renderDecisionAnalyticsModal(data) {
+            const s = (data && data.summary) || {};
+            const cur = s.current_cycle || {};
+            const prev = s.prev_cycle || {};
+            const evs = s.evaluations || {};
+
+            document.getElementById('decStatSuccessBadge').textContent = `성공률 ${s.success_rate_pct || 0}%`;
+            document.getElementById('decStatTotalCalls').textContent = `${(s.total_calls || 0).toLocaleString()}회`;
+            document.getElementById('decStatTotalCallsSub').textContent =
+                `성공 ${(s.ok_calls || 0).toLocaleString()} · 차단 ${(s.safety_blocked_calls || 0).toLocaleString()} · 오류 ${(s.error_calls || 0).toLocaleString()}`;
+
+            document.getElementById('decStatCurPct').textContent = `${cur.percentage || 0}%`;
+            document.getElementById('decStatCurCalls').textContent = `${(cur.total_calls || 0).toLocaleString()} / ${(cur.quota_limit || 10000).toLocaleString()}`;
+            document.getElementById('decStatCurSub').textContent = `잔여 ${(cur.remaining_rpd || 0).toLocaleString()}회 · ${cur.quota_date || '-'}`;
+
+            document.getElementById('decStatPrevPct').textContent = `${prev.percentage || 0}%`;
+            document.getElementById('decStatPrevCalls').textContent = `${(prev.total_calls || 0).toLocaleString()} / ${(prev.quota_limit || 10000).toLocaleString()}`;
+            document.getElementById('decStatPrevSub').textContent = `${prev.quota_date || '-'} (${prev.window_kst_label || '-'})`;
+
+            document.getElementById('decStatActiveDays').textContent = `활동 ${s.active_days || 0}일`;
+            document.getElementById('decStatAvgRpd').textContent = `${(s.avg_rpd || 0).toLocaleString()}회/일`;
+            document.getElementById('decStatPeakSub').textContent = s.peak_date
+                ? `최고 ${(s.peak_calls || 0).toLocaleString()}회 (${s.peak_date})`
+                : '최고: -';
+
+            document.getElementById('decStatTotalItems').textContent = `${(s.total_items_processed || 0).toLocaleString()}건`;
+            document.getElementById('decStatQuestionsSub').textContent = `총 질문 ${(s.total_question_count || 0).toLocaleString()}개`;
+            document.getElementById('decStatHitRate').textContent = `적중률 ${s.hit_rate_pct || 0}%`;
+            document.getElementById('decStatTotalHits').textContent = `${(s.total_hits || 0).toLocaleString()}건`;
+            document.getElementById('decStatAppliedTotal').textContent = `${(evs.applied || 0).toLocaleString()}건`;
+            document.getElementById('decStatEvalBreakSub').textContent = `총 평가 ${(evs.total || 0).toLocaleString()} · 대기 ${(evs.pending || 0).toLocaleString()} · 무시 ${(evs.dismissed || 0).toLocaleString()}`;
+            document.getElementById('decStatTotalTokens').textContent = `${(s.total_input_tokens || 0).toLocaleString()}`;
+            document.getElementById('decStatLatencySub').textContent = `평균 응답 ${s.avg_latency_ms || 0} ms · 출력 과금 0`;
+
+            document.getElementById('decTrackingSincePill').textContent = s.tracking_started_at
+                ? `실측 시작: ${s.tracking_started_at.slice(0, 16)} KST~`
+                : '기록 없음';
+
+            renderDecisionDailyChart(data);
+
+            const hd = data.hourly_distribution || {};
+            document.getElementById('decPeakHourPill').textContent = hd.peak_hour !== null && hd.peak_hour !== undefined
+                ? `피크: ${String(hd.peak_hour).padStart(2, '0')}시 (${(hd.peak_hour_calls || 0).toLocaleString()}회)`
+                : '피크: -';
+            renderBarChartSvg(
+                document.getElementById('decHourlySvg'),
+                (hd.hours || []).map(x => ({
+                    label: `${String(x.hour).padStart(2, '0')}시`,
+                    shortLabel: x.hour % 3 === 0 ? `${x.hour}h` : '',
+                    value: x.calls,
+                    color: x.hour === hd.peak_hour ? '#22d3ee' : '#6366f1',
+                    tooltip: `<b>${String(x.hour).padStart(2, '0')}시 KST</b><br>호출: ${x.calls.toLocaleString()}회 · 처리: ${x.items_processed.toLocaleString()}건`,
+                })),
+                { tooltipId: 'decHourlyTooltip' }
+            );
+
+            const dd = data.dow_distribution || {};
+            document.getElementById('decDowPill').textContent = `최고: ${dd.peak_dow_label || '-'} · 평일 ${dd.weekday_pct || 0}% / 주말 ${dd.weekend_pct || 0}%`;
+            renderBarChartSvg(
+                document.getElementById('decDowSvg'),
+                (dd.days || []).map(x => ({
+                    label: `${x.label}요일`,
+                    shortLabel: x.label,
+                    value: x.calls,
+                    color: (x.dow === 0 || x.dow === 6) ? '#f59e0b' : '#a855f7',
+                    tooltip: `<b>${escapeHtml(x.label)}요일</b><br>호출: ${x.calls.toLocaleString()}회 · 적중: ${x.hits_count.toLocaleString()}건`,
+                })),
+                { tooltipId: 'decDowTooltip' }
+            );
+
+            const modBody = document.getElementById('decModuleStatsBody');
+            const mods = data.by_module || [];
+            if (!mods.length) {
+                modBody.innerHTML = '<tr><td colspan="9" style="text-align:center; color:var(--text-muted);">누적된 모듈 통계가 없습니다.</td></tr>';
+            } else {
+                modBody.innerHTML = mods.map(m => `
+                    <tr>
+                        <td><span class="pill pill-cyan">${escapeHtml(m.point_badge || '-')}</span> <strong>${escapeHtml(m.module_title || m.module_key)}</strong></td>
+                        <td class="mono">${m.calls.toLocaleString()}회</td>
+                        <td class="mono">${m.success_rate_pct}%</td>
+                        <td class="mono">${m.safety_blocked_calls} / ${m.error_calls}</td>
+                        <td class="mono">${m.input_tokens.toLocaleString()}</td>
+                        <td class="mono">${m.items_processed.toLocaleString()} / ${m.hits_count.toLocaleString()}</td>
+                        <td class="mono" style="color:var(--emerald); font-weight:700;">${m.eval_applied.toLocaleString()}건</td>
+                        <td class="mono">${m.eval_pending.toLocaleString()} / ${m.eval_dismissed.toLocaleString()}</td>
+                        <td class="mono">${m.avg_latency_ms} ms</td>
+                    </tr>
+                `).join('');
+            }
+
+            const histBody = document.getElementById('decDailyHistoryBody');
+            const hist = data.daily_history || [];
+            if (!hist.length) {
+                histBody.innerHTML = '<tr><td colspan="10" style="text-align:center; color:var(--text-muted);">일별 통계 기록이 없습니다.</td></tr>';
+            } else {
+                histBody.innerHTML = hist.map(d => {
+                    const badge = d.is_current_cycle
+                        ? '<span class="pill pill-cyan">현재 주기</span>'
+                        : (d.is_prev_cycle ? '<span class="pill pill-amber">직전 주기</span>' : '');
+                    const timeSpan = (d.first_call_kst && d.last_call_kst)
+                        ? `${d.first_call_kst.slice(6)} ~ ${d.last_call_kst.slice(6)}`
+                        : '-';
+                    return `
+                        <tr>
+                            <td class="mono"><strong>${escapeHtml(d.quota_date)} (${escapeHtml(d.weekday_kr)})</strong> ${badge}</td>
+                            <td class="mono" style="color:var(--text-sub);">${escapeHtml(d.window_kst_label)}</td>
+                            <td class="mono"><strong>${d.total_calls.toLocaleString()}</strong> <span style="color:var(--text-muted);">(${d.raw_usage_pct}%)</span></td>
+                            <td class="mono">${d.ok_calls} / ${d.safety_blocked_calls} / ${d.error_calls}</td>
+                            <td class="mono">${d.input_tokens.toLocaleString()}</td>
+                            <td class="mono">${d.items_processed.toLocaleString()} / ${d.hits_count.toLocaleString()}</td>
+                            <td class="mono">${d.applied_count.toLocaleString()}건</td>
+                            <td>${escapeHtml(d.primary_module_title || d.primary_module)}</td>
+                            <td class="mono">${escapeHtml(timeSpan)}</td>
+                            <td><button type="button" class="btn btn-sm" onclick="loadDecisionDayDetail('${escapeHtml(d.quota_date)}')">상세</button></td>
+                        </tr>
+                    `;
+                }).join('');
+            }
+        }
+
+        async function loadDecisionDayDetail(quotaDate) {
+            if (!quotaDate) return;
+            try {
+                const res = await apiFetch(`/api/decisions/analytics/day/${encodeURIComponent(quotaDate)}`);
+                const box = document.getElementById('decisionDayDetailBox');
+                box.classList.add('open');
+                document.getElementById('decDayDetailTitle').textContent =
+                    `📅 ${res.quota_date} 상세 (${res.window_kst_label}) — 총 ${(res.summary.total_calls || 0).toLocaleString()}회`;
+                renderBarChartSvg(
+                    document.getElementById('decDayHourlySvg'),
+                    (res.hourly || []).map(x => ({
+                        label: `${String(x.hour).padStart(2, '0')}시`,
+                        shortLabel: x.hour % 3 === 0 ? `${x.hour}h` : '',
+                        value: x.total_calls,
+                        color: x.safety_blocked_calls > 0 || x.error_other_calls > 0 ? '#f59e0b' : '#22d3ee',
+                    }))
+                );
+                const mb = document.getElementById('decDayModBody');
+                mb.innerHTML = (res.by_module_status || []).map(r => `
+                    <tr>
+                        <td>${escapeHtml(r.module_title || r.module_key)}</td>
+                        <td class="mono">${r.status_code}</td>
+                        <td class="mono">${r.count.toLocaleString()}회</td>
+                        <td class="mono">${r.input_tokens.toLocaleString()}</td>
+                        <td class="mono">${r.items_processed} / ${r.hits_count}</td>
+                    </tr>
+                `).join('') || '<tr><td colspan="5" style="text-align:center; color:var(--text-muted);">호출 내역 없음</td></tr>';
+            } catch (e) {
+                showToast(`일자 상세 조회 실패: ${e.message}`, true);
+            }
+        }
+
+        function exportDecisionStatsCsv() {
+            const hist = (decisionAnalyticsCache && decisionAnalyticsCache.daily_history) || [];
+            if (!hist.length) {
+                showToast('내보낼 일별 통계 기록이 없습니다.', true);
+                return;
+            }
+            const headers = ['쿼터일자(LA)', '요일', 'KST구간', '총호출(RPD)', '성공(200)', '차단(451)', '오류', '성공률(%)', '입력토큰', '처리항목', '적중건수', 'DB반영완료', '주력모듈'];
+            const rows = hist.map(d => [
+                d.quota_date, d.weekday_kr, d.window_kst_label, d.total_calls, d.ok_calls,
+                d.safety_blocked_calls, d.error_calls, d.success_rate_pct, d.input_tokens,
+                d.items_processed, d.hits_count, d.applied_count, d.primary_module_title || d.primary_module,
+            ]);
+            const csvText = '\uFEFF' + [headers, ...rows].map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+            const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = `lanovel_decisions_stats_${new Date().toISOString().slice(0, 10)}.csv`;
+            a.click();
+            URL.revokeObjectURL(a.href);
+        }
+
+        async function loadSwitchedTranslationAnalytics(force = false) {
+            if (!force && adminAnalyticsCache) {
+                renderSwitchedTranslationStats(adminAnalyticsCache);
+                return;
+            }
+            try {
+                const data = await apiFetch('/admin/analytics');
+                adminAnalyticsCache = data;
+                renderSwitchedTranslationStats(data);
+            } catch (e) {
+                showToast(`번역 관리 통계 조회 실패: ${e.message}`, true);
+            }
+        }
+
+        function renderSwitchedTranslationChart(data) {
+            const act = (data && data.activity) || {};
+            const rpd = (data && data.rpd_stats) || {};
+            const baseList = trTrendMetric === 'api_calls'
+                ? (rpd.daily_series || [])
+                : (act.daily_trends || []);
+            const sliced = trTrendPeriod === 'all' ? baseList : baseList.slice(-parseInt(trTrendPeriod, 10));
+            const colorMap = {
+                episodes: '#10b981',
+                count: '#22d3ee',
+                kr_chars: '#818cf8',
+                api_calls: '#f59e0b',
+            };
+            renderBarChartSvg(
+                document.getElementById('trDailySvg'),
+                sliced.map(d => ({
+                    label: d.date,
+                    shortLabel: (d.date || '').slice(5),
+                    value: Number(d[trTrendMetric] || 0),
+                    color: colorMap[trTrendMetric],
+                    tooltip: `<b>${escapeHtml(d.date)}</b><br>회차: ${(d.episodes || 0).toLocaleString()}화 · 문단: ${(d.count || 0).toLocaleString()}건<br>글자: ${(d.kr_chars || 0).toLocaleString()}자${d.api_calls != null ? `<br>번역 RPD: ${d.api_calls}회` : ''}`,
+                })),
+                { tooltipId: 'trDailyTooltip', color: colorMap[trTrendMetric], emptyText: '번역 추이 데이터가 없습니다.' }
+            );
+        }
+
+        function renderSwitchedTranslationStats(data) {
+            const sum = (data && data.summary) || {};
+            const act = (data && data.activity) || {};
+            const rpd = (data && data.rpd_stats) || {};
+            const cur = rpd.current_cycle || {};
+            const prev = rpd.prev_cycle || {};
+
+            document.getElementById('trStatTodayEps').textContent = `${(act.today_episodes ?? sum.today_episodes ?? 0).toLocaleString()}화`;
+            document.getElementById('trStatTodaySub').textContent = `${(act.today_count ?? sum.today_count ?? 0).toLocaleString()}문단 · ${(act.today_chars ?? sum.today_chars ?? 0).toLocaleString()}자`;
+            document.getElementById('trStatRpdRate').textContent = `성공률 ${rpd.success_rate_pct || 0}%`;
+            document.getElementById('trStatRpdTotal').textContent = `${(rpd.total_calls || 0).toLocaleString()}회`;
+            document.getElementById('trStatRpdSub').textContent = `성공 ${(rpd.ok_calls || 0).toLocaleString()} · 오류 ${(rpd.error_calls || 0).toLocaleString()} (일평균 ${rpd.avg_rpd || 0}회)`;
+            document.getElementById('trStatCurRpd').textContent = `${(cur.total_calls || 0).toLocaleString()} / ${(cur.quota_limit || 500).toLocaleString()}`;
+            document.getElementById('trStatCurSub').textContent = `잔여 ${(cur.remaining_rpd ?? 500).toLocaleString()}회 · ${cur.quota_date || '-'}`;
+            document.getElementById('trStatPrevRpd').textContent = `${(prev.total_calls || 0).toLocaleString()} / ${(prev.quota_limit || 500).toLocaleString()}`;
+            document.getElementById('trStatPrevSub').textContent = prev.quota_date || '-';
+            document.getElementById('trStatDailyAvg').textContent = `${(act.daily_avg_episodes || 0).toLocaleString()}화/일`;
+            document.getElementById('trStatDailyAvgSub').textContent = `${(act.daily_avg_count || 0).toLocaleString()}문단 · ${(act.daily_avg_chars || 0).toLocaleString()}자/일`;
+            document.getElementById('trStatPeakCount').textContent = `${(act.peak_count || 0).toLocaleString()}문단`;
+            document.getElementById('trStatPeakDate').textContent = `${act.peak_date || '-'} (최대 ${act.peak_episodes_count || 0}화)`;
+            document.getElementById('trStatStreak').textContent = `${act.streak_days || 0}일`;
+            document.getElementById('trStatLast7dEps').textContent = `${(act.last_7d_episodes || 0).toLocaleString()}화`;
+            document.getElementById('trStatLast7dSub').textContent = `${(act.last_7d_count || 0).toLocaleString()}문단 · ${(act.last_7d_chars || 0).toLocaleString()}자`;
+
+            renderSwitchedTranslationChart(data);
+
+            const hrs = act.hourly_distribution || [];
+            let peakH = 0;
+            let peakV = -1;
+            hrs.forEach((v, i) => { if (v > peakV) { peakV = v; peakH = i; } });
+            document.getElementById('trPeakHourPill').textContent = `피크: ${String(peakH).padStart(2, '0')}시 (${Math.max(0, peakV).toLocaleString()}건)`;
+            renderBarChartSvg(
+                document.getElementById('trHourlySvg'),
+                hrs.map((v, i) => ({
+                    label: `${i}시`,
+                    shortLabel: i % 3 === 0 ? `${i}h` : '',
+                    value: Number(v || 0),
+                    color: i === peakH ? '#10b981' : '#38bdf8',
+                }))
+            );
+
+            const topBody = document.getElementById('trTopNovelsBody');
+            const novels = (data && data.novels) || [];
+            topBody.innerHTML = novels.slice(0, 10).map(n => `
+                <tr>
+                    <td>${escapeHtml(n.folderName || n.title || '-')}</td>
+                    <td class="mono">${(n.episodes || 0).toLocaleString()}화</td>
+                    <td class="mono">${(n.count || n.paragraphs || 0).toLocaleString()}</td>
+                    <td class="mono">${(n.kr_chars || 0).toLocaleString()}</td>
+                </tr>
+            `).join('') || '<tr><td colspan="4" style="text-align:center; color:var(--text-muted);">작품 통계가 없습니다.</td></tr>';
+        }
+
+        function bindChipGroup(containerId, attrName, onSelect) {
+            const box = document.getElementById(containerId);
+            if (!box) return;
+            box.addEventListener('click', (e) => {
+                const btn = e.target.closest('button[data-' + attrName + ']');
+                if (!btn) return;
+                box.querySelectorAll('button').forEach(b => b.classList.remove('active'));
+                btn.classList.add('active');
+                onSelect(btn.dataset[attrName]);
+            });
+        }
+
         document.addEventListener('DOMContentLoaded', () => {
             refreshAll();
+
+            const modal = document.getElementById('decisionStatsModal');
+            if (modal) {
+                modal.addEventListener('click', (e) => {
+                    if (e.target === modal) closeDecisionStatsModal();
+                });
+            }
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape') closeDecisionStatsModal();
+            });
+
+            bindChipGroup('decModeBtns', 'mode', (v) => { decTrendMode = v; if (decisionAnalyticsCache) renderDecisionDailyChart(decisionAnalyticsCache); });
+            bindChipGroup('decPeriodBtns', 'period', (v) => { decTrendPeriod = v; if (decisionAnalyticsCache) renderDecisionDailyChart(decisionAnalyticsCache); });
+            bindChipGroup('decMetricBtns', 'metric', (v) => { decTrendMetric = v; if (decisionAnalyticsCache) renderDecisionDailyChart(decisionAnalyticsCache); });
+            bindChipGroup('trPeriodBtns', 'period', (v) => { trTrendPeriod = v; if (adminAnalyticsCache) renderSwitchedTranslationChart(adminAnalyticsCache); });
+            bindChipGroup('trMetricBtns', 'metric', (v) => { trTrendMetric = v; if (adminAnalyticsCache) renderSwitchedTranslationChart(adminAnalyticsCache); });
+
+            const qsOpen = new URLSearchParams(window.location.search).get('open_stats');
+            if (qsOpen) {
+                openDecisionStatsModal(qsOpen === 'translation' ? 'translation' : 'decisions');
+            }
         });
     </script>
 </body>

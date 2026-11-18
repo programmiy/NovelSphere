@@ -6,6 +6,7 @@ Gemini Decisions API 전용 허브 라우터 (/decisions, /api/decisions/*).
 - 판정 결과 검토 및 수동/일괄 DB 반영
 """
 
+import datetime
 import json
 import logging
 import threading
@@ -20,7 +21,12 @@ from sqlalchemy.orm import Session
 
 import server.database as sdb
 from server.models import DecisionEvaluation
-from server.quota import get_decision_quota_summary, get_decision_usage_history
+from server.quota import (
+    get_decision_analytics_stats,
+    get_decision_day_detail,
+    get_decision_quota_summary,
+    get_decision_usage_history,
+)
 from server.services.decision_modules import (
     MODULE_SPECS,
     apply_evaluation_record,
@@ -150,6 +156,47 @@ def get_decisions_usage(
         "quota": get_decision_quota_summary(),
         "history": get_decision_usage_history(limit=limit, offset=offset, module_key=module_key or None),
     }
+
+
+@router.get(
+    "/api/decisions/analytics",
+    tags=["Decisions"],
+    summary="Decisions 허브 누적 · 일별 · 모듈별 · 시간대별 심층 통계 조회",
+)
+def get_decisions_analytics(
+    days: Optional[int] = Query(None, ge=1, le=3650, description="일별 시계열 조회 기간(최근 N일)"),
+):
+    stats = get_decision_analytics_stats(days=days)
+    for mod in stats.get("by_module", []):
+        spec = MODULE_SPECS.get(mod.get("module_key") or "", {})
+        mod["module_title"] = spec.get("title", mod.get("module_key"))
+        mod["point_badge"] = spec.get("point_badge", "")
+    for day_list_key in ("daily_series", "daily_history"):
+        for row in stats.get(day_list_key, []):
+            pk = row.get("primary_module") or ""
+            row["primary_module_title"] = MODULE_SPECS.get(pk, {}).get("title", pk) if pk and pk != "-" else "-"
+            for m in row.get("modules", []):
+                m["module_title"] = MODULE_SPECS.get(m.get("module_key") or "", {}).get("title", m.get("module_key"))
+    return {"status": "success", **stats}
+
+
+@router.get(
+    "/api/decisions/analytics/day/{quota_date}",
+    tags=["Decisions"],
+    summary="특정 쿼터 일자의 Decisions API 24시간대별 · 모듈별 상세 통계 조회",
+)
+def get_decisions_day_detail_api(quota_date: str):
+    try:
+        datetime.date.fromisoformat(quota_date)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="quota_date는 YYYY-MM-DD 형식이어야 합니다.")
+
+    detail = get_decision_day_detail(quota_date)
+    for item in detail.get("by_module_status", []):
+        spec = MODULE_SPECS.get(item.get("module_key") or "", {})
+        item["module_title"] = spec.get("title", item.get("module_key"))
+        item["point_badge"] = spec.get("point_badge", "")
+    return {"status": "success", **detail}
 
 
 @router.get(

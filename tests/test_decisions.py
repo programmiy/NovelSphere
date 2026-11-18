@@ -877,3 +877,177 @@ def test_all_other_decision_modules_one_time_split_and_defer_to_next(monkeypatch
         assert db.query(DecisionEvaluation).filter(DecisionEvaluation.entity_key == f"illust:{illu_bad_id}").first() is None
         assert db.query(NovelIllustration).filter(NovelIllustration.id == illu_ok_id).first().after_pid == "L2"
 
+
+def test_decision_analytics_cumulative_daily_detail_and_modal_cross_links():
+    import datetime
+    import zoneinfo
+
+    Base.metadata.create_all(bind=sdb.engine)
+    _clear_decision_tables()
+    la_tz = zoneinfo.ZoneInfo("America/Los_Angeles")
+    la_now = datetime.datetime.now(la_tz)
+    cur_date = la_now.date()
+    prev_date = cur_date - datetime.timedelta(days=1)
+    cur_ts = int(datetime.datetime(cur_date.year, cur_date.month, cur_date.day, 1, 15, tzinfo=la_tz).timestamp())
+    prev_ts = int(datetime.datetime(prev_date.year, prev_date.month, prev_date.day, 10, 30, tzinfo=la_tz).timestamp())
+
+    with sdb.SessionLocal() as db:
+        # 1) Previous LA quota day: 2 decision calls (200 ok + 451 safety)
+        db.add_all([
+            DecisionCallLog(
+                timestamp=prev_ts,
+                module_key="ai_review_triage",
+                target_label="이전주기 배치",
+                status_code=200,
+                input_tokens=1200,
+                question_count=30,
+                items_processed=30,
+                hits_count=25,
+                latency_ms=420,
+            ),
+            DecisionCallLog(
+                timestamp=prev_ts + 60,
+                module_key="semantic_audit",
+                target_label="이전주기 감사 차단",
+                status_code=451,
+                input_tokens=800,
+                question_count=20,
+                items_processed=20,
+                hits_count=0,
+                latency_ms=310,
+                error_detail="SAFETY_BLOCKED",
+            ),
+            # 2) Current LA quota day: 2 decision calls (200 ok + 400 err)
+            DecisionCallLog(
+                timestamp=cur_ts,
+                module_key="ai_review_triage",
+                target_label="오늘 배치",
+                status_code=200,
+                input_tokens=1500,
+                question_count=30,
+                items_processed=30,
+                hits_count=28,
+                latency_ms=380,
+            ),
+            DecisionCallLog(
+                timestamp=cur_ts + 30,
+                module_key="book_tagging",
+                target_label="오늘 태깅 오류",
+                status_code=400,
+                input_tokens=400,
+                question_count=10,
+                items_processed=0,
+                hits_count=0,
+                latency_ms=250,
+                error_detail="HTTP 400",
+            ),
+            # 3) Evaluations (2 applied, 1 pending, 1 dismissed)
+            DecisionEvaluation(
+                module_key="ai_review_triage",
+                entity_key="queue:101",
+                folder_name="일반소설A",
+                verdict="approve_ai",
+                confidence=0.96,
+                applied=1,
+                created_at=cur_ts,
+                updated_at=cur_ts,
+            ),
+            DecisionEvaluation(
+                module_key="ai_review_triage",
+                entity_key="queue:102",
+                folder_name="일반소설A",
+                verdict="approve_ai",
+                confidence=0.92,
+                applied=1,
+                created_at=prev_ts,
+                updated_at=prev_ts,
+            ),
+            DecisionEvaluation(
+                module_key="semantic_audit",
+                entity_key="ep:https://kakuyomu.jp/works/1/episodes/1",
+                folder_name="일반소설A",
+                verdict="mistranslated",
+                confidence=0.88,
+                applied=0,
+                created_at=cur_ts,
+                updated_at=cur_ts,
+            ),
+            DecisionEvaluation(
+                module_key="book_tagging",
+                entity_key="book:일반소설A",
+                folder_name="일반소설A",
+                verdict="tags_recommended",
+                confidence=0.78,
+                applied=-1,
+                created_at=cur_ts,
+                updated_at=cur_ts,
+            ),
+            # 4) Translation ApiCallLog (must remain strictly separated from Decisions stats!)
+            ApiCallLog(timestamp=cur_ts, model="gemini-3.5-flash-lite", status_code=200),
+        ])
+        db.commit()
+
+    from server.server import app as prod_app
+
+    client = TestClient(prod_app)
+
+    res = client.get("/api/decisions/analytics")
+    assert res.status_code == 200
+    data = res.json()
+    s = data["summary"]
+    assert s["total_calls"] == 4
+    assert s["ok_calls"] == 2
+    assert s["safety_blocked_calls"] == 1
+    assert s["error_calls"] == 2  # status != 200 (451 + 400)
+    assert s["total_input_tokens"] == 3900
+    assert s["total_items_processed"] == 80
+    assert s["total_hits"] == 53
+    assert s["active_days"] == 2
+    assert s["avg_rpd"] == 2.0
+    assert s["current_cycle"]["total_calls"] == 2
+    assert s["prev_cycle"]["total_calls"] == 2
+    assert s["evaluations"]["total"] == 4
+    assert s["evaluations"]["applied"] == 2
+    assert s["evaluations"]["pending"] == 1
+    assert s["evaluations"]["dismissed"] == 1
+
+    assert [d["quota_date"] for d in data["daily_series"]] == [prev_date.isoformat(), cur_date.isoformat()]
+    assert [d["quota_date"] for d in data["daily_history"]] == [cur_date.isoformat(), prev_date.isoformat()]
+    assert data["daily_history"][0]["applied_count"] == 1
+    assert len(data["hourly_distribution"]["hours"]) == 24
+    assert len(data["dow_distribution"]["days"]) == 7
+
+    by_mod = {m["module_key"]: m for m in data["by_module"]}
+    assert by_mod["ai_review_triage"]["calls"] == 2
+    assert by_mod["ai_review_triage"]["eval_applied"] == 2
+    assert by_mod["ai_review_triage"]["module_title"]
+
+    # Day detail endpoint
+    day_res = client.get(f"/api/decisions/analytics/day/{cur_date.isoformat()}")
+    assert day_res.status_code == 200
+    day_data = day_res.json()
+    assert day_data["summary"]["total_calls"] == 2
+    assert len(day_data["hourly"]) == 24
+    assert len(day_data["by_module_status"]) == 2
+
+    bad_day = client.get("/api/decisions/analytics/day/not-a-date")
+    assert bad_day.status_code == 400
+
+    # Strict separation: /admin/analytics translation RPD sees only 1 translation call, not 4 decision calls
+    adm_res = client.get("/admin/analytics")
+    assert adm_res.status_code == 200
+    assert adm_res.json()["rpd_stats"]["total_calls"] == 1
+
+    # Modals & cross-switcher links present in both /decisions and /admin
+    dec_html = client.get("/decisions")
+    assert dec_html.status_code == 200
+    assert "decisionStatsModal" in dec_html.text
+    assert "switchDecisionStatsSource" in dec_html.text
+    assert "/admin?open_stats=1" in dec_html.text
+
+    adm_html = client.get("/admin")
+    assert adm_html.status_code == 200
+    assert "switchStatsSourceDecisionsBtn" in adm_html.text
+    assert "adminDecisionStatsPane" in adm_html.text
+    assert "/decisions?open_stats=1" in adm_html.text
+

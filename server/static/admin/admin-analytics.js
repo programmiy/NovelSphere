@@ -1321,6 +1321,246 @@ let currentActivityMetric = 'episodes';
 let currentActivityTrendMode = 'daily';
 let currentThroughputMetric = 'chars_speed';
 let currentPerformanceMetric = 'sec_speed';
+let currentAdminStatsSource = 'translation';
+let adminDecisionAnalyticsCache = null;
+let admDecPeriod = '14';
+let admDecMetric = 'total_calls';
+
+function switchStatsSource(source = 'translation', { skipFetch = false } = {}) {
+    currentAdminStatsSource = source === 'decisions' ? 'decisions' : 'translation';
+    const isTrans = currentAdminStatsSource === 'translation';
+
+    const trBtn = document.getElementById('switchStatsSourceTranslationBtn');
+    const decBtn = document.getElementById('switchStatsSourceDecisionsBtn');
+    if (trBtn) trBtn.classList.toggle('active', isTrans);
+    if (decBtn) decBtn.classList.toggle('active', !isTrans);
+
+    const scopeFilter = document.getElementById('modalNovelFilter');
+    if (scopeFilter) scopeFilter.style.display = isTrans ? '' : 'none';
+
+    const decFullLink = document.getElementById('openDecisionFullModalLink');
+    if (decFullLink) decFullLink.style.display = isTrans ? 'none' : 'inline-flex';
+
+    const titleEl = document.getElementById('modalStatsTitleText');
+    if (titleEl) {
+        titleEl.textContent = isTrans ? '번역 통계 & 품질 심층 분석' : '디시전 허브 통계 & 실적 분석';
+    }
+    const scopeBadge = document.getElementById('modalStatsCurrentScope');
+    if (scopeBadge) {
+        if (!isTrans) {
+            scopeBadge.textContent = '디시전 허브 (gemini-decision-1)';
+        } else {
+            const curVal = scopeFilter ? scopeFilter.value : '__all__';
+            scopeBadge.textContent = curVal === '__all__' ? '전체 통계' : curVal;
+        }
+    }
+
+    const trTabs = document.getElementById('adminTranslationTabs');
+    const trBody = document.getElementById('adminTranslationBody');
+    const decPane = document.getElementById('adminDecisionStatsPane');
+    if (trTabs) trTabs.style.display = isTrans ? '' : 'none';
+    if (trBody) trBody.style.display = isTrans ? '' : 'none';
+    if (decPane) decPane.style.display = isTrans ? 'none' : 'block';
+
+    if (!skipFetch && !isTrans) {
+        loadAdminDecisionAnalytics(!adminDecisionAnalyticsCache);
+    } else if (!skipFetch && isTrans && analyticsDataCache && analyticsDataCache.activity) {
+        const eff = getSafeEfficiency(analyticsDataCache);
+        renderThroughputSvg(eff.hourly_throughput, currentThroughputMetric);
+        renderDailyTrendSvg(analyticsDataCache.activity.daily_trends, currentActivityPeriod, currentActivityMetric, currentActivityTrendMode, analyticsDataCache.rpd_stats);
+    }
+}
+
+async function loadAdminDecisionAnalytics(force = true) {
+    if (!force && adminDecisionAnalyticsCache) {
+        renderAdminDecisionAnalytics(adminDecisionAnalyticsCache);
+        return;
+    }
+    try {
+        const res = await fetch('/api/decisions/analytics');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        adminDecisionAnalyticsCache = data;
+        renderAdminDecisionAnalytics(data);
+    } catch (err) {
+        console.error('디시전 통계 로딩 실패:', err);
+        showToast('디시전 허브 통계를 불러오지 못했습니다.', 'error');
+    }
+}
+
+function renderAdminDecisionChart(data) {
+    const svg = document.getElementById('admDecChartSvg');
+    if (!svg) return;
+    const ns = 'http://www.w3.org/2000/svg';
+    svg.innerHTML = '';
+
+    const series = (data && data.daily_series) || [];
+    const sliced = admDecPeriod === 'all' ? series : series.slice(-parseInt(admDecPeriod, 10));
+    const w = svg.clientWidth || (svg.parentElement ? svg.parentElement.clientWidth : 0) || 680;
+    const h = svg.clientHeight || 220;
+    svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+
+    if (!sliced.length) {
+        const txt = document.createElementNS(ns, 'text');
+        txt.setAttribute('x', String(w / 2));
+        txt.setAttribute('y', String(h / 2));
+        txt.setAttribute('text-anchor', 'middle');
+        txt.setAttribute('fill', '#94a3b8');
+        txt.setAttribute('font-size', '13');
+        txt.textContent = '아직 누적된 Decisions 일별 기록이 없습니다.';
+        svg.appendChild(txt);
+        return;
+    }
+
+    const colorMap = {
+        total_calls: '#38bdf8',
+        items_processed: '#10b981',
+        hits_count: '#a855f7',
+    };
+    const barColor = colorMap[admDecMetric] || '#38bdf8';
+    const padL = 50;
+    const padR = 16;
+    const padT = 18;
+    const padB = 30;
+    const plotW = Math.max(100, w - padL - padR);
+    const plotH = Math.max(70, h - padT - padB);
+    const maxVal = Math.max(1, ...sliced.map(d => Number(d[admDecMetric] || 0)));
+
+    for (let t = 0; t <= 4; t++) {
+        const gy = padT + (plotH * t) / 4;
+        const line = document.createElementNS(ns, 'line');
+        line.setAttribute('x1', String(padL));
+        line.setAttribute('x2', String(w - padR));
+        line.setAttribute('y1', String(gy));
+        line.setAttribute('y2', String(gy));
+        line.setAttribute('stroke', 'rgba(148, 163, 184, 0.16)');
+        if (t < 4) line.setAttribute('stroke-dasharray', '3,3');
+        svg.appendChild(line);
+
+        const lbl = document.createElementNS(ns, 'text');
+        lbl.setAttribute('x', String(padL - 8));
+        lbl.setAttribute('y', String(gy + 4));
+        lbl.setAttribute('text-anchor', 'end');
+        lbl.setAttribute('fill', '#94a3b8');
+        lbl.setAttribute('font-size', '10.5');
+        lbl.textContent = Math.round(maxVal * (1 - t / 4)).toLocaleString();
+        svg.appendChild(lbl);
+    }
+
+    const stepW = plotW / sliced.length;
+    const barW = Math.max(6, Math.min(34, stepW * 0.65));
+    const tooltip = document.getElementById('admDecChartTooltip');
+    const labelEvery = Math.max(1, Math.ceil(sliced.length / (plotW / 56)));
+
+    sliced.forEach((d, idx) => {
+        const val = Number(d[admDecMetric] || 0);
+        const bh = val > 0 ? Math.max(2, (val / maxVal) * plotH) : 0;
+        const bx = padL + idx * stepW + (stepW - barW) / 2;
+        const by = padT + plotH - bh;
+
+        const rect = document.createElementNS(ns, 'rect');
+        rect.setAttribute('x', String(bx));
+        rect.setAttribute('y', String(by));
+        rect.setAttribute('width', String(barW));
+        rect.setAttribute('height', String(bh));
+        rect.setAttribute('rx', '3');
+        rect.setAttribute('fill', barColor);
+        svg.appendChild(rect);
+
+        const hit = document.createElementNS(ns, 'rect');
+        hit.setAttribute('x', String(padL + idx * stepW));
+        hit.setAttribute('y', String(padT));
+        hit.setAttribute('width', String(stepW));
+        hit.setAttribute('height', String(plotH));
+        hit.setAttribute('fill', 'transparent');
+        if (tooltip) {
+            hit.addEventListener('mousemove', (evt) => {
+                const boxRect = svg.parentElement.getBoundingClientRect();
+                tooltip.innerHTML = `<strong>${escapeHtml(d.quota_date)} (${escapeHtml(d.weekday_kr)})</strong><br/>호출: ${(d.total_calls || 0).toLocaleString()}회 (성공 ${d.ok_calls} · 차단 ${d.safety_blocked_calls})<br/>처리: ${(d.items_processed || 0).toLocaleString()}건 · 적중: ${(d.hits_count || 0).toLocaleString()}건`;
+                tooltip.style.display = 'block';
+                tooltip.style.left = `${Math.min(boxRect.width - 210, Math.max(8, evt.clientX - boxRect.left + 12))}px`;
+                tooltip.style.top = `${Math.max(8, evt.clientY - boxRect.top - 45)}px`;
+            });
+            hit.addEventListener('mouseleave', () => { tooltip.style.display = 'none'; });
+        }
+        svg.appendChild(hit);
+
+        if (idx % labelEvery === 0 || idx === sliced.length - 1) {
+            const xl = document.createElementNS(ns, 'text');
+            xl.setAttribute('x', String(padL + idx * stepW + stepW / 2));
+            xl.setAttribute('y', String(h - 8));
+            xl.setAttribute('text-anchor', 'middle');
+            xl.setAttribute('fill', '#94a3b8');
+            xl.setAttribute('font-size', '10.5');
+            xl.textContent = (d.quota_date || '').slice(5);
+            svg.appendChild(xl);
+        }
+    });
+}
+
+function renderAdminDecisionAnalytics(data) {
+    const s = (data && data.summary) || {};
+    const cur = s.current_cycle || {};
+    const prev = s.prev_cycle || {};
+    const evs = s.evaluations || {};
+
+    const setHtml = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
+    const setText = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
+
+    setHtml('admDecTotalCalls', `${(s.total_calls || 0).toLocaleString()}<span class="kpi-unit">회</span>`);
+    setText('admDecTotalCallsSub', `성공 ${(s.ok_calls || 0).toLocaleString()} · 차단 ${(s.safety_blocked_calls || 0).toLocaleString()} · 오류 ${(s.error_calls || 0).toLocaleString()} (${s.success_rate_pct || 0}%)`);
+    setHtml('admDecCurCalls', `${(cur.total_calls || 0).toLocaleString()}<span class="kpi-unit">/ ${(cur.quota_limit || 10000).toLocaleString()}</span>`);
+    setText('admDecCurSub', `잔여 ${(cur.remaining_rpd || 0).toLocaleString()}회 (${cur.quota_date || '-'})`);
+    setHtml('admDecPrevCalls', `${(prev.total_calls || 0).toLocaleString()}<span class="kpi-unit">/ ${(prev.quota_limit || 10000).toLocaleString()}</span>`);
+    setText('admDecPrevSub', prev.quota_date || '-');
+    setHtml('admDecAvgRpd', `${(s.avg_rpd || 0).toLocaleString()}<span class="kpi-unit">회/일</span>`);
+    setText('admDecPeakSub', s.peak_date ? `최고 ${(s.peak_calls || 0).toLocaleString()}회 (${s.peak_date})` : '최고: -');
+
+    setHtml('admDecItemsHits', `${(s.total_items_processed || 0).toLocaleString()}<span class="kpi-unit">건</span>`);
+    setText('admDecHitsSub', `적중 ${(s.total_hits || 0).toLocaleString()}건 (적중률 ${s.hit_rate_pct || 0}%)`);
+    setHtml('admDecApplied', `${(evs.applied || 0).toLocaleString()}<span class="kpi-unit">건</span>`);
+    setText('admDecEvalBreak', `대기 ${(evs.pending || 0).toLocaleString()} · 무시 ${(evs.dismissed || 0).toLocaleString()}`);
+    setText('admDecTokens', `${(s.total_input_tokens || 0).toLocaleString()}`);
+    setText('admDecLatencySub', `평균 응답 ${s.avg_latency_ms || 0} ms · 출력 과금 0`);
+    setHtml('admDecActiveDays', `${(s.active_days || 0).toLocaleString()}<span class="kpi-unit">일</span>`);
+    setText('admDecStartedAt', s.tracking_started_at ? `시작: ${s.tracking_started_at.slice(0, 16)} KST` : '기록 없음');
+
+    renderAdminDecisionChart(data);
+
+    const modBody = document.getElementById('admDecModuleTableBody');
+    if (modBody) {
+        const mods = data.by_module || [];
+        modBody.innerHTML = mods.length ? mods.map(m => `
+            <tr>
+                <td><strong>${escapeHtml(m.module_title || m.module_key)}</strong></td>
+                <td class="font-mono">${(m.calls || 0).toLocaleString()}회</td>
+                <td class="font-mono">${m.success_rate_pct || 0}%</td>
+                <td class="font-mono">${(m.input_tokens || 0).toLocaleString()}</td>
+                <td class="font-mono">${(m.items_processed || 0).toLocaleString()} / ${(m.hits_count || 0).toLocaleString()}</td>
+                <td class="font-mono" style="color:#10b981; font-weight:700;">${(m.eval_applied || 0).toLocaleString()}건</td>
+                <td class="font-mono">${(m.eval_pending || 0).toLocaleString()} / ${(m.eval_dismissed || 0).toLocaleString()}</td>
+                <td class="font-mono">${m.avg_latency_ms || 0} ms</td>
+            </tr>
+        `).join('') : '<tr><td colspan="8" style="text-align:center; color:var(--text-muted);">누적된 모듈 통계가 없습니다.</td></tr>';
+    }
+
+    const dayBody = document.getElementById('admDecDailyTableBody');
+    if (dayBody) {
+        const hist = data.daily_history || [];
+        dayBody.innerHTML = hist.length ? hist.map(d => `
+            <tr>
+                <td class="font-mono"><strong>${escapeHtml(d.quota_date)} (${escapeHtml(d.weekday_kr)})</strong></td>
+                <td class="font-mono">${escapeHtml(d.window_kst_label)}</td>
+                <td class="font-mono"><strong>${(d.total_calls || 0).toLocaleString()}</strong></td>
+                <td class="font-mono">${d.ok_calls} / ${d.safety_blocked_calls} / ${d.error_calls}</td>
+                <td class="font-mono">${(d.input_tokens || 0).toLocaleString()}</td>
+                <td class="font-mono">${(d.items_processed || 0).toLocaleString()} / ${(d.hits_count || 0).toLocaleString()}</td>
+                <td class="font-mono">${(d.applied_count || 0).toLocaleString()}건</td>
+                <td>${escapeHtml(d.primary_module_title || d.primary_module)}</td>
+            </tr>
+        `).join('') : '<tr><td colspan="8" style="text-align:center; color:var(--text-muted);">일별 통계 기록이 없습니다.</td></tr>';
+    }
+}
 
 function initStatsAnalyticsModal() {
     const openBtn = document.getElementById('openStatsModalBtn');
@@ -1334,10 +1574,50 @@ function initStatsAnalyticsModal() {
     // 모달 열기
     openBtn.addEventListener('click', () => {
         modal.style.display = 'flex';
+        switchStatsSource('translation', { skipFetch: true });
         populateStatsScopeFilter();
         const currentSelected = scopeFilter ? scopeFilter.value : '__all__';
         loadAdminAnalytics(currentSelected);
     });
+
+    // 통계 소스 전환 (번역 관리 ↔ 디시전 허브)
+    const srcTransBtn = document.getElementById('switchStatsSourceTranslationBtn');
+    const srcDecBtn = document.getElementById('switchStatsSourceDecisionsBtn');
+    if (srcTransBtn) srcTransBtn.addEventListener('click', () => switchStatsSource('translation'));
+    if (srcDecBtn) srcDecBtn.addEventListener('click', () => switchStatsSource('decisions'));
+
+    document.querySelectorAll('#admDecPeriodBtns button').forEach(btn => {
+        btn.addEventListener('click', () => {
+            document.querySelectorAll('#admDecPeriodBtns button').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            admDecPeriod = btn.dataset.period;
+            if (adminDecisionAnalyticsCache) renderAdminDecisionChart(adminDecisionAnalyticsCache);
+        });
+    });
+    document.querySelectorAll('#admDecMetricBtns button').forEach(btn => {
+        btn.addEventListener('click', () => {
+            document.querySelectorAll('#admDecMetricBtns button').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            admDecMetric = btn.dataset.metric;
+            if (adminDecisionAnalyticsCache) renderAdminDecisionChart(adminDecisionAnalyticsCache);
+        });
+    });
+    const admDecCsvBtn = document.getElementById('admDecExportCsvBtn');
+    if (admDecCsvBtn) {
+        admDecCsvBtn.addEventListener('click', () => {
+            const hist = (adminDecisionAnalyticsCache && adminDecisionAnalyticsCache.daily_history) || [];
+            if (!hist.length) { showToast('내보낼 디시전 통계 기록이 없습니다.', 'warning'); return; }
+            const headers = ['쿼터일자', '요일', 'KST구간', '총호출(RPD)', '성공', '차단', '오류', '입력토큰', '처리항목', '적중건수', 'DB반영', '주력모듈'];
+            const rows = hist.map(d => [d.quota_date, d.weekday_kr, d.window_kst_label, d.total_calls, d.ok_calls, d.safety_blocked_calls, d.error_calls, d.input_tokens, d.items_processed, d.hits_count, d.applied_count, d.primary_module_title || d.primary_module]);
+            const csvText = '\uFEFF' + [headers, ...rows].map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+            const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = `lanovel_decisions_stats_${new Date().toISOString().slice(0, 10)}.csv`;
+            a.click();
+            URL.revokeObjectURL(a.href);
+        });
+    }
 
     // 모달 닫기
     const closeModal = () => { modal.style.display = 'none'; };
@@ -2582,6 +2862,7 @@ function renderScaleTab(scale) {
 
 export {
     initStatsAnalyticsModal,
+    switchStatsSource,
     populateStatsScopeFilter,
     loadAdminAnalytics,
     renderActivityTab,
