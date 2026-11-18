@@ -896,8 +896,13 @@
             }
             if (it.module_key === 'semantic_audit') {
                 const fl = p.flagged || [];
-                const preview = fl.slice(0, 2).map(x => `[#${x.translation_id}] ${x.original?.slice(0,40)} → ${x.translated?.slice(0,40)}`).join('<br>');
-                return `의심 문단 <b>${fl.length}건</b><br>${escapeHtml(preview)}`;
+                const lines = fl.slice(0, 5).map(x => {
+                    const orig = (x.original || '').slice(0, 80);
+                    const trans = (x.translated || '').slice(0, 80);
+                    return escapeHtml(`[#${x.translation_id}] ${orig} → ${trans}`);
+                });
+                const moreNote = fl.length > 5 ? `<br><span style="color:var(--text-muted);">… 외 ${fl.length - 5}건</span>` : '';
+                return `의심 문단 <b>${fl.length}건</b><br>${lines.join('<br>')}${moreNote}`;
             }
             if (it.module_key === 'book_tagging') {
                 return `추천 태그: <b>${escapeHtml((p.recommended_tags || []).join(', ') || '없음')}</b>`;

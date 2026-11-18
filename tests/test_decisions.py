@@ -449,6 +449,8 @@ def test_auto_sweep_respects_reserve_rpd_and_router_endpoints(monkeypatch):
     page_res = client.get("/decisions")
     assert page_res.status_code == 200
     assert "Gemini Decisions Studio" in page_res.text
+    assert "escapeHtml(preview)" not in page_res.text
+    assert "lines.join('<br>')" in page_res.text
 
     ov = client.get("/api/decisions/overview")
     assert ov.status_code == 200
