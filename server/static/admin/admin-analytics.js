@@ -46,20 +46,32 @@ function aggregateTrends(rawTrends, interval) {
                 count: 0,
                 kr_chars: 0,
                 jp_chars: 0,
-                episodes: 0
+                episodes: 0,
+                api_calls: 0,
+                api_ok_calls: 0,
+                api_error_calls: 0,
+                hasTrackedApi: false
             };
         }
         groups[key].count += (d.count || 0);
         groups[key].kr_chars += (d.kr_chars || 0);
         groups[key].jp_chars += (d.jp_chars || 0);
         groups[key].episodes += (d.episodes || 0);
+        if (d.api_calls != null) {
+            groups[key].api_calls += (d.api_calls || 0);
+            groups[key].api_ok_calls += (d.api_ok_calls || 0);
+            groups[key].api_error_calls += (d.api_error_calls || 0);
+            groups[key].hasTrackedApi = true;
+        }
     });
 
     const sortedKeys = Object.keys(groups).sort();
     let runningCumEp = 0;
     let runningCumCount = 0;
     let runningCumChars = 0;
+    let runningCumApi = 0;
     const pastQueue = [];
+    const pastApiQueue = [];
 
     return sortedKeys.map(k => {
         const g = groups[k];
@@ -71,6 +83,16 @@ function aggregateTrends(rawTrends, interval) {
         if (pastQueue.length > 7) pastQueue.shift();
         const ma = Number((pastQueue.reduce((a, b) => a + b, 0) / pastQueue.length).toFixed(1));
 
+        let maApi = null;
+        let cumApi = null;
+        if (g.hasTrackedApi) {
+            runningCumApi += g.api_calls;
+            cumApi = runningCumApi;
+            pastApiQueue.push(g.api_calls);
+            if (pastApiQueue.length > 7) pastApiQueue.shift();
+            maApi = Number((pastApiQueue.reduce((a, b) => a + b, 0) / pastApiQueue.length).toFixed(1));
+        }
+
         return {
             date: g.date,
             displayDate: g.displayDate,
@@ -78,10 +100,15 @@ function aggregateTrends(rawTrends, interval) {
             kr_chars: g.kr_chars,
             jp_chars: g.jp_chars,
             episodes: g.episodes,
+            api_calls: g.hasTrackedApi ? g.api_calls : null,
+            api_ok_calls: g.hasTrackedApi ? g.api_ok_calls : null,
+            api_error_calls: g.hasTrackedApi ? g.api_error_calls : null,
             cum_episodes: runningCumEp,
             cum_count: runningCumCount,
             cum_chars: runningCumChars,
+            cum_api_calls: cumApi,
             ma7_episodes: ma,
+            ma7_api_calls: maApi,
             avg_chars_per_ep: g.episodes > 0 ? Math.round(g.kr_chars / g.episodes) : 0
         };
     });
@@ -121,6 +148,12 @@ function renderViewerExpandedSvg() {
     if (!svg || !analyticsDataCache || !analyticsDataCache.activity) return;
 
     let rawTrends = analyticsDataCache.activity.daily_trends || [];
+    if (viewerMetric === 'api_calls') {
+        const rpdSeries = analyticsDataCache.rpd_stats && Array.isArray(analyticsDataCache.rpd_stats.daily_series)
+            ? analyticsDataCache.rpd_stats.daily_series
+            : [];
+        rawTrends = rpdSeries.length > 0 ? rpdSeries : rawTrends.filter(t => t.api_calls != null);
+    }
     if (rawTrends.length === 0) {
         svg.innerHTML = `<text x="50%" y="50%" text-anchor="middle" fill="var(--text-muted)">표시할 데이터가 없습니다.</text>`;
         return;
@@ -167,7 +200,11 @@ function renderViewerExpandedSvg() {
         const cumEp = t.cum_episodes || Math.round((t.cum_count || t.count || 0) / 90.8);
         const ma7Ep = t.ma7_episodes || Number(((t.ma7_count || t.count || 0) / 90.8).toFixed(1));
 
-        if (viewerMetric === 'episodes') {
+        if (viewerMetric === 'api_calls') {
+            if (viewerMode === 'cumulative') return t.cum_api_calls ?? 0;
+            if (viewerMode === 'ma7') return t.ma7_api_calls ?? (t.api_calls ?? 0);
+            return t.api_calls ?? 0;
+        } else if (viewerMetric === 'episodes') {
             if (viewerMode === 'cumulative') return cumEp;
             if (viewerMode === 'ma7') return ma7Ep;
             return ep;
@@ -192,7 +229,8 @@ function renderViewerExpandedSvg() {
     const stepX = plotW / (n > 1 ? (n - 1) : 1);
 
     let unitStr = '화';
-    if (viewerMetric === 'chars') unitStr = '자';
+    if (viewerMetric === 'api_calls') unitStr = '회';
+    else if (viewerMetric === 'chars') unitStr = '자';
     else if (viewerMetric === 'count') unitStr = '문단';
     else if (viewerMetric === 'density') unitStr = '자/화';
 
@@ -273,7 +311,8 @@ function renderViewerExpandedSvg() {
 
     // 테마 컬러
     let strokeColor = '#38bdf8';
-    if (viewerMetric === 'episodes') strokeColor = '#06b6d4';
+    if (viewerMetric === 'api_calls') strokeColor = '#fbbf24';
+    else if (viewerMetric === 'episodes') strokeColor = '#06b6d4';
     else if (viewerMetric === 'chars') strokeColor = '#a855f7';
     else if (viewerMetric === 'count') strokeColor = '#3b82f6';
     else strokeColor = '#f59e0b';
@@ -404,14 +443,29 @@ function renderViewerExpandedSvg() {
         if (inspDate) inspDate.textContent = `📅 일자: ${pt.date}`;
         if (inspVal) inspVal.textContent = `⚡ 선택 수치: ${pt.val.toLocaleString()} ${unitStr}`;
         if (inspBreak) {
-            const ep = (pt.raw.episodes || 0).toLocaleString();
-            const para = (pt.raw.count || 0).toLocaleString();
-            const chr = (pt.raw.kr_chars || 0).toLocaleString();
-            inspBreak.textContent = `(${ep}화 · ${para}문단 · ${chr}자)`;
+            if (viewerMetric === 'api_calls') {
+                const okC = (pt.raw.api_ok_calls ?? 0).toLocaleString();
+                const errC = (pt.raw.api_error_calls ?? 0).toLocaleString();
+                const ep = (pt.raw.episodes || 0).toLocaleString();
+                inspBreak.textContent = `(성공 ${okC} · 오류 ${errC} · 번역 ${ep}화)`;
+            } else {
+                const ep = (pt.raw.episodes || 0).toLocaleString();
+                const para = (pt.raw.count || 0).toLocaleString();
+                const chr = (pt.raw.kr_chars || 0).toLocaleString();
+                inspBreak.textContent = `(${ep}화 · ${para}문단 · ${chr}자)`;
+            }
         }
-        if (inspCum) inspCum.textContent = `누적: ${(pt.raw.cum_episodes || 0).toLocaleString()}화 (${(pt.raw.cum_chars || 0).toLocaleString()}자)`;
+        if (inspCum) {
+            inspCum.textContent = viewerMetric === 'api_calls'
+                ? `누적 RPD: ${(pt.raw.cum_api_calls || 0).toLocaleString()}회`
+                : `누적: ${(pt.raw.cum_episodes || 0).toLocaleString()}화 (${(pt.raw.cum_chars || 0).toLocaleString()}자)`;
+        }
         if (inspDensity) inspDensity.textContent = `밀도: ${(pt.raw.avg_chars_per_ep || 0).toLocaleString()}자/화`;
-        if (inspMa7) inspMa7.textContent = `7일 MA: ${(pt.raw.ma7_episodes || 0).toLocaleString()}화`;
+        if (inspMa7) {
+            inspMa7.textContent = viewerMetric === 'api_calls'
+                ? `7일 MA: ${(pt.raw.ma7_api_calls ?? 0).toLocaleString()}회`
+                : `7일 MA: ${(pt.raw.ma7_episodes || 0).toLocaleString()}화`;
+        }
     }
 
     // 마우스 호버 오버레이 (크로스헤어 가이드라인)
@@ -600,12 +654,16 @@ function initTrendExpandedViewerEvents() {
             if (!analyticsDataCache || !analyticsDataCache.activity) return;
             const rawTrends = analyticsDataCache.activity.daily_trends || [];
             const trends = aggregateTrends(rawTrends, viewerInterval);
-            const headers = ['날짜', '회차수(화)', '문단수', '글자수(자)', '누적회차(화)', '누적문단', '누적글자', '회차당평균글자'];
+            const headers = ['날짜', '회차수(화)', '문단수', '글자수(자)', 'API호출(RPD)', '성공RPD', '오류RPD', '누적RPD', '누적회차(화)', '누적문단', '누적글자', '회차당평균글자'];
             const rows = trends.map(t => [
                 t.date,
                 t.episodes || 0,
                 t.count || 0,
                 t.kr_chars || 0,
+                t.api_calls ?? '',
+                t.api_ok_calls ?? '',
+                t.api_error_calls ?? '',
+                t.cum_api_calls ?? '',
                 t.cum_episodes || 0,
                 t.cum_count || 0,
                 t.cum_chars || 0,
@@ -726,7 +784,7 @@ function getSafeDow(dowList, summary) {
 
 
 // 탭 5: 번역 성능 & 엔진 효율 렌더러
-function renderPerformanceTab(performance, activity) {
+function renderPerformanceTab(performance, activity, rpdStats = null) {
     const perf = performance || getSafePerformance(null, null);
 
     // 4대 성능 KPI
@@ -742,14 +800,22 @@ function renderPerformanceTab(performance, activity) {
     const kpiSec1k = document.getElementById('kpiPerfSecPer1k');
     if (kpiSec1k) kpiSec1k.textContent = `1,000자당 ${perf.est_sec_per_1k || 0.68}초 페이스`;
 
+    const eff = analyticsDataCache ? getSafeEfficiency(analyticsDataCache) : null;
+    const yieldVal = (eff && eff.confirmed_chars_per_call > 0)
+        ? eff.confirmed_chars_per_call
+        : (perf.chars_per_sec_avg ? Math.round(perf.chars_per_sec_avg * 1.8) : 964);
     const kpiYield = document.getElementById('kpiPerfYield');
-    if (kpiYield) kpiYield.innerHTML = `${(perf.chars_per_sec_avg ? Math.round(perf.chars_per_sec_avg * 1.8) : 964).toLocaleString()}<span class="kpi-unit">자/회</span>`;
+    if (kpiYield) kpiYield.innerHTML = `${yieldVal.toLocaleString()}<span class="kpi-unit">자/회</span>`;
 
     const kpiToken = document.getElementById('kpiPerfTokenRatio');
-    if (kpiToken) kpiToken.textContent = `토큰 수율 약 ${perf.token_yield_ratio || 1.32}x (최적 청킹)`;
+    if (kpiToken) {
+        kpiToken.textContent = (eff && eff.confirmed_paras_per_call > 0)
+            ? `실측 평균 호출당 ${eff.confirmed_paras_per_call}문단 (토큰 수율 약 ${perf.token_yield_ratio || 1.32}x)`
+            : `토큰 수율 약 ${perf.token_yield_ratio || 1.32}x (최적 청킹)`;
+    }
 
     const kpiRpm = document.getElementById('kpiPerfRpm');
-    if (kpiRpm) kpiRpm.innerHTML = `${perf.rpm_usage_est || 11.8}<span class="kpi-unit">RPM</span>`;
+    if (kpiRpm) kpiRpm.innerHTML = `${perf.rpm_usage_est ?? 0}<span class="kpi-unit">RPM</span>`;
 
     const kpiRpmSafety = document.getElementById('kpiPerfRpmSafety');
     if (kpiRpmSafety) kpiRpmSafety.textContent = `${perf.rpm_safety_badge || '여유 (안전)'} (피크 ${perf.rpm_peak_est || 28.3} RPM)`;
@@ -762,7 +828,13 @@ function renderPerformanceTab(performance, activity) {
     if (pAsync) pAsync.textContent = perf.async_pipeline_health || 'OPTIMAL (지연 없음)';
 
     const pRetry = document.getElementById('perfRetryRate');
-    if (pRetry) pRetry.textContent = `${perf.retry_rate_pct || 0.02}% (초안정)`;
+    if (pRetry) {
+        if (rpdStats && rpdStats.total_calls > 0) {
+            pRetry.textContent = `${perf.retry_rate_pct ?? rpdStats.error_rate_pct}% (503 ${(rpdStats.error_503_calls || 0).toLocaleString()}건 · 429 ${(rpdStats.error_429_calls || 0).toLocaleString()}건)`;
+        } else {
+            pRetry.textContent = `${perf.retry_rate_pct ?? 0}%`;
+        }
+    }
 
     const pDbIo = document.getElementById('perfDbIoOverhead');
     if (pDbIo) pDbIo.textContent = `${perf.db_io_overhead_pct || 2.4}% (초고속 인메모리)`;
@@ -1297,11 +1369,11 @@ function initStatsAnalyticsModal() {
             // 탭 활성화 시 차트 재렌더링 (SVG 크기 계산 및 반응성 보장)
             if (targetPaneId === 'tabStatPerformance' && analyticsDataCache) {
                 const perf = getSafePerformance(analyticsDataCache);
-                renderPerformanceTab(perf, analyticsDataCache.activity);
+                renderPerformanceTab(perf, analyticsDataCache.activity, analyticsDataCache.rpd_stats);
             } else if (targetPaneId === 'tabStatActivity' && analyticsDataCache) {
                 const eff = getSafeEfficiency(analyticsDataCache);
                 renderThroughputSvg(eff.hourly_throughput, currentThroughputMetric);
-                renderDailyTrendSvg(analyticsDataCache.activity.daily_trends, currentActivityPeriod, currentActivityMetric, currentActivityTrendMode);
+                renderDailyTrendSvg(analyticsDataCache.activity.daily_trends, currentActivityPeriod, currentActivityMetric, currentActivityTrendMode, analyticsDataCache.rpd_stats);
             }
         });
     });
@@ -1314,7 +1386,7 @@ function initStatsAnalyticsModal() {
             btn.classList.add('active');
             currentActivityTrendMode = btn.dataset.mode;
             if (analyticsDataCache && analyticsDataCache.activity) {
-                renderDailyTrendSvg(analyticsDataCache.activity.daily_trends, currentActivityPeriod, currentActivityMetric, currentActivityTrendMode);
+                renderDailyTrendSvg(analyticsDataCache.activity.daily_trends, currentActivityPeriod, currentActivityMetric, currentActivityTrendMode, analyticsDataCache.rpd_stats);
             }
         });
     });
@@ -1327,12 +1399,12 @@ function initStatsAnalyticsModal() {
             btn.classList.add('active');
             currentActivityPeriod = btn.dataset.period;
             if (analyticsDataCache && analyticsDataCache.activity) {
-                renderDailyTrendSvg(analyticsDataCache.activity.daily_trends, currentActivityPeriod, currentActivityMetric, currentActivityTrendMode);
+                renderDailyTrendSvg(analyticsDataCache.activity.daily_trends, currentActivityPeriod, currentActivityMetric, currentActivityTrendMode, analyticsDataCache.rpd_stats);
             }
         });
     });
 
-    // 활동 추이 지표 버튼 토글 (회차, 문단, 글자, 밀도)
+    // 활동 추이 지표 버튼 토글 (회차, 문단, 글자, 밀도, API 호출 RPD)
     const metricButtons = document.querySelectorAll('#activityMetricButtons button');
     metricButtons.forEach(btn => {
         btn.addEventListener('click', () => {
@@ -1340,7 +1412,7 @@ function initStatsAnalyticsModal() {
             btn.classList.add('active');
             currentActivityMetric = btn.dataset.metric;
             if (analyticsDataCache && analyticsDataCache.activity) {
-                renderDailyTrendSvg(analyticsDataCache.activity.daily_trends, currentActivityPeriod, currentActivityMetric, currentActivityTrendMode);
+                renderDailyTrendSvg(analyticsDataCache.activity.daily_trends, currentActivityPeriod, currentActivityMetric, currentActivityTrendMode, analyticsDataCache.rpd_stats);
             }
         });
     });
@@ -1503,24 +1575,68 @@ async function loadAdminAnalytics(folderScope = '__all__') {
         const safeNovelsMeta = getSafeNovelsMeta(data);
         const safeScale = getSafeScale(data);
 
-        renderActivityTab(data.activity, safeEff);
+        renderActivityTab(data.activity, safeEff, data.rpd_stats);
         renderQualityTab(safeQuality, data.summary);
         renderNovelsTab(data.novels, safeNovelsMeta);
         renderScaleTab(safeScale);
-        renderPerformanceTab(safePerf, data.activity);
+        renderPerformanceTab(safePerf, data.activity, data.rpd_stats);
     } catch (err) {
         console.error("통계 분석 로딩 실패:", err);
         showToast("통계 데이터를 불러오지 못했습니다.", "error");
     }
 }
 
+// 확정 실측 RPD KPI 요약 카드 렌더러
+function renderRpdSummaryCards(rpdStats, resetHStr) {
+    if (!rpdStats) return;
+    const startBadge = document.getElementById('rpdTrackingStartBadge');
+    if (startBadge) {
+        startBadge.textContent = rpdStats.tracking_started_at
+            ? `실측 시작: ${rpdStats.tracking_started_at.slice(0, 16)} KST~`
+            : '실측 기록 없음';
+    }
+
+    const totalEl = document.getElementById('kpiRpdTotalCalls');
+    if (totalEl) totalEl.innerHTML = `${(rpdStats.total_calls || 0).toLocaleString()}<span class="kpi-unit">회</span>`;
+    const totalSub = document.getElementById('kpiRpdTotalSub');
+    if (totalSub) {
+        totalSub.textContent = `성공 ${(rpdStats.ok_calls || 0).toLocaleString()} · 오류 ${(rpdStats.error_calls || 0).toLocaleString()} (성공률 ${rpdStats.success_rate_pct ?? 0}%)`;
+    }
+
+    const prev = rpdStats.prev_cycle || {};
+    const prevEl = document.getElementById('kpiRpdPrevCycle');
+    if (prevEl) prevEl.innerHTML = `${(prev.total_calls || 0).toLocaleString()}<span class="kpi-unit">/ ${(prev.quota_limit || 500).toLocaleString()}</span>`;
+    const prevSub = document.getElementById('kpiRpdPrevSub');
+    if (prevSub) {
+        prevSub.textContent = `${prev.window_kst_label || '-'} (${prev.raw_percentage ?? 0}% · 503 ${prev.error_503_calls || 0} · 429 ${prev.error_429_calls || 0})`;
+    }
+
+    const cur = rpdStats.current_cycle || {};
+    const curEl = document.getElementById('kpiRpdCurCycle');
+    if (curEl) curEl.innerHTML = `${(cur.total_calls || 0).toLocaleString()}<span class="kpi-unit">/ ${(cur.quota_limit || 500).toLocaleString()}</span>`;
+    const curSub = document.getElementById('kpiRpdCurSub');
+    if (curSub) {
+        curSub.textContent = `잔여 ${(cur.remaining_rpd ?? 0).toLocaleString()}회 (${resetHStr} 초기화 · 성공 ${cur.ok_calls || 0})`;
+    }
+
+    const avgEl = document.getElementById('kpiRpdDailyAvg');
+    if (avgEl) avgEl.innerHTML = `${(rpdStats.avg_rpd || 0).toLocaleString()}<span class="kpi-unit">회/일</span>`;
+    const peakSub = document.getElementById('kpiRpdPeakSub');
+    if (peakSub) {
+        peakSub.textContent = rpdStats.peak_date
+            ? `최고 ${(rpdStats.peak_calls || 0).toLocaleString()}회 (${rpdStats.peak_date}) · 활동 ${rpdStats.active_days || 0}일`
+            : '기록 없음';
+    }
+}
+
 // 탭 1: 활동 & 생산성 추이 렌더러
-function renderActivityTab(activity, efficiency) {
+function renderActivityTab(activity, efficiency, rpdStats = null) {
     if (!activity) return;
 
     // KPI 카드 업데이트
     const resetH = activity.quota_reset_hour || 16;
     const resetHStr = resetH > 12 ? `오후 ${resetH - 12}시` : `${resetH}시`;
+    renderRpdSummaryCards(rpdStats || (analyticsDataCache && analyticsDataCache.rpd_stats), resetHStr);
 
     const todayEpisodes = document.getElementById('kpiTodayEpisodes');
     if (todayEpisodes) {
@@ -1580,10 +1696,17 @@ function renderActivityTab(activity, efficiency) {
     if (peakSubEl) peakSubEl.textContent = `${(eff.peak_hourly_episodes || 0).toLocaleString()}화 · ${(eff.peak_hourly_paras || 0).toLocaleString()}문단 / 시간`;
 
     const yieldCharsEl = document.getElementById('kpiThroughputYieldChars');
-    if (yieldCharsEl) yieldCharsEl.innerHTML = `${(eff.today_chars_per_call || 0).toLocaleString()}<span class="kpi-unit">자/회</span>`;
-
     const yieldSubEl = document.getElementById('kpiThroughputYieldSub');
-    if (yieldSubEl) yieldSubEl.textContent = `호출 1회당 ${(eff.today_paras_per_call || 0)}문단 (오늘 ${eff.today_api_calls || 0}회 호출)`;
+    if ((eff.today_api_calls || 0) > 0) {
+        if (yieldCharsEl) yieldCharsEl.innerHTML = `${(eff.today_chars_per_call || 0).toLocaleString()}<span class="kpi-unit">자/회</span>`;
+        if (yieldSubEl) yieldSubEl.textContent = `호출 1회당 ${(eff.today_paras_per_call || 0)}문단 (오늘 ${eff.today_api_calls || 0}회 호출)`;
+    } else if ((eff.confirmed_chars_per_call || 0) > 0) {
+        if (yieldCharsEl) yieldCharsEl.innerHTML = `${eff.confirmed_chars_per_call.toLocaleString()}<span class="kpi-unit">자/회</span>`;
+        if (yieldSubEl) yieldSubEl.textContent = `실측 누적 평균 · 호출당 ${eff.confirmed_paras_per_call || 0}문단 (총 ${(eff.confirmed_total_api_calls || 0).toLocaleString()}회 실측)`;
+    } else {
+        if (yieldCharsEl) yieldCharsEl.innerHTML = `0<span class="kpi-unit">자/회</span>`;
+        if (yieldSubEl) yieldSubEl.textContent = `호출 1회당 0문단 (오늘 0회 호출)`;
+    }
 
     const epCharsEl = document.getElementById('kpiThroughputEpChars');
     if (epCharsEl) epCharsEl.innerHTML = `${(eff.density_avg_chars_per_ep || 0).toLocaleString()}<span class="kpi-unit">자/화</span>`;
@@ -1607,19 +1730,23 @@ function renderActivityTab(activity, efficiency) {
     }
 
     // SVG 차트 렌더링
-    renderDailyTrendSvg(activity.daily_trends, currentActivityPeriod, currentActivityMetric, currentActivityTrendMode);
+    renderDailyTrendSvg(activity.daily_trends, currentActivityPeriod, currentActivityMetric, currentActivityTrendMode, rpdStats || (analyticsDataCache && analyticsDataCache.rpd_stats));
     renderHourlySvg(activity.hourly_distribution, activity.peak_hour);
     renderDowSvg(activity.dow_distribution, activity.peak_dow, activity.weekday_pct, activity.weekend_pct);
 }
 
 // 일별 추이 인터랙티브 SVG 차트 렌더링 (일일 번역량 / 7일 이동평균 / 누적 성장량 지원)
-function renderDailyTrendSvg(dailyTrends, period, metric, mode = 'daily') {
+function renderDailyTrendSvg(dailyTrends, period, metric, mode = 'daily', rpdStats = null) {
     const svg = document.getElementById('dailyTrendSvg');
     const tooltip = document.getElementById('dailyTrendChartTooltip');
     if (!svg || !Array.isArray(dailyTrends)) return;
 
-    // 기간 필터링
+    // 기간 필터링 (API 호출 지표는 확정 실측 시계열 우선 사용)
     let trends = [...dailyTrends];
+    if (metric === 'api_calls') {
+        const series = (rpdStats && Array.isArray(rpdStats.daily_series)) ? rpdStats.daily_series : [];
+        trends = series.length > 0 ? [...series] : trends.filter(t => t.api_calls != null);
+    }
     if (period !== 'all') {
         const days = parseInt(period, 10);
         trends = trends.slice(-days);
@@ -1648,7 +1775,11 @@ function renderDailyTrendSvg(dailyTrends, period, metric, mode = 'daily') {
         const cumEp = t.cum_episodes || Math.round((t.cum_count || t.count || 0) / 90.8);
         const ma7Ep = t.ma7_episodes || Number(((t.ma7_count || t.count || 0) / 90.8).toFixed(1));
 
-        if (metric === 'episodes') {
+        if (metric === 'api_calls') {
+            if (mode === 'cumulative') return t.cum_api_calls ?? 0;
+            if (mode === 'ma7') return t.ma7_api_calls ?? (t.api_calls ?? 0);
+            return t.api_calls ?? 0;
+        } else if (metric === 'episodes') {
             if (mode === 'cumulative') return cumEp;
             if (mode === 'ma7') return ma7Ep;
             return ep;
@@ -1775,20 +1906,24 @@ function renderDailyTrendSvg(dailyTrends, period, metric, mode = 'daily') {
             if (tooltip) {
                 tooltip.style.display = 'block';
                 let unit = '화';
-                if (metric === 'chars') unit = '자';
+                if (metric === 'api_calls') unit = '회';
+                else if (metric === 'chars') unit = '자';
                 else if (metric === 'count') unit = '문단';
                 else if (metric === 'density') unit = '자/화';
 
-                let modeTitle = '일일 번역량';
+                let modeTitle = metric === 'api_calls' ? '일일 RPD 호출' : '일일 번역량';
                 if (metric === 'density') modeTitle = '회차당 평균 분량';
                 else if (mode === 'ma7') modeTitle = '7일 이동평균';
-                else if (mode === 'cumulative') modeTitle = '누적 성장량';
+                else if (mode === 'cumulative') modeTitle = metric === 'api_calls' ? '누적 확정 RPD' : '누적 성장량';
 
                 const fallbackEp = (pt.raw.episodes != null && pt.raw.episodes > 0) ? pt.raw.episodes : Math.max(pt.raw.count > 0 ? 1 : 0, Math.round((pt.raw.count || 0) / 90.8));
                 const epVal = fallbackEp.toLocaleString();
                 const paraVal = (pt.raw.count ?? 0).toLocaleString();
                 const charVal = (pt.raw.kr_chars ?? 0).toLocaleString();
-                const breakdown = `<div style="margin-top: 4px; padding-top: 4px; border-top: 1px dashed rgba(255,255,255,0.2); font-size: 10.5px; color: #94a3b8;">당일: ${epVal}화 · ${paraVal}문단 · ${charVal}자</div>`;
+                const apiDetail = metric === 'api_calls'
+                    ? `성공 ${(pt.raw.api_ok_calls ?? 0).toLocaleString()} · 오류 ${(pt.raw.api_error_calls ?? 0).toLocaleString()} · 당일 ${epVal}화`
+                    : `당일: ${epVal}화 · ${paraVal}문단 · ${charVal}자`;
+                const breakdown = `<div style="margin-top: 4px; padding-top: 4px; border-top: 1px dashed rgba(255,255,255,0.2); font-size: 10.5px; color: #94a3b8;">${apiDetail}</div>`;
 
                 tooltip.innerHTML = `<strong>${pt.date}</strong><br/>${modeTitle}: <strong style="color: #f59e0b;">${pt.val.toLocaleString()}${unit}</strong>${breakdown}`;
                 const rect = svg.getBoundingClientRect();

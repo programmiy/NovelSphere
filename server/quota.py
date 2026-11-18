@@ -52,7 +52,48 @@ __all__ = [
     "DECISION_TPM_LIMIT",
     "get_decision_quota_summary",
     "get_decision_usage_history",
+    "get_rpd_cumulative_stats",
+    "get_rpd_daily_history",
+    "get_rpd_day_detail",
 ]
+
+# 번역용 실제 Gemini API 호출 필터 (과거 가짜 시드 'gemini-default' 및 분리 쿼터 'gemini-decision%' 제외)
+_REAL_TRANSLATION_FILTER_SQL = (
+    "(model IS NULL OR (model != 'gemini-default' AND model NOT LIKE 'gemini-decision%'))"
+)
+_WEEKDAY_KR = ("월", "화", "수", "목", "금", "토", "일")
+
+
+def _real_translation_call_filter():
+    return or_(
+        ApiCallLog.model.is_(None),
+        (ApiCallLog.model != "gemini-default") & (~ApiCallLog.model.like("gemini-decision%")),
+    )
+
+
+def _get_quota_date_window_info(quota_date: str) -> Dict[str, Any]:
+    """LA 기준 YYYY-MM-DD 쿼터 일자에 해당하는 정확한 KST 시작/종료 시각 및 DST 정보를 산출합니다."""
+    d = datetime.date.fromisoformat(quota_date)
+    start_la = datetime.datetime(d.year, d.month, d.day, 0, 0, 0, tzinfo=_LA_TZ)
+    next_d = d + datetime.timedelta(days=1)
+    end_la = datetime.datetime(next_d.year, next_d.month, next_d.day, 0, 0, 0, tzinfo=_LA_TZ)
+
+    start_kst = start_la.astimezone(_KST_TZ)
+    end_kst = end_la.astimezone(_KST_TZ)
+    dst_td = start_la.dst()
+    dst_flag = bool(dst_td is not None and dst_td.total_seconds() > 0)
+
+    return {
+        "quota_date": quota_date,
+        "weekday_kr": _WEEKDAY_KR[d.weekday()],
+        "window_start_ts": int(start_kst.timestamp()),
+        "window_end_ts": int(end_kst.timestamp()),
+        "window_kst_start": start_kst.strftime("%Y-%m-%d %H:%M"),
+        "window_kst_end": end_kst.strftime("%Y-%m-%d %H:%M"),
+        "window_kst_label": f"{start_kst.strftime('%m-%d %H:%M')} ~ {end_kst.strftime('%m-%d %H:%M')}",
+        "reset_hour": start_kst.hour,
+        "is_dst": dst_flag,
+    }
 
 # 쿼터 기본 할당량 (기본 모델 기준 500회)
 DEFAULT_QUOTA_LIMIT = 500
@@ -157,7 +198,7 @@ def record_api_call(model: Optional[str] = None, status_code: int = 200) -> None
     """Gemini API 호출 내역을 DB에 기록합니다 (구글 게이트웨이에서 503 과부하 응답도 일일 쿼터를 1회 차감하므로 정확한 쿼터 동기화를 위해 전건 기록)."""
     now_ts = int(time.time())
     try:
-        with SessionLocal() as db:
+        with sdb.SessionLocal() as db:
             log_entry = ApiCallLog(
                 timestamp=now_ts,
                 model=model,
@@ -195,14 +236,11 @@ def _seed_calls_from_translations_if_needed(db, window_start_ts: int) -> int:
 def get_today_api_call_count() -> int:
     """현재 쿼터 주기(오후 4시/5시 기준) 내의 번역용 API 호출 횟수를 반환합니다 (Decisions 모델 및 가짜 시드 제외)."""
     window_start_ts = get_current_quota_window_start_ts()
-    with SessionLocal() as db:
+    with sdb.SessionLocal() as db:
         # gemini-default(과거 시드)와 gemini-decision-1(별도 10,000 RPD 쿼터)은 번역 쿼터에서 제외
         count = db.query(ApiCallLog).filter(
             ApiCallLog.timestamp >= window_start_ts,
-            or_(
-                ApiCallLog.model.is_(None),
-                (ApiCallLog.model != "gemini-default") & (~ApiCallLog.model.like("gemini-decision%")),
-            ),
+            _real_translation_call_filter(),
         ).count()
         return count
 
@@ -479,4 +517,501 @@ def get_decision_usage_history(
     except Exception as e:
         logger.warning(f"[DecisionQuota] 호출 이력 조회 실패: {e}")
         return {"total": 0, "items": []}
+
+
+def _get_current_and_prev_quota_dates(now: Optional[datetime.datetime] = None) -> tuple[str, str]:
+    """현재 및 직전 LA 쿼터 주기 날짜 문자열(YYYY-MM-DD)을 반환합니다."""
+    la_now = _to_kst_datetime(now).astimezone(_LA_TZ)
+    cur_date = la_now.date()
+    prev_date = cur_date - datetime.timedelta(days=1)
+    return cur_date.isoformat(), prev_date.isoformat()
+
+
+def _summarize_cycle_window(
+    cursor,
+    quota_date: str,
+    quota_limit: int,
+    *,
+    end_ts_exclusive: Optional[int] = None,
+    next_reset_ts: Optional[int] = None,
+) -> Dict[str, Any]:
+    """특정 쿼터 일자 윈도우의 API 호출 통계 요약을 산출합니다."""
+    win = _get_quota_date_window_info(quota_date)
+    start_ts = win["window_start_ts"]
+    end_ts = end_ts_exclusive if end_ts_exclusive is not None else win["window_end_ts"]
+
+    row = cursor.execute(
+        f"""
+        SELECT
+            COUNT(*),
+            COALESCE(SUM(CASE WHEN status_code = 200 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN status_code != 200 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN status_code = 503 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN status_code = 429 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN status_code NOT IN (200, 503, 429) THEN 1 ELSE 0 END), 0)
+        FROM api_call_logs
+        WHERE timestamp >= ? AND timestamp < ?
+          AND {_REAL_TRANSLATION_FILTER_SQL}
+        """,
+        (start_ts, end_ts),
+    ).fetchone()
+
+    total_calls = int((row[0] if row else 0) or 0)
+    ok_calls = int((row[1] if row else 0) or 0)
+    error_calls = int((row[2] if row else 0) or 0)
+    err_503 = int((row[3] if row else 0) or 0)
+    err_429 = int((row[4] if row else 0) or 0)
+    err_other = int((row[5] if row else 0) or 0)
+
+    limit = quota_limit if quota_limit > 0 else DEFAULT_QUOTA_LIMIT
+    raw_pct = round((total_calls / limit) * 100, 1)
+    return {
+        "quota_date": quota_date,
+        "weekday_kr": win["weekday_kr"],
+        "window_start_ts": start_ts,
+        "window_end_ts": win["window_end_ts"],
+        "window_kst_label": win["window_kst_label"],
+        "reset_hour": win["reset_hour"],
+        "is_dst": win["is_dst"],
+        "next_reset_ts": next_reset_ts,
+        "quota_limit": limit,
+        "total_calls": total_calls,
+        "remaining_rpd": max(0, limit - total_calls),
+        "percentage": min(raw_pct, 100.0),
+        "raw_percentage": raw_pct,
+        "ok_calls": ok_calls,
+        "error_calls": error_calls,
+        "error_503_calls": err_503,
+        "error_429_calls": err_429,
+        "error_other_calls": err_other,
+        "success_rate_pct": round((ok_calls / total_calls) * 100, 1) if total_calls > 0 else 0.0,
+    }
+
+
+def get_rpd_cumulative_stats(quota_limit: int = DEFAULT_QUOTA_LIMIT) -> Dict[str, Any]:
+    """
+    api_call_logs 기반 확정 실측 누적 RPD 통계, 모델별 분포, 현재/직전 주기 요약을 반환합니다.
+    가짜 백필 시드('gemini-default') 및 별도 쿼터('gemini-decision%')는 제외됩니다.
+    """
+    limit = quota_limit if quota_limit > 0 else DEFAULT_QUOTA_LIMIT
+    cur_qdate, prev_qdate = _get_current_and_prev_quota_dates()
+    next_reset_ts = int(get_next_quota_reset_dt().timestamp())
+
+    try:
+        with sdb.db_connection() as conn:
+            cursor = conn.cursor()
+
+            agg = cursor.execute(
+                f"""
+                SELECT
+                    COUNT(*),
+                    COALESCE(SUM(CASE WHEN status_code = 200 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status_code != 200 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status_code = 503 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status_code = 429 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status_code NOT IN (200, 503, 429) THEN 1 ELSE 0 END), 0),
+                    MIN(timestamp),
+                    MAX(timestamp)
+                FROM api_call_logs
+                WHERE {_REAL_TRANSLATION_FILTER_SQL}
+                """
+            ).fetchone()
+
+            total_calls = int((agg[0] if agg else 0) or 0)
+            ok_calls = int((agg[1] if agg else 0) or 0)
+            error_calls = int((agg[2] if agg else 0) or 0)
+            err_503 = int((agg[3] if agg else 0) or 0)
+            err_429 = int((agg[4] if agg else 0) or 0)
+            err_other = int((agg[5] if agg else 0) or 0)
+            min_ts = int(agg[6]) if agg and agg[6] is not None else None
+            max_ts = int(agg[7]) if agg and agg[7] is not None else None
+
+            seed_row = cursor.execute(
+                "SELECT COUNT(*) FROM api_call_logs WHERE model = 'gemini-default'"
+            ).fetchone()
+            excluded_seed_calls = int((seed_row[0] if seed_row else 0) or 0)
+
+            day_rows = cursor.execute(
+                f"""
+                SELECT TO_QUOTA_DATE(timestamp) AS qd, COUNT(*) AS cnt
+                FROM api_call_logs
+                WHERE {_REAL_TRANSLATION_FILTER_SQL}
+                GROUP BY qd
+                ORDER BY cnt DESC, qd DESC
+                """
+            ).fetchall()
+
+            active_days = sum(1 for r in day_rows if r[0])
+            peak_date = day_rows[0][0] if day_rows and day_rows[0][0] else None
+            peak_calls = int(day_rows[0][1]) if day_rows and day_rows[0][1] else 0
+
+            model_rows = cursor.execute(
+                f"""
+                SELECT
+                    COALESCE(model, 'unknown') AS m,
+                    COUNT(*) AS total_cnt,
+                    COALESCE(SUM(CASE WHEN status_code = 200 THEN 1 ELSE 0 END), 0) AS ok_cnt,
+                    COALESCE(SUM(CASE WHEN status_code != 200 THEN 1 ELSE 0 END), 0) AS err_cnt,
+                    COALESCE(SUM(CASE WHEN status_code = 503 THEN 1 ELSE 0 END), 0) AS err_503,
+                    COALESCE(SUM(CASE WHEN status_code = 429 THEN 1 ELSE 0 END), 0) AS err_429
+                FROM api_call_logs
+                WHERE {_REAL_TRANSLATION_FILTER_SQL}
+                GROUP BY m
+                ORDER BY total_cnt DESC
+                """
+            ).fetchall()
+
+            by_model = [
+                {
+                    "model": r[0],
+                    "total_calls": int(r[1] or 0),
+                    "ok_calls": int(r[2] or 0),
+                    "error_calls": int(r[3] or 0),
+                    "error_503_calls": int(r[4] or 0),
+                    "error_429_calls": int(r[5] or 0),
+                }
+                for r in model_rows
+            ]
+
+            current_cycle = _summarize_cycle_window(
+                cursor,
+                cur_qdate,
+                limit,
+                end_ts_exclusive=next_reset_ts,
+                next_reset_ts=next_reset_ts,
+            )
+            prev_cycle = _summarize_cycle_window(
+                cursor,
+                prev_qdate,
+                limit,
+            )
+
+        started_at = (
+            datetime.datetime.fromtimestamp(min_ts, tz=_KST_TZ).strftime("%Y-%m-%d %H:%M:%S")
+            if min_ts is not None
+            else None
+        )
+        started_qdate = (
+            datetime.datetime.fromtimestamp(min_ts, tz=_LA_TZ).strftime("%Y-%m-%d")
+            if min_ts is not None
+            else None
+        )
+        latest_at = (
+            datetime.datetime.fromtimestamp(max_ts, tz=_KST_TZ).strftime("%Y-%m-%d %H:%M:%S")
+            if max_ts is not None
+            else None
+        )
+
+        return {
+            "tracking_started_ts": min_ts,
+            "tracking_started_at": started_at,
+            "tracking_started_quota_date": started_qdate,
+            "latest_call_ts": max_ts,
+            "latest_call_at": latest_at,
+            "quota_limit": limit,
+            "total_calls": total_calls,
+            "ok_calls": ok_calls,
+            "error_calls": error_calls,
+            "error_503_calls": err_503,
+            "error_429_calls": err_429,
+            "error_other_calls": err_other,
+            "success_rate_pct": round((ok_calls / total_calls) * 100, 1) if total_calls > 0 else 0.0,
+            "error_rate_pct": round((error_calls / total_calls) * 100, 2) if total_calls > 0 else 0.0,
+            "active_days": active_days,
+            "avg_rpd": round(total_calls / active_days, 1) if active_days > 0 else 0.0,
+            "peak_date": peak_date,
+            "peak_calls": peak_calls,
+            "excluded_seed_calls": excluded_seed_calls,
+            "by_model": by_model,
+            "current_cycle": current_cycle,
+            "prev_cycle": prev_cycle,
+        }
+    except Exception as e:
+        logger.warning(f"[QuotaTracker] 누적 RPD 통계 조회 실패: {e}")
+        cur_win = _get_quota_date_window_info(cur_qdate)
+        prev_win = _get_quota_date_window_info(prev_qdate)
+        return {
+            "tracking_started_ts": None,
+            "tracking_started_at": None,
+            "tracking_started_quota_date": None,
+            "latest_call_ts": None,
+            "latest_call_at": None,
+            "quota_limit": limit,
+            "total_calls": 0,
+            "ok_calls": 0,
+            "error_calls": 0,
+            "error_503_calls": 0,
+            "error_429_calls": 0,
+            "error_other_calls": 0,
+            "success_rate_pct": 0.0,
+            "error_rate_pct": 0.0,
+            "active_days": 0,
+            "avg_rpd": 0.0,
+            "peak_date": None,
+            "peak_calls": 0,
+            "excluded_seed_calls": 0,
+            "by_model": [],
+            "current_cycle": {**cur_win, "next_reset_ts": next_reset_ts, "quota_limit": limit, "total_calls": 0, "remaining_rpd": limit, "percentage": 0.0, "raw_percentage": 0.0, "ok_calls": 0, "error_calls": 0, "error_503_calls": 0, "error_429_calls": 0, "error_other_calls": 0, "success_rate_pct": 0.0},
+            "prev_cycle": {**prev_win, "next_reset_ts": None, "quota_limit": limit, "total_calls": 0, "remaining_rpd": limit, "percentage": 0.0, "raw_percentage": 0.0, "ok_calls": 0, "error_calls": 0, "error_503_calls": 0, "error_429_calls": 0, "error_other_calls": 0, "success_rate_pct": 0.0},
+        }
+
+
+def get_rpd_daily_history(
+    quota_limit: int = DEFAULT_QUOTA_LIMIT,
+    days: Optional[int] = None,
+    include_translation_stats: bool = True,
+) -> List[Dict[str, Any]]:
+    """
+    쿼터 주기(LA 자정 / KST 16·17시) 일자별 확정 실측 RPD 이력을 최신순으로 반환합니다.
+    """
+    limit = quota_limit if quota_limit > 0 else DEFAULT_QUOTA_LIMIT
+    cur_qdate, prev_qdate = _get_current_and_prev_quota_dates()
+
+    try:
+        with sdb.db_connection() as conn:
+            cursor = conn.cursor()
+
+            min_ts_row = cursor.execute(
+                f"SELECT MIN(timestamp) FROM api_call_logs WHERE {_REAL_TRANSLATION_FILTER_SQL}"
+            ).fetchone()
+            tracking_started_ts = int(min_ts_row[0]) if min_ts_row and min_ts_row[0] is not None else None
+            tracking_started_qdate = (
+                datetime.datetime.fromtimestamp(tracking_started_ts, tz=_LA_TZ).strftime("%Y-%m-%d")
+                if tracking_started_ts is not None
+                else None
+            )
+
+            rows = cursor.execute(
+                f"""
+                SELECT
+                    TO_QUOTA_DATE(timestamp) AS qd,
+                    COUNT(*) AS total_calls,
+                    COALESCE(SUM(CASE WHEN status_code = 200 THEN 1 ELSE 0 END), 0) AS ok_calls,
+                    COALESCE(SUM(CASE WHEN status_code != 200 THEN 1 ELSE 0 END), 0) AS error_calls,
+                    COALESCE(SUM(CASE WHEN status_code = 503 THEN 1 ELSE 0 END), 0) AS err_503,
+                    COALESCE(SUM(CASE WHEN status_code = 429 THEN 1 ELSE 0 END), 0) AS err_429,
+                    COALESCE(SUM(CASE WHEN status_code NOT IN (200, 503, 429) THEN 1 ELSE 0 END), 0) AS err_other,
+                    MIN(timestamp) AS first_ts,
+                    MAX(timestamp) AS last_ts
+                FROM api_call_logs
+                WHERE {_REAL_TRANSLATION_FILTER_SQL}
+                GROUP BY qd
+                ORDER BY qd DESC
+                """
+            ).fetchall()
+
+            model_rows = cursor.execute(
+                f"""
+                SELECT
+                    TO_QUOTA_DATE(timestamp) AS qd,
+                    COALESCE(model, 'unknown') AS m,
+                    COUNT(*) AS cnt
+                FROM api_call_logs
+                WHERE {_REAL_TRANSLATION_FILTER_SQL}
+                GROUP BY qd, m
+                ORDER BY qd DESC, cnt DESC
+                """
+            ).fetchall()
+
+            models_by_date: Dict[str, List[Dict[str, Any]]] = {}
+            for qd, m_name, cnt in model_rows:
+                if qd:
+                    models_by_date.setdefault(qd, []).append({"model": m_name, "calls": int(cnt or 0)})
+
+            trans_by_date: Dict[str, Dict[str, int]] = {}
+            decision_by_date: Dict[str, int] = {}
+            if include_translation_stats:
+                t_rows = cursor.execute(
+                    """
+                    SELECT
+                        TO_QUOTA_DATE(timestamp) AS qd,
+                        COUNT(DISTINCT url) AS episodes,
+                        COUNT(*) AS paragraphs,
+                        COALESCE(SUM(LENGTH(translated)), 0) AS kr_chars
+                    FROM translations
+                    WHERE timestamp > 0
+                      AND (folderName IS NULL OR folderName NOT IN (SELECT folderName FROM manual_translation_novels))
+                    GROUP BY qd
+                    """
+                ).fetchall()
+                for qd, eps, paras, chars in t_rows:
+                    if qd:
+                        trans_by_date[qd] = {
+                            "episodes": int(eps or 0),
+                            "paragraphs": int(paras or 0),
+                            "kr_chars": int(chars or 0),
+                        }
+
+                try:
+                    d_rows = cursor.execute(
+                        "SELECT TO_QUOTA_DATE(timestamp) AS qd, COUNT(*) FROM decision_call_logs GROUP BY qd"
+                    ).fetchall()
+                    for qd, cnt in d_rows:
+                        if qd:
+                            decision_by_date[qd] = int(cnt or 0)
+                except Exception:
+                    pass
+
+            history: List[Dict[str, Any]] = []
+            for r in rows:
+                qd = r[0]
+                if not qd:
+                    continue
+                win = _get_quota_date_window_info(qd)
+                total_calls = int(r[1] or 0)
+                ok_calls = int(r[2] or 0)
+                error_calls = int(r[3] or 0)
+                err_503 = int(r[4] or 0)
+                err_429 = int(r[5] or 0)
+                err_other = int(r[6] or 0)
+                first_ts = int(r[7]) if r[7] is not None else None
+                last_ts = int(r[8]) if r[8] is not None else None
+
+                raw_pct = round((total_calls / limit) * 100, 1)
+                day_models = models_by_date.get(qd, [])
+                t_info = trans_by_date.get(qd, {})
+                episodes = t_info.get("episodes", 0)
+                paragraphs = t_info.get("paragraphs", 0)
+                kr_chars = t_info.get("kr_chars", 0)
+
+                is_partial = bool(
+                    tracking_started_qdate == qd
+                    and tracking_started_ts is not None
+                    and tracking_started_ts > win["window_start_ts"]
+                )
+
+                history.append({
+                    "quota_date": qd,
+                    "weekday_kr": win["weekday_kr"],
+                    "window_start_ts": win["window_start_ts"],
+                    "window_end_ts": win["window_end_ts"],
+                    "window_kst_label": win["window_kst_label"],
+                    "reset_hour": win["reset_hour"],
+                    "is_dst": win["is_dst"],
+                    "total_calls": total_calls,
+                    "quota_limit": limit,
+                    "usage_pct": min(raw_pct, 100.0),
+                    "raw_usage_pct": raw_pct,
+                    "ok_calls": ok_calls,
+                    "error_calls": error_calls,
+                    "error_503_calls": err_503,
+                    "error_429_calls": err_429,
+                    "error_other_calls": err_other,
+                    "success_rate_pct": round((ok_calls / total_calls) * 100, 1) if total_calls > 0 else 0.0,
+                    "first_call_ts": first_ts,
+                    "last_call_ts": last_ts,
+                    "first_call_kst": (
+                        datetime.datetime.fromtimestamp(first_ts, tz=_KST_TZ).strftime("%m-%d %H:%M:%S")
+                        if first_ts is not None
+                        else None
+                    ),
+                    "last_call_kst": (
+                        datetime.datetime.fromtimestamp(last_ts, tz=_KST_TZ).strftime("%m-%d %H:%M:%S")
+                        if last_ts is not None
+                        else None
+                    ),
+                    "models": day_models,
+                    "primary_model": day_models[0]["model"] if day_models else "-",
+                    "episodes": episodes,
+                    "paragraphs": paragraphs,
+                    "kr_chars": kr_chars,
+                    "paras_per_call": round(paragraphs / ok_calls, 1) if ok_calls > 0 and paragraphs > 0 else 0.0,
+                    "chars_per_call": round(kr_chars / ok_calls) if ok_calls > 0 and kr_chars > 0 else 0,
+                    "decision_calls": decision_by_date.get(qd, 0),
+                    "is_current_cycle": qd == cur_qdate,
+                    "is_prev_cycle": qd == prev_qdate,
+                    "is_partial_tracking_start": is_partial,
+                })
+
+            if days is not None and days > 0:
+                cutoff_date = (datetime.date.fromisoformat(cur_qdate) - datetime.timedelta(days=days - 1)).isoformat()
+                history = [item for item in history if item["quota_date"] >= cutoff_date]
+
+            return history
+    except Exception as e:
+        logger.warning(f"[QuotaTracker] 일별 RPD 이력 조회 실패: {e}")
+        return []
+
+
+def get_rpd_day_detail(quota_date: str, quota_limit: int = DEFAULT_QUOTA_LIMIT) -> Dict[str, Any]:
+    """특정 쿼터 일자(YYYY-MM-DD)의 KST 24시간대별·모델별 RPD 세부 분포를 반환합니다."""
+    win = _get_quota_date_window_info(quota_date)
+    start_ts = win["window_start_ts"]
+    end_ts = win["window_end_ts"]
+    reset_hour = win["reset_hour"]
+
+    with sdb.db_connection() as conn:
+        cursor = conn.cursor()
+        summary = _summarize_cycle_window(cursor, quota_date, quota_limit)
+
+        hour_rows = cursor.execute(
+            f"""
+            SELECT
+                TO_KST_HOUR(timestamp) AS kst_hour,
+                COUNT(*) AS total_calls,
+                COALESCE(SUM(CASE WHEN status_code = 200 THEN 1 ELSE 0 END), 0) AS ok_calls,
+                COALESCE(SUM(CASE WHEN status_code = 503 THEN 1 ELSE 0 END), 0) AS err_503,
+                COALESCE(SUM(CASE WHEN status_code = 429 THEN 1 ELSE 0 END), 0) AS err_429,
+                COALESCE(SUM(CASE WHEN status_code NOT IN (200, 503, 429) THEN 1 ELSE 0 END), 0) AS err_other
+            FROM api_call_logs
+            WHERE timestamp >= ? AND timestamp < ?
+              AND {_REAL_TRANSLATION_FILTER_SQL}
+            GROUP BY kst_hour
+            """,
+            (start_ts, end_ts),
+        ).fetchall()
+
+        hour_map = {
+            int(r[0]): {
+                "total_calls": int(r[1] or 0),
+                "ok_calls": int(r[2] or 0),
+                "error_503_calls": int(r[3] or 0),
+                "error_429_calls": int(r[4] or 0),
+                "error_other_calls": int(r[5] or 0),
+            }
+            for r in hour_rows
+            if r[0] is not None
+        }
+
+        ordered_hours = [(reset_hour + i) % 24 for i in range(24)]
+        hourly = []
+        for h in ordered_hours:
+            info = hour_map.get(h, {})
+            hourly.append({
+                "hour": h,
+                "is_reset_start": h == reset_hour,
+                "total_calls": info.get("total_calls", 0),
+                "ok_calls": info.get("ok_calls", 0),
+                "error_503_calls": info.get("error_503_calls", 0),
+                "error_429_calls": info.get("error_429_calls", 0),
+                "error_other_calls": info.get("error_other_calls", 0),
+            })
+
+        model_rows = cursor.execute(
+            f"""
+            SELECT
+                COALESCE(model, 'unknown') AS m,
+                status_code,
+                COUNT(*) AS cnt
+            FROM api_call_logs
+            WHERE timestamp >= ? AND timestamp < ?
+              AND {_REAL_TRANSLATION_FILTER_SQL}
+            GROUP BY m, status_code
+            ORDER BY cnt DESC
+            """,
+            (start_ts, end_ts),
+        ).fetchall()
+
+        by_model_status = [
+            {"model": r[0], "status_code": r[1], "count": int(r[2] or 0)}
+            for r in model_rows
+        ]
+
+    return {
+        "quota_date": quota_date,
+        "window_kst_label": win["window_kst_label"],
+        "summary": summary,
+        "hourly": hourly,
+        "by_model_status": by_model_status,
+    }
 

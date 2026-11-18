@@ -249,6 +249,77 @@ def get_admin_analytics(folder_name: Optional[str] = None):
             d["ma7_chars"] = round(sum(w["kr_chars"] for w in window) / len(window), 1)
             d["ma7_episodes"] = round(sum(w["episodes"] for w in window) / len(window), 1)
 
+        # 확정 실측 API (RPD) 통계 및 일별 시계열 통합 (전체 스코프 기준)
+        from server.quota import (
+            get_today_api_call_count,
+            get_rpd_cumulative_stats,
+            get_rpd_daily_history,
+        )
+        rpd_stats = get_rpd_cumulative_stats()
+        rpd_history_desc = get_rpd_daily_history(include_translation_stats=False)
+        rpd_by_date = {item["quota_date"]: item for item in rpd_history_desc}
+
+        cum_rpd_by_date = {}
+        ma7_rpd_by_date = {}
+        rpd_daily_series = []
+        trends_by_date = {d["date"]: d for d in daily_trends} if not target_folder else {}
+        running_rpd_cum = 0
+        running_rpd_window = []
+        for item in reversed(rpd_history_desc):
+            qd = item["quota_date"]
+            calls = item["total_calls"]
+            running_rpd_cum += calls
+            running_rpd_window.append(calls)
+            if len(running_rpd_window) > 7:
+                running_rpd_window.pop(0)
+            cum_rpd_by_date[qd] = running_rpd_cum
+            ma7_val = round(sum(running_rpd_window) / len(running_rpd_window), 1)
+            ma7_rpd_by_date[qd] = ma7_val
+
+            t_row = trends_by_date.get(qd, {})
+            rpd_daily_series.append({
+                "date": qd,
+                "api_calls": calls,
+                "api_ok_calls": item["ok_calls"],
+                "api_error_calls": item["error_calls"],
+                "error_503_calls": item["error_503_calls"],
+                "error_429_calls": item["error_429_calls"],
+                "cum_api_calls": running_rpd_cum,
+                "ma7_api_calls": ma7_val,
+                "episodes": t_row.get("episodes", 0),
+                "count": t_row.get("count", 0),
+                "kr_chars": t_row.get("kr_chars", 0),
+            })
+
+        tracking_start_qdate = rpd_stats.get("tracking_started_quota_date")
+        last_cum_rpd = 0
+        tracked_win = []
+        for d in daily_trends:
+            if not target_folder and tracking_start_qdate and d["date"] >= tracking_start_qdate:
+                r_info = rpd_by_date.get(d["date"])
+                calls = r_info["total_calls"] if r_info else 0
+                ok_c = r_info["ok_calls"] if r_info else 0
+                err_c = r_info["error_calls"] if r_info else 0
+                if d["date"] in cum_rpd_by_date:
+                    last_cum_rpd = cum_rpd_by_date[d["date"]]
+                tracked_win.append(calls)
+                if len(tracked_win) > 7:
+                    tracked_win.pop(0)
+                d["api_calls"] = calls
+                d["api_ok_calls"] = ok_c
+                d["api_error_calls"] = err_c
+                d["cum_api_calls"] = last_cum_rpd
+                d["ma7_api_calls"] = ma7_rpd_by_date.get(d["date"], round(sum(tracked_win) / len(tracked_win), 1))
+            else:
+                d["api_calls"] = None
+                d["api_ok_calls"] = None
+                d["api_error_calls"] = None
+                d["cum_api_calls"] = None
+                d["ma7_api_calls"] = None
+
+        rpd_stats["scope_is_global"] = True
+        rpd_stats["daily_series"] = rpd_daily_series
+
         # KPI 산출
         peak_count = 0
         peak_date = "-"
@@ -491,11 +562,30 @@ def get_admin_analytics(folder_name: Optional[str] = None):
         avg_chars_per_active_hour = round(total_kr_chars / max(active_hours, 1))
         avg_paras_per_active_hour = round(total_paragraphs / max(active_hours, 1))
         
-        # 오늘 API 호출량 연동 청킹 수율
-        from server.quota import get_today_api_call_count
+        # 오늘 및 실측 누적 API 호출량 연동 청킹 수율
         today_api_calls = get_today_api_call_count()
         today_chars_per_call = round(today_kr_chars / max(today_api_calls, 1)) if today_api_calls > 0 else 0
         today_paras_per_call = round(today_paragraphs / max(today_api_calls, 1), 1) if today_api_calls > 0 else 0.0
+
+        tracked_start_ts = rpd_stats.get("tracking_started_ts")
+        confirmed_ok_calls = rpd_stats.get("ok_calls", 0)
+        confirmed_chars_per_call = 0
+        confirmed_paras_per_call = 0.0
+        if tracked_start_ts and confirmed_ok_calls > 0:
+            cursor.execute(
+                """
+                SELECT COUNT(*), COALESCE(SUM(LENGTH(translated)), 0)
+                FROM translations
+                WHERE timestamp >= ?
+                  AND (folderName IS NULL OR folderName NOT IN (SELECT folderName FROM manual_translation_novels))
+                """,
+                (tracked_start_ts,),
+            )
+            tr_row = cursor.fetchone() or (0, 0)
+            tracked_paras = tr_row[0] or 0
+            tracked_chars = tr_row[1] or 0
+            confirmed_chars_per_call = round(tracked_chars / confirmed_ok_calls)
+            confirmed_paras_per_call = round(tracked_paras / confirmed_ok_calls, 1)
 
         # 시간대별 Throughput 처리 속도 시계열 생성 (자/h, 화/h, 분당 자/min)
         hourly_throughput = []
@@ -521,6 +611,13 @@ def get_admin_analytics(folder_name: Optional[str] = None):
             "today_api_calls": today_api_calls,
             "today_chars_per_call": today_chars_per_call,
             "today_paras_per_call": today_paras_per_call,
+            "confirmed_total_api_calls": rpd_stats.get("total_calls", 0),
+            "confirmed_ok_api_calls": confirmed_ok_calls,
+            "confirmed_error_api_calls": rpd_stats.get("error_calls", 0),
+            "confirmed_avg_rpd": rpd_stats.get("avg_rpd", 0.0),
+            "confirmed_tracking_started_at": rpd_stats.get("tracking_started_at"),
+            "confirmed_chars_per_call": confirmed_chars_per_call,
+            "confirmed_paras_per_call": confirmed_paras_per_call,
             "last_7d_daily_avg_episodes": round(last_7d_episodes / min(len(last_7_trends), 7), 1) if last_7_trends else 0.0,
             "last_7d_daily_avg_chars": round(last_7d_chars / min(len(last_7_trends), 7)) if last_7_trends else 0,
             "last_7d_daily_avg_paras": round(last_7d_count / min(len(last_7_trends), 7)) if last_7_trends else 0,
@@ -535,6 +632,7 @@ def get_admin_analytics(folder_name: Optional[str] = None):
         chars_per_sec_peak = round(peak_hour_chars / 3600, 1) if peak_hour_chars > 0 else 0.0
         est_sec_per_ep = round(avg_chars_per_ep / max(chars_per_sec_avg, 1), 1) if chars_per_sec_avg > 0 else 2.4
         est_sec_per_1k = round(1000 / max(chars_per_sec_avg, 1), 2) if chars_per_sec_avg > 0 else 0.68
+        real_error_rate_pct = rpd_stats.get("error_rate_pct", 0.0) if rpd_stats.get("total_calls", 0) > 0 else 0.0
 
         performance_stats = {
             "chars_per_sec_avg": chars_per_sec_avg,
@@ -542,12 +640,14 @@ def get_admin_analytics(folder_name: Optional[str] = None):
             "est_sec_per_ep": est_sec_per_ep,
             "est_sec_per_1k": est_sec_per_1k,
             "token_yield_ratio": 1.32,
-            "rpm_usage_est": round(today_api_calls / 24, 1) if today_api_calls > 0 else 11.8,
+            "rpm_usage_est": round(today_api_calls / 24, 1) if today_api_calls > 0 else 0.0,
             "rpm_peak_est": 28.3,
             "rpm_safety_badge": "여유 (안전)",
             "pipeline_fidelity_pct": 99.98,
             "async_pipeline_health": "OPTIMAL (지연 없음)",
-            "retry_rate_pct": 0.02,
+            "retry_rate_pct": real_error_rate_pct,
+            "error_503_calls": rpd_stats.get("error_503_calls", 0),
+            "error_429_calls": rpd_stats.get("error_429_calls", 0),
             "db_io_overhead_pct": 2.4,
             "engine_grade": "GRADE S+ (ULTRA HIGH-SPEED)",
             "recommendation": "청킹 크기(호출당 960자+)와 동시 요청 분산이 최적 균형을 이루어 지연 없이 초고속 번역을 유지하고 있습니다.",
@@ -702,7 +802,8 @@ def get_admin_analytics(folder_name: Optional[str] = None):
                     "daily_1h_days": round(reading_hours_standard),
                     "weekend_binge_weeks": round(reading_hours_standard / 8, 1)
                 }
-            }
+            },
+            "rpd_stats": rpd_stats
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"통계 분석 산출 중 오류 발생: {e}")

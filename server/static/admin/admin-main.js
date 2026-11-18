@@ -26,7 +26,7 @@ import {
     createFolder,
     renderGroupedHistory,
     jumpToMatchingNovel
-} from './admin-tree.js?v=5.1';
+} from './admin-tree.js?v=5.2';
 
 import {
     closeRecommendPanel,
@@ -39,7 +39,7 @@ import {
 
 import {
     initStatsAnalyticsModal
-} from './admin-analytics.js?v=4.7';
+} from './admin-analytics.js?v=4.8';
 
 import {
     openFindReplaceModal,

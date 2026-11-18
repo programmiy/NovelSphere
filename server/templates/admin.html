@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600;700&family=Orbitron:wght@500;700;900&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
     <link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet">
-    <link rel="stylesheet" href="/static/admin.css?v=3.7">
+    <link rel="stylesheet" href="/static/admin.css?v=3.8">
     <link rel="manifest" href="/static/manifest.json">
     <script defer src="/static/vendor/alpine.min.js"></script>
 </head>
@@ -41,6 +41,7 @@
                     <button onclick="window.location.href='/special_batch';" class="btn btn-cyber-purple glow-purple" title="특별 적재 배치 검수기"><span class="btn-icon">⚡</span> 특별 적재 검수 &rarr;</button>
                     <button onclick="window.location.href='/ai_review';" class="btn btn-cyber-cyan glow-cyan" title="AI 단락 번역 품질 검수"><span class="btn-icon">🧠</span> AI 번역 검수 &rarr;</button>
                     <button onclick="window.location.href='/decisions';" class="btn btn-cyber-cyan glow-cyan" title="Gemini Decisions API 효율순 관제 및 사용량 대시보드"><span class="btn-icon">⚖️</span> Decisions 허브 &rarr;</button>
+                    <button onclick="window.location.href='/rpd';" class="btn btn-cyber-amber glow-amber" title="확정 실측 RPD 누적 통계 및 매일 사용 이력 보기"><span class="btn-icon">📊</span> RPD 일별 이력 &rarr;</button>
                     <button onclick="window.location.href='/ai_reretranslate';" class="btn btn-cyber-amber glow-amber" title="AI 2차 재번역 센터"><span class="btn-icon">⚡</span> AI 재재번역 센터 &rarr;</button>
                     <button onclick="window.location.href='/db_editor';" class="btn btn-cyber-purple glow-purple nav-db-btn" title="고유명사 및 인명 용어집 편집"><span class="btn-icon">📖</span> 인명·용어 교정기 &rarr;</button>
                 </div>
@@ -93,7 +94,7 @@
                     </div>
                     <div class="stat-mini-bar-track"><div class="stat-mini-bar-fill today-pulse-bar"></div></div>
                 </div>
-                <div class="stat-item stat-quota cyber-tile" id="apiQuotaStatItem" title="오늘 Gemini API 쿼터 사용량 (매일 오후 4/5시 초기화, 기본 모델 500회 기준)">
+                <div class="stat-item stat-quota cyber-tile" id="apiQuotaStatItem" style="cursor: pointer;" role="button" tabindex="0" onclick="window.location.href='/rpd';" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window.location.href='/rpd';}" title="오늘 Gemini API 쿼터 사용량 (매일 오후 4/5시 초기화, 기본 모델 500회 기준) · 클릭하여 일별 RPD 이력 보기">
                     <span class="material-icons stat-icon" style="color: #ffb703;">bolt</span>
                     <div class="stat-body">
                         <div class="stat-number font-mono" id="apiQuotaCount">0 / 500</div>
@@ -638,6 +639,46 @@
                         </div>
                     </div>
 
+                    <!-- 확정 실측 API (RPD) 누적 & 주기 요약 카드 -->
+                    <div class="stats-section-card rpd-summary-deck-card">
+                        <div class="stats-section-header">
+                            <div>
+                                <h3 class="section-title">⚡ 확정 실측 API (RPD) 사용 통계</h3>
+                                <p class="section-desc">로깅 도입(2026-09-26 21:30 KST) 이후 DB(<code>api_call_logs</code>)에 기록된 실제 Gemini API 호출량입니다.</p>
+                            </div>
+                            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                                <span class="badge-tag" id="rpdTrackingStartBadge" style="background: rgba(16, 185, 129, 0.14); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.35);">실측 시작: -</span>
+                                <a href="/rpd" class="btn btn-sm btn-primary" style="text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">
+                                    <span class="material-icons" style="font-size: 14px;">calendar_month</span>
+                                    <span>매일 이력 보기 ↗</span>
+                                </a>
+                            </div>
+                        </div>
+                        <div class="stats-kpi-grid" style="margin-bottom: 8px;">
+                            <div class="kpi-card highlight">
+                                <div class="kpi-label">📊 확정 실측 누적 RPD</div>
+                                <div class="kpi-value" id="kpiRpdTotalCalls">0<span class="kpi-unit">회</span></div>
+                                <div class="kpi-sub" id="kpiRpdTotalSub">성공 0 · 오류 0 (0%)</div>
+                            </div>
+                            <div class="kpi-card" style="border-color: rgba(245, 158, 11, 0.4);">
+                                <div class="kpi-label">🕘 직전 마감 주기 RPD</div>
+                                <div class="kpi-value" id="kpiRpdPrevCycle">0<span class="kpi-unit">/ 500</span></div>
+                                <div class="kpi-sub" id="kpiRpdPrevSub">-</div>
+                            </div>
+                            <div class="kpi-card highlight-today">
+                                <div class="kpi-label">⚡ 현재 주기 RPD</div>
+                                <div class="kpi-value" id="kpiRpdCurCycle">0<span class="kpi-unit">/ 500</span></div>
+                                <div class="kpi-sub" id="kpiRpdCurSub">잔여 500회</div>
+                            </div>
+                            <div class="kpi-card">
+                                <div class="kpi-label">🏆 실측 일평균 / 최고 RPD</div>
+                                <div class="kpi-value" id="kpiRpdDailyAvg">0<span class="kpi-unit">회/일</span></div>
+                                <div class="kpi-sub" id="kpiRpdPeakSub">최고: -</div>
+                            </div>
+                        </div>
+                        <div id="rpdStatsScopeNote" style="font-size: 11px; color: var(--text-muted);">* 가짜 백필 시드(gemini-default) 및 분리 쿼터(Decisions API)는 제외됩니다.</div>
+                    </div>
+
                     <!-- 일별 추이 차트 섹션 -->
                     <div class="stats-section-card">
                         <div class="stats-section-header">
@@ -662,6 +703,7 @@
                                     <button type="button" class="btn btn-sm btn-outline" data-metric="count">문단 수</button>
                                     <button type="button" class="btn btn-sm btn-outline" data-metric="chars">글자 수</button>
                                     <button type="button" class="btn btn-sm btn-outline" data-metric="density">회차당 분량</button>
+                                    <button type="button" class="btn btn-sm btn-outline" data-metric="api_calls">API 호출 (RPD)</button>
                                 </div>
                                 <button type="button" class="btn btn-sm btn-primary" id="openTrendExpandedViewerBtn" title="그래프 심층 뷰어 (큰창 / 줌 / 주별·월별 집계 / CSV 내보내기)" style="display: inline-flex; align-items: center; gap: 4px; box-shadow: 0 0 10px rgba(79, 70, 229, 0.4);">
                                     <span class="material-icons" style="font-size: 15px;">open_in_full</span>
@@ -1285,6 +1327,7 @@
                         <button type="button" class="btn btn-sm btn-outline" data-metric="count">문단 수</button>
                         <button type="button" class="btn btn-sm btn-outline" data-metric="chars">글자 수</button>
                         <button type="button" class="btn btn-sm btn-outline" data-metric="density">회차당 분량</button>
+                        <button type="button" class="btn btn-sm btn-outline" data-metric="api_calls">API 호출 (RPD)</button>
                     </div>
                     <!-- 모드 선택 -->
                     <div class="btn-group" id="viewerModeButtons">
@@ -1575,7 +1618,7 @@
 
     <!-- <script type="module" src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.esm.js"></script> -->
     <script src="/static/admin-fx.js?v=3.3"></script>
-    <script type="module" src="/static/admin/admin-main.js?v=5.1"></script>
+    <script type="module" src="/static/admin/admin-main.js?v=5.2"></script>
     <script>
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', () => {

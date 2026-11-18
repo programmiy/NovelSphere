@@ -184,7 +184,7 @@ function updateStatistics(groupedData) {
             apiQuotaLabelEl.textContent = `API 쿼터 (${pct}%)`;
         }
         if (apiQuotaStatItem) {
-            apiQuotaStatItem.title = `오늘 Gemini API 쿼터 사용량: ${calls} / ${limit}회 (${pct}%)\n매일 오후 ${resetHour > 12 ? resetHour - 12 : resetHour}시(KST) 초기화`;
+            apiQuotaStatItem.title = `오늘 Gemini API 쿼터 사용량: ${calls} / ${limit}회 (${pct}%)\n매일 오후 ${resetHour > 12 ? resetHour - 12 : resetHour}시(KST) 초기화\n클릭하여 매일 RPD 이력 보기`;
             if (pct >= 90) {
                 apiQuotaStatItem.style.borderColor = 'rgba(239, 68, 68, 0.7)';
             } else if (pct >= 70) {
