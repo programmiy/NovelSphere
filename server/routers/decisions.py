@@ -58,6 +58,7 @@ class RunDecisionRequest(BaseModel):
     max_calls: int = Field(100, ge=1, le=10000, description="이번 작업 최대 API 호출 횟수")
     reserve_rpd: int = Field(500, ge=0, le=10000, description="보존할 일일 예비 RPD")
     auto_apply: bool = Field(False, description="고신뢰 판정 결과 자동 DB 반영 여부")
+    stop_at_reset: bool = Field(True, description="API 초기화 정각(오후 4/5시) 도달 시 자동 안전 중지 여부")
 
 
 class BatchApplyRequest(BaseModel):
@@ -483,6 +484,7 @@ def start_decisions_run(req: RunDecisionRequest):
         max_calls=effective_max,
         reserve_rpd=req.reserve_rpd,
         auto_apply=req.auto_apply,
+        stop_at_reset=req.stop_at_reset,
         total_items=effective_max,
         pass_task_id=True,
     )
@@ -494,11 +496,12 @@ def start_decisions_run(req: RunDecisionRequest):
         if req.module_key
         else "전체 모듈 효율 순위 자동 소진"
     )
+    reset_note = " (초기화 정각 자동 중지)" if req.stop_at_reset else ""
     return {
         "status": "started",
         "task_id": task_id,
         "effective_max_calls": effective_max,
-        "message": f"[{mode_label}] 최대 {effective_max} RPD 범위로 백그라운드 실행을 시작했습니다.",
+        "message": f"[{mode_label}] 최대 {effective_max} RPD 범위로 백그라운드 실행을 시작했습니다.{reset_note}",
     }
 
 

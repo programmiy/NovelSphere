@@ -2704,18 +2704,37 @@ STEP_RUNNERS = {
 }
 
 
+def _check_sweep_quota_stop(
+    q_info: Dict[str, Any],
+    initial_window_start_ts: int,
+    stop_at_reset: bool,
+    reserve_rpd: int,
+) -> Optional[str]:
+    """스윕 도중 API 초기화 정각 경계 통과 또는 예비 RPD 하한 도달 여부를 검사합니다."""
+    cur_win = int(q_info.get("window_start_ts") or 0)
+    if stop_at_reset and initial_window_start_ts and cur_win and cur_win != initial_window_start_ts:
+        rh = int(q_info.get("quota_reset_hour") or 16)
+        disp_h = rh if rh <= 12 else rh - 12
+        return f"quota_reset_reached (API 초기화 정각 오후 {disp_h}시 도달로 안전 중지)"
+    if int(q_info.get("remaining_rpd") or 0) <= reserve_rpd:
+        return f"reserve_rpd_reached (남은 RPD {q_info['remaining_rpd']} <= 보존 {reserve_rpd})"
+    return None
+
+
 def run_decisions_sweep_bg(
     *,
     module_key: Optional[str] = None,
     max_calls: int = 100,
     reserve_rpd: int = 500,
     auto_apply: bool = False,
+    stop_at_reset: bool = True,
     task_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     백그라운드 워커: 효율 순위 1위부터(또는 지정 모듈 1개만) 남는 RPD 예산 내에서 순차 소진합니다.
     안전 차단된 묶음은 1회 반분할 후에도 실패 시 대기에 거치하고 같은 작업 내 다음 묶음/대상으로 계속 넘어갑니다.
     모든 1차 대기열이 소진되면 기록된 '신뢰도 낮은 Clean' 항목들의 2차 정밀 재검사를 수행합니다.
+    stop_at_reset=True일 경우 실행 중 일일 쿼터 초기화 정각(오후 4/5시)을 넘기면 자동 안전 중지합니다.
     """
     calls_made = 0
     total_items = 0
@@ -2729,6 +2748,7 @@ def run_decisions_sweep_bg(
     recheck_exhausted = False
     skip_keys_by_module: Dict[str, Set[str]] = {k: set() for k in STEP_RUNNERS}
     skip_keys_by_module["__recheck__"] = set()
+    initial_window_start_ts = int(get_decision_quota_summary().get("window_start_ts") or 0)
 
     def _is_cancelled() -> bool:
         return bool(task_id and task_manager.is_cancelled(task_id))
@@ -2741,8 +2761,9 @@ def run_decisions_sweep_bg(
                 break
 
             q = get_decision_quota_summary()
-            if q["remaining_rpd"] <= reserve_rpd:
-                stop_reason = f"reserve_rpd_reached (남은 RPD {q['remaining_rpd']} <= 보존 {reserve_rpd})"
+            quota_stop = _check_sweep_quota_stop(q, initial_window_start_ts, stop_at_reset, reserve_rpd)
+            if quota_stop:
+                stop_reason = quota_stop
                 break
 
             if module_key:
@@ -2764,6 +2785,11 @@ def run_decisions_sweep_bg(
             if not ordered_keys:
                 # 1차 대기열 소진 완료 -> 저신뢰 Clean 2차 재검사(Pass 2) 수행
                 if not recheck_exhausted and not errored_modules:
+                    q_rc = get_decision_quota_summary()
+                    rc_quota_stop = _check_sweep_quota_stop(q_rc, initial_window_start_ts, stop_at_reset, reserve_rpd)
+                    if rc_quota_stop:
+                        stop_reason = rc_quota_stop
+                        break
                     if task_id:
                         task_manager.report_progress(
                             task_id=task_id,
@@ -2813,8 +2839,9 @@ def run_decisions_sweep_bg(
                     break
 
                 q_now = get_decision_quota_summary()
-                if q_now["remaining_rpd"] <= reserve_rpd:
-                    stop_reason = f"reserve_rpd_reached (남은 RPD {q_now['remaining_rpd']} <= 보존 {reserve_rpd})"
+                now_quota_stop = _check_sweep_quota_stop(q_now, initial_window_start_ts, stop_at_reset, reserve_rpd)
+                if now_quota_stop:
+                    stop_reason = now_quota_stop
                     break
 
                 runner = STEP_RUNNERS.get(mkey)

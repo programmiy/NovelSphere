@@ -1316,6 +1316,10 @@
                     <input type="checkbox" id="autoApplyCheck">
                     <span>고신뢰 판정 자동 DB 반영</span>
                 </label>
+                <label class="check-inline" title="체크 시 API 일일 초기화 정각(서머타임 16시 / 표준시 17시)이 지나면 다음 날 새 쿼터를 쓰지 않고 자동 중지합니다.">
+                    <input type="checkbox" id="stopAtResetCheck" checked>
+                    <span>초기화 정각 도달 시 자동 중지</span>
+                </label>
                 <div style="display:flex; gap:8px; margin-left:auto; flex-wrap:wrap;">
                     <button type="button" id="startSweepBtn" class="btn btn-primary" onclick="startRun(null)">
                         <span class="material-icons-round" style="font-size:18px;">play_arrow</span> 효율순 남는 RPD 실행
@@ -3380,6 +3384,8 @@
                     ? overrideCalls
                     : parseInt(document.getElementById('maxCallsInput').value || '100', 10);
                 const autoApply = document.getElementById('autoApplyCheck').checked;
+                const stopAtResetEl = document.getElementById('stopAtResetCheck');
+                const stopAtReset = stopAtResetEl ? stopAtResetEl.checked : true;
 
                 const data = await apiFetch('/api/decisions/run', {
                     method: 'POST',
@@ -3389,6 +3395,7 @@
                         max_calls: maxCalls,
                         reserve_rpd: reserveRpd,
                         auto_apply: autoApply,
+                        stop_at_reset: stopAtReset,
                     }),
                 });
                 wasSweepRunning = true;

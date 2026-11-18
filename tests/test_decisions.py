@@ -1727,3 +1727,69 @@ def test_web_inspector_illustrations_ruby_pids_and_apply_undo(monkeypatch, tmp_p
         assert row.original == "魔法まほうと剣つるぎの世界だ。"
 
 
+def test_auto_sweep_stops_on_quota_reset_boundary(monkeypatch):
+    Base.metadata.create_all(bind=sdb.engine)
+    _clear_decision_tables()
+    now = int(time.time())
+    monkeypatch.setattr("server.services.decision_client.settings.gemini_api_key", "test-key-123")
+
+    with sdb.SessionLocal() as db:
+        for i in range(4):
+            t = Translation(
+                url=f"https://kakuyomu.jp/works/reset_test/episodes/{i+1}",
+                pid="L1",
+                original=f"テスト文 {i}",
+                translated=f"테스트 문장 {i}",
+                timestamp=now,
+                updated_at=now,
+                folderName="스윕소설",
+                title=f"{i+1}화",
+            )
+            db.add(t)
+        db.commit()
+
+    def fake_post(url, json=None, headers=None, timeout=60):
+        qs = (json or {}).get("questions") or {}
+        answers = {k: {"type": "noul", "noul": 0.1, "confidence": 0.9} for k in qs}
+        return _FakeResp(200, {"answers": answers, "usage": {"promptTokenCount": 120, "candidatesTokenCount": 0}})
+
+    monkeypatch.setattr(
+        "server.services.decision_client.get_decision_session",
+        lambda: SimpleNamespace(post=fake_post),
+    )
+
+    call_counter = {"n": 0}
+
+    def fake_quota_summary():
+        call_counter["n"] += 1
+        # Initial check (1) + loop round 1 (2,3): previous quota window
+        # Subsequent checks (>=4): simulate crossing 16:00/17:00 reset into a new 10,000-RPD window
+        if call_counter["n"] <= 3:
+            return {"window_start_ts": 1000, "quota_reset_hour": 16, "remaining_rpd": 3000}
+        return {"window_start_ts": 87400, "quota_reset_hour": 16, "remaining_rpd": 10000}
+
+    monkeypatch.setattr("server.services.decision_modules.get_decision_quota_summary", fake_quota_summary)
+
+    res = dm.run_decisions_sweep_bg(
+        module_key="semantic_audit",
+        max_calls=10,
+        reserve_rpd=500,
+        auto_apply=False,
+        stop_at_reset=True,
+    )
+    assert res["calls_made"] == 1
+    assert "quota_reset_reached" in res["stop_reason"]
+
+    # When stop_at_reset=False, continues across the boundary to consume remaining episodes
+    call_counter["n"] = 0
+    res_cont = dm.run_decisions_sweep_bg(
+        module_key="semantic_audit",
+        max_calls=10,
+        reserve_rpd=500,
+        auto_apply=False,
+        stop_at_reset=False,
+    )
+    assert res_cont["calls_made"] == 3
+    assert res_cont["stop_reason"] == "all_queues_empty"
+
+
