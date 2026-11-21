@@ -647,7 +647,7 @@
         .card-stage {
             position: relative;
             width: 100%;
-            max-width: 960px;
+            max-width: 1080px;
         }
         .card-stack-back {
             position: absolute;
@@ -778,6 +778,7 @@
             padding: 4px 0;
             border-bottom: 1px solid rgba(148, 163, 184, 0.16);
             font-size: var(--reader-font-size);
+            line-height: 1.95;
             word-break: break-word;
             white-space: pre-wrap;
         }
@@ -798,32 +799,136 @@
             font-size: var(--reader-font-size);
         }
         .box-diff {
-            padding: 12px 16px;
+            padding: 14px 16px;
             background: var(--bg-soft);
             border: 1px dashed var(--border-bright);
             border-radius: 12px;
             font-size: var(--reader-font-size);
-            line-height: 1.8;
+            line-height: 1.85;
+            min-height: 54px;
+            word-break: break-word;
+        }
+        .box-hdtrans {
+            padding: 14px 16px;
+            background: var(--cyan-bg);
+            border: 1px solid var(--cyan-border);
+            border-radius: 12px;
+            font-size: var(--reader-font-size);
+            line-height: 1.85;
             word-break: break-word;
         }
         .edit-textarea {
             width: 100%;
             font-size: var(--reader-font-size);
-            line-height: 1.8;
-            padding: 13px 16px;
+            line-height: 1.85;
+            padding: 15px 18px;
             background: var(--bg-card);
             border: 2px solid var(--emerald);
             border-radius: 12px;
             color: var(--text-main);
             resize: vertical;
-            min-height: 86px;
+            min-height: 156px;
             font-family: 'Pretendard', sans-serif;
             box-shadow: 0 0 0 3px var(--emerald-bg);
+            box-sizing: border-box;
         }
         .edit-textarea:focus {
             outline: none;
             border-color: var(--cyan);
             box-shadow: 0 0 0 3px var(--cyan-bg);
+        }
+        .edit-field-label {
+            font-size: 13.5px;
+            font-weight: 800;
+            color: var(--emerald);
+            margin-bottom: 6px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        /* Web Traversal Panel (Alphabetical Work-based + Censored Library Exception) */
+        .web-traversal-panel {
+            background: var(--bg-soft);
+            border: 1px solid var(--border-bright);
+            border-radius: 14px;
+            padding: 14px 16px;
+            margin-bottom: 14px;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+        .web-last-book-btn {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            flex-wrap: wrap;
+            width: 100%;
+            text-align: left;
+            padding: 12px 15px;
+            border-radius: 12px;
+            border: 1.5px solid var(--emerald-border);
+            background: var(--bg-card);
+            color: var(--text-main);
+            cursor: pointer;
+            transition: all 0.14s ease;
+        }
+        .web-last-book-btn:hover:not(:disabled) {
+            border-color: var(--emerald);
+            box-shadow: 0 0 0 3px var(--emerald-bg);
+            transform: translateY(-1px);
+        }
+        .web-last-book-btn:disabled {
+            opacity: 0.55;
+            cursor: not-allowed;
+        }
+        .web-queue-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+            gap: 12px;
+        }
+        .web-queue-box {
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 12px 14px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .web-chip-list {
+            display: flex;
+            gap: 6px;
+            flex-wrap: wrap;
+            max-height: 150px;
+            overflow-y: auto;
+            padding: 4px 2px;
+        }
+        .web-book-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 4px 9px;
+            border-radius: 999px;
+            border: 1px solid var(--border-bright);
+            background: var(--bg-soft);
+            color: var(--text-main);
+            font-size: 11.5px;
+            font-weight: 600;
+            max-width: 100%;
+        }
+        .web-book-chip.censored {
+            border-color: var(--amber-border);
+            background: var(--amber-bg);
+        }
+        .web-book-chip-title {
+            max-width: 240px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
         }
 
         .orig-highlight {
@@ -945,7 +1050,7 @@
         }
         .modal-backdrop.open { display: flex; }
         .focus-popup-dialog {
-            width: min(1020px, 96vw);
+            width: min(1140px, 96vw);
             max-height: 92vh;
             background: var(--bg-panel);
             border: 1px solid var(--border-bright);
@@ -1211,6 +1316,51 @@
             from { opacity: 0; transform: translateY(18px) scale(0.92); }
             to { opacity: 1; transform: translateY(0) scale(1); }
         }
+
+        /* Publisher-style Top Ruby & Bouten Rendering */
+        .novel-ruby {
+            ruby-position: over;
+            ruby-align: center;
+            line-height: inherit;
+            font-style: normal;
+        }
+        .novel-ruby rp,
+        .novel-bouten rp {
+            display: none;
+        }
+        .novel-ruby rt {
+            font-family: 'Pretendard', 'Noto Sans KR', 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif;
+            font-size: max(0.70em, 11.5px);
+            font-weight: 700;
+            font-style: normal;
+            line-height: 1.15;
+            color: var(--cyan);
+            opacity: 1;
+            letter-spacing: 0.02em;
+            padding: 0 1px 1px;
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+            text-rendering: optimizeLegibility;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        .novel-bouten {
+            font-style: normal;
+            text-emphasis: filled dot;
+            -webkit-text-emphasis: filled dot;
+            text-emphasis-position: over;
+            -webkit-text-emphasis-position: over;
+        }
+        .ruby-insert-chip {
+            cursor: pointer;
+            padding: 5px 10px;
+            line-height: 1.85;
+            transition: transform 0.12s ease, box-shadow 0.12s ease;
+        }
+        .ruby-insert-chip:hover {
+            transform: translateY(-1px);
+            box-shadow: var(--shadow-sm);
+        }
     </style>
 </head>
 <body>
@@ -1338,22 +1488,26 @@
             </div>
         </section>
 
-        <!-- 3. Ranked Modules (7 Core + 3 Web) -->
+        <!-- 3. Ranked Modules (8 Core + 3 Web) -->
         <section class="panel">
             <div class="panel-header">
                 <div class="panel-title">
                     <span class="material-icons-round" style="color:var(--indigo);">leaderboard</span>
-                    적용 포인트(1~4번) 효율 순위 보드 &amp; 원문 웹 진단 모듈
+                    적용 포인트 효율 순위 보드 &amp; 원문 웹 · 괄호/루비 전수 진단 모듈
                     <span class="pill pill-purple">대기 물량 × ROI 실시간 자동 정렬</span>
                 </div>
                 <span class="metric-sub">1차 대기열이 모두 소진되면 저신뢰 Clean 항목의 2차 정밀 재검사가 자동 이어집니다.</span>
             </div>
             <div id="modulesGrid" class="modules-grid"></div>
             <div style="margin-top:16px; padding-top:14px; border-top:1px dashed var(--border-bright);">
-                <div class="panel-title" style="font-size:14px; margin-bottom:10px;">
-                    <span class="material-icons-round" style="color:var(--emerald); font-size:18px;">language</span>
-                    원문 웹페이지 방문 특화 모듈 (삽화 찾기 · 루비 PID · DOM 경계)
+                <div class="panel-header" style="margin-bottom:10px;">
+                    <div class="panel-title" style="font-size:14.5px;">
+                        <span class="material-icons-round" style="color:var(--emerald); font-size:19px;">language</span>
+                        원문 웹페이지 방문 특화 모듈 (삽화 찾기 · 루비 PID · DOM 경계)
+                        <span class="pill pill-amber">🛡️ 검열서재 예외 포함 · 가나다순 작품 순회</span>
+                    </div>
                 </div>
+                <div id="webTraversalPanel"></div>
                 <div id="webModulesGrid" class="modules-grid"></div>
             </div>
         </section>
@@ -1888,6 +2042,30 @@
 
         // Current per-item draft edit state (keyed by eval.id)
         const itemDrafts = new Map();
+        const semanticSegIdxMap = new Map();
+        const semanticShowAllMap = new Map();
+        const webPageSegIdxMap = new Map();
+        const webPageShowAllMap = new Map();
+        const hdtransDraftInflightIds = new Set();
+        const hdtransDraftCheckedIds = new Set();
+        const triageUserEditedIds = new Set();
+        let hdtransAutoFillDraft = localStorage.getItem('decisions_hdtrans_autofill') === 'true';
+        let latestWebTraversal = null;
+        let webBookCountPref = Math.max(1, parseInt(localStorage.getItem('decisions_web_book_count') || '5', 10) || 5);
+        let webEpisodesPerBookPref = parseInt(localStorage.getItem('decisions_web_eps_per_book') || '0', 10);
+        if (Number.isNaN(webEpisodesPerBookPref) || webEpisodesPerBookPref < 0) webEpisodesPerBookPref = 0;
+        let webTraversalModulePref = localStorage.getItem('decisions_web_traversal_mod') || '';
+
+        function autoResizeEditTextarea(ta) {
+            if (!ta) return;
+            ta.style.height = 'auto';
+            const targetH = Math.min(460, Math.max(156, ta.scrollHeight + 10));
+            ta.style.height = `${targetH}px`;
+        }
+
+        function autoResizeAllEditTextareas() {
+            document.querySelectorAll('.edit-textarea').forEach(ta => autoResizeEditTextarea(ta));
+        }
 
         /* =========================================================
            Theme & Typography (#11)
@@ -2076,8 +2254,193 @@
         }
 
         /* =========================================================
-           Text Diff & Paragraph Segmentation Helpers (#3)
+           Publisher Top-Ruby, Text Diff & Paragraph Segmentation
            ========================================================= */
+        const _BOUTEN_PURE_RE = /^\s*[・·•丶﹅][・·•丶﹅\s]*$/;
+
+        function _splitGroupedBoutenBase(base, dotCount) {
+            const chars = Array.from(base);
+            if (chars.length <= dotCount || (/[가-힣]/.test(base) && chars.length <= dotCount + 1)) {
+                return { prefix: '', emph: base };
+            }
+            return {
+                prefix: chars.slice(0, chars.length - dotCount).join(''),
+                emph: chars.slice(chars.length - dotCount).join(''),
+            };
+        }
+
+        function _toCharBoutenMarkup(text) {
+            return Array.from(String(text || '')).map(ch => (/\s/.test(ch) ? ch : `${ch}(・)`)).join('');
+        }
+
+        const _NON_COMPOUND_W1_SET = new Set([
+            '그런','이런','저런','어떤','모든','다른','같은','작은','많은','적은','높은','낮은','깊은','넓은','짧은','빠른','느린','나쁜','좋은','싫은',
+            '크게','작게','다시','이미','아직','모두','함께','같이','매우','아주','너무','가장','제일','특히','물론','설마','혹시','과연','역시','결국',
+            '마침','방금','지금','오늘','내일','어제','여기','거기','저기','어디','누구','무엇','우리','너희','그들','자신','서로','혼자','위해','인해',
+            '통해','대해','향해','위한','대한','향한','따른','관한','의한','닮은','내겐','이건','그건','저건','나의','너의','그의','년의','명의',
+            '나도','너도','그도','이도','말도','힘도','몸도','눈도','손도'
+        ]);
+        const _NON_COMPOUND_W1_END_RE = /[은는이가을를에만과와로면며고서해겐건게른운인던할한될된진신본쓴간온선힌린친긴]$/;
+
+        function _isLikelyNonRubyAnglePrefix(base) {
+            if (!base) return true;
+            const clean = String(base).trim();
+            if (!clean) return true;
+            if (/^(?:【[^【】]+】|\[[^\[\]]+\]|『[^『』]+』)$/.test(clean)) {
+                return clean.length > 32;
+            }
+            if (clean.length > 16) return true;
+            return /(?:에서의|에게서|으로부터|로부터|한테서|까지도|까지는|부터는|이라고|이라는|라며|라고)$/.test(clean);
+        }
+
+        function convertKoParenToRubyPipe(text) {
+            const src = String(text || '');
+            if (!src || (!src.includes('(') && !src.includes('（'))) return src;
+            const pipeRe = /[|｜](?:【[^|｜《》【】\r\n]{1,40}?】?|\[[^|｜《》\[\]\r\n]{1,40}?\]?|『[^|｜《》『』\r\n]{1,40}?』?|「[^|｜《》「」\r\n]{1,40}?」?|[〈＜<][^|｜《》〈〉＜＞<>\r\n]{1,40}?[〉＞>]?|[（(][^|｜《》（）()\r\n]{1,40}?[）)]?|[^|｜《》\[\]【】「」『』()\r\n]{1,40}?)[ \t]*《[^《》\r\n]{1,60}》/g;
+            const bracketInnerRe = /([【\[『])([가-힣a-zA-Z0-9_\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ][가-힣a-zA-Z0-9_\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ・· \t]{0,30}?)[ \t]*[（(](?!\s*[・·•丶﹅]+\s*[）)])([^）)\r\n]{1,40})[）)]([】\]』])/g;
+            const wordCore = '[가-힣a-zA-Z0-9_\\uFF10-\\uFF19\\uFF21-\\uFF3A\\uFF41-\\uFF5A\\u3040-\\u309F\\u30A0-\\u30FF\\u4E00-\\u9FFF\\u3400-\\u4DBF々ヶヵ]+(?:[・·][가-힣a-zA-Z0-9_\\uFF10-\\uFF19\\uFF21-\\uFF3A\\uFF41-\\uFF5A\\u3040-\\u309F\\u30A0-\\u30FF\\u4E00-\\u9FFF\\u3400-\\u4DBF々ヶヵ]+)*';
+            const attachedRe = new RegExp(
+                `(?:([가-힣]{1,10})([ \\t]+))?(【[^|｜《》【】()\\r\\n]{1,30}】|\\[[^|｜《》\\[\\]()\\r\\n]{1,30}\\]|『[^|｜《》『』()\\r\\n]{1,30}』|${wordCore})[（(](?!\\s*[・·•丶﹅]+\\s*[）)])([^）)\\r\\n]{1,40})[）)]`,
+                'g'
+            );
+            const convertSegment = (seg) => {
+                const s1 = seg.replace(bracketInnerRe, (m, ob, body, inside, cb) => {
+                    const cleanIn = inside.trim();
+                    const cleanBody = body.trim();
+                    if (!cleanIn || !cleanBody || /^\d+$/.test(cleanIn)) return m;
+                    return `${ob}｜${cleanBody}《${cleanIn}》${cb}`;
+                });
+                return s1.replace(attachedRe, (m, prefix, sp, core, inside) => {
+                    const cleanIn = inside.trim();
+                    if (!cleanIn || /^\d+$/.test(cleanIn)) return m;
+                    if (prefix) {
+                        const isBracketCore = /^[【\[『]/.test(core);
+                        const isPossessive = !isBracketCore && prefix.endsWith('의');
+                        const isCompound = !isBracketCore
+                            && prefix.length === 2
+                            && !_NON_COMPOUND_W1_SET.has(prefix)
+                            && !_NON_COMPOUND_W1_END_RE.test(prefix)
+                            && /^[가-힣・·]{1,12}$/.test(core);
+                        if (isPossessive || isCompound) {
+                            return `｜${prefix}${sp}${core}《${cleanIn}》`;
+                        }
+                        return `${prefix}${sp}｜${core}《${cleanIn}》`;
+                    }
+                    return `｜${core}《${cleanIn}》`;
+                });
+            };
+            let out = '';
+            let last = 0;
+            let m;
+            while ((m = pipeRe.exec(src)) !== null) {
+                out += convertSegment(src.slice(last, m.index));
+                out += m[0];
+                last = pipeRe.lastIndex;
+            }
+            out += convertSegment(src.slice(last));
+            return out;
+        }
+
+        function renderNovelRubyHtml(text) {
+            if (text === null || text === undefined) return '';
+            const str = String(text);
+            if (!str) return '';
+            if (!/[・·•丶﹅《（(<]/.test(str)) {
+                return escapeHtml(str);
+            }
+
+            const combinedRegex = /((?:[^\s(（]\s*[（(][・·•丶﹅][）)]\s*)+)|(?:((?:【[^|｜《》【】\r\n]{1,20}】|\[[^|｜《》\[\]\r\n]{1,20}\]|『[^|｜《》『』\r\n]{1,20}』|[가-힣a-zA-Z0-9_\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ・·]{1,20}))([（(][・·•丶﹅]{2,20}[）)]))|(?:[|｜]((?:【[^|｜《》【】\r\n]{1,40}?】?|\[[^|｜《》\[\]\r\n]{1,40}?\]?|『[^|｜《》『』\r\n]{1,40}?』?|「[^|｜《》「」\r\n]{1,40}?」?|[〈＜<][^|｜《》〈〉＜＞<>\r\n]{1,40}?[〉＞>]?|[（(][^|｜《》（）()\r\n]{1,40}?[）)]?|[^|｜《》\[\]【】「」『』()\r\n]{1,40}?))[ \t]*《([^《》\r\n]+)》)|(?:((?:【[^|｜《》【】\r\n]{1,30}】|\[[^|｜《》\[\]\r\n]{1,30}\]|『[^|｜《》『』\r\n]{1,30}』|(?:[가-힣]{1,10}의[ \t]+)?[가-힣a-zA-Z0-9_\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ]+(?:[・·][가-힣a-zA-Z0-9_\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ]+)*))《([^《》\r\n]+)》)|(?:((?:【[\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ\u3040-\u309F\u30A0-\u30FFー・]{1,20}】|『[\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ\u3040-\u309F\u30A0-\u30FFー・]{1,20}』|[\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ]{1,10}(?:[の・][\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ]{1,10})*))([（(])([\u3040-\u309F\u30A0-\u30FFー・]{1,24})([）)]))|(?:<ruby[^>]*>\s*(?:<rb[^>]*>)?([^<]+?)(?:<\/rb>)?\s*(?:<rp[^>]*>[^<]*<\/rp>\s*)?<rt[^>]*>([^<]+?)<\/rt>\s*(?:<rp[^>]*>[^<]*<\/rp>\s*)?<\/ruby>)/gi;
+            const boutenCharRegex = /([^\s(（])\s*([（(][・·•丶﹅][）)])(\s*)/g;
+
+            let result = '';
+            let lastIndex = 0;
+            let match;
+
+            while ((match = combinedRegex.exec(str)) !== null) {
+                if (match.index > lastIndex) {
+                    result += escapeHtml(str.substring(lastIndex, match.index));
+                }
+
+                if (match[1]) {
+                    const boutenBlock = match[1];
+                    let bMatch;
+                    boutenCharRegex.lastIndex = 0;
+                    while ((bMatch = boutenCharRegex.exec(boutenBlock)) !== null) {
+                        const char = bMatch[1];
+                        const parenDot = bMatch[2];
+                        const trailingSpace = bMatch[3] || '';
+                        result += `<span class="novel-bouten">${escapeHtml(char)}<rp>${escapeHtml(parenDot)}</rp></span>${escapeHtml(trailingSpace)}`;
+                    }
+                } else if (match[2] && match[3]) {
+                    const dotCount = Array.from(match[3]).length - 2;
+                    const { prefix, emph } = _splitGroupedBoutenBase(match[2], dotCount);
+                    result += `${escapeHtml(prefix)}<span class="novel-bouten">${escapeHtml(emph)}<rp>${escapeHtml(match[3])}</rp></span>`;
+                } else if (match[4] && match[5]) {
+                    const base = match[4].trim();
+                    const rt = match[5].trim();
+                    if (_BOUTEN_PURE_RE.test(match[5])) {
+                        result += `<span class="novel-bouten"><rp>｜</rp>${escapeHtml(base)}<rp>《${escapeHtml(rt)}》</rp></span>`;
+                    } else {
+                        result += `<ruby class="novel-ruby"><rp>｜</rp>${escapeHtml(base)}<rp>《</rp><rt>${escapeHtml(rt)}</rt><rp>》</rp></ruby>`;
+                    }
+                } else if (match[6] && match[7]) {
+                    if (_BOUTEN_PURE_RE.test(match[7])) {
+                        result += `<span class="novel-bouten">${escapeHtml(match[6])}<rp>《${escapeHtml(match[7])}》</rp></span>`;
+                    } else if (_isLikelyNonRubyAnglePrefix(match[6])) {
+                        result += escapeHtml(match[0]);
+                    } else {
+                        result += `<ruby class="novel-ruby">${escapeHtml(match[6])}<rp>《</rp><rt>${escapeHtml(match[7])}</rt><rp>》</rp></ruby>`;
+                    }
+                } else if (match[8] && match[10]) {
+                    if (!/[\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ]/.test(match[8]) || !/[\u3040-\u309F\u30A0-\u30FF]/.test(match[10])) {
+                        result += escapeHtml(match[0]);
+                    } else {
+                        result += `<ruby class="novel-ruby">${escapeHtml(match[8])}<rp>${escapeHtml(match[9])}</rp><rt>${escapeHtml(match[10])}</rt><rp>${escapeHtml(match[11])}</rp></ruby>`;
+                    }
+                } else if (match[12] && match[13]) {
+                    const base = match[12].trim();
+                    const rt = match[13].trim();
+                    if (_BOUTEN_PURE_RE.test(match[13])) {
+                        result += `<span class="novel-bouten"><rp>｜</rp>${escapeHtml(base)}<rp>《${escapeHtml(rt)}》</rp></span>`;
+                    } else {
+                        result += `<ruby class="novel-ruby"><rp>｜</rp>${escapeHtml(base)}<rp>《</rp><rt>${escapeHtml(rt)}</rt><rp>》</rp></ruby>`;
+                    }
+                }
+
+                lastIndex = combinedRegex.lastIndex;
+            }
+
+            if (lastIndex < str.length) {
+                result += escapeHtml(str.substring(lastIndex));
+            }
+
+            return result;
+        }
+
+        function convertRubyMetaToPipeFormat(text, rubies = []) {
+            let out = String(text || '');
+            if (!out || !Array.isArray(rubies) || !rubies.length) return out;
+            for (const r of rubies) {
+                if (!r || !r.base || !r.rt) continue;
+                const base = String(r.base);
+                const rt = String(r.rt);
+                const formatted = String(r.formatted || `${base}(${rt})`);
+                const pipeForm = `|${base}《${rt}》`;
+                if (out.includes(formatted) && !out.includes(pipeForm)) {
+                    out = out.split(formatted).join(pipeForm);
+                }
+                const fwFormatted = `${base}（${rt}）`;
+                if (out.includes(fwFormatted) && !out.includes(pipeForm)) {
+                    out = out.split(fwFormatted).join(pipeForm);
+                }
+            }
+            return out;
+        }
+
+        function renderOriginalWithRubyMeta(text, rubies = []) {
+            return renderNovelRubyHtml(convertRubyMetaToPipeFormat(text, rubies));
+        }
+
         function computeWordDiffHtml(beforeStr, afterStr) {
             const a = String(beforeStr || '');
             const b = String(afterStr || '');
@@ -2095,26 +2458,30 @@
                 endA--;
                 endB--;
             }
-            const prefix = escapeHtml(tokA.slice(0, start).join(''));
+            const prefix = renderNovelRubyHtml(tokA.slice(0, start).join(''));
             const midDel = tokA.slice(start, endA + 1).join('');
             const midIns = tokB.slice(start, endB + 1).join('');
-            const suffix = escapeHtml(tokA.slice(endA + 1).join(''));
-            return `${prefix}${midDel ? `<span class="diff-del">${escapeHtml(midDel)}</span>` : ''}${midIns ? `<span class="diff-ins">${escapeHtml(midIns)}</span>` : ''}${suffix}`;
+            const suffix = renderNovelRubyHtml(tokA.slice(endA + 1).join(''));
+            return `${prefix}${midDel ? `<span class="diff-del">${renderNovelRubyHtml(midDel)}</span>` : ''}${midIns ? `<span class="diff-ins">${renderNovelRubyHtml(midIns)}</span>` : ''}${suffix}`;
         }
 
         function highlightKeywordsHtml(text, keywords = []) {
-            let html = escapeHtml(text || '');
-            const cleanKeys = (keywords || []).filter(k => k && String(k).trim().length > 0);
-            for (const kw of cleanKeys) {
-                const escKw = escapeHtml(kw);
-                if (!escKw) continue;
-                html = html.split(escKw).join(`<span class="orig-highlight">${escKw}</span>`);
-            }
-            return html;
+            const html = renderNovelRubyHtml(text || '');
+            const cleanKeys = (keywords || []).map(k => escapeHtml(String(k || '').trim())).filter(Boolean);
+            if (!cleanKeys.length) return html;
+            return html.replace(/(<[^>]+>)|([^<]+)/g, (m, tag, textPart) => {
+                if (tag) return tag;
+                let out = textPart;
+                for (const escKw of cleanKeys) {
+                    out = out.split(escKw).join(`<span class="orig-highlight">${escKw}</span>`);
+                }
+                return out;
+            });
         }
 
-        function renderSegmentedParagraphs(text, keywords = []) {
-            const rawLines = String(text || '').split(/\r?\n/).filter((line, i, arr) => line.trim() !== '' || arr.length === 1);
+        function renderSegmentedParagraphs(text, keywords = [], rubies = []) {
+            const normalized = convertRubyMetaToPipeFormat(text || '', rubies);
+            const rawLines = String(normalized).split(/\r?\n/).filter((line, i, arr) => line.trim() !== '' || arr.length === 1);
             if (!rawLines.length) return '<p class="para-line" style="color:var(--text-muted);">(내용 없음)</p>';
             return rawLines.map((line, idx) => `
                 <p class="para-line">${rawLines.length > 1 ? `<span class="pill pill-muted mono" style="font-size:10px; padding:1px 6px; margin-right:6px;">#${idx + 1}</span>` : ''}${highlightKeywordsHtml(line, keywords)}</p>
@@ -2151,11 +2518,385 @@
                 });
             }
 
+            // Tab 2 원문 웹페이지 방문 진단 드롭다운: 가나다순 전체 작품(검열 서재 예외 포함)
             const webFolderSel = document.getElementById('webInspectFolderSelect');
-            if (webFolderSel && webFolderSel.options.length <= 1 && (overview.normal_books || []).length) {
-                overview.normal_books.forEach(book => {
-                    webFolderSel.add(new Option(book, book));
+            const allWebBooks = (overview.web_traversal && overview.web_traversal.all_books) || [];
+            if (webFolderSel) {
+                const curVal = webFolderSel.value;
+                if (allWebBooks.length) {
+                    webFolderSel.innerHTML = '';
+                    webFolderSel.add(new Option('직접 URL 입력 사용', ''));
+                    allWebBooks.forEach(b => {
+                        const prefix = b.is_censored ? '[검열] ' : '';
+                        const label = `#${b.index} ${prefix}${b.folder_name} (${b.episode_count}화)`;
+                        webFolderSel.add(new Option(label, b.folder_name, false, b.folder_name === curVal));
+                    });
+                } else if (webFolderSel.options.length <= 1 && (overview.normal_books || []).length) {
+                    overview.normal_books.forEach(book => {
+                        webFolderSel.add(new Option(book, book));
+                    });
+                }
+            }
+        }
+
+        /* =========================================================
+           Web Traversal Panel (Alphabetical Work-based + Censored Library Exception)
+           ========================================================= */
+        function onWebBookCountChanged(val) {
+            const n = Math.max(0, parseInt(val || '0', 10) || 0);
+            webBookCountPref = n;
+            localStorage.setItem('decisions_web_book_count', String(n));
+            const labelEl = document.getElementById('webRunNextCountLabel');
+            if (labelEl) labelEl.textContent = n > 0 ? `${n}작품` : '잔여 전체';
+            if (latestOverview) {
+                renderModuleCardsList(latestOverview.web_modules, latestOverview.quota, latestOverview.evaluation_summary, 'webModulesGrid');
+            }
+        }
+
+        function setWebBookCountQuick(n) {
+            const inp = document.getElementById('webBookCountInput');
+            if (inp) inp.value = String(n);
+            onWebBookCountChanged(n);
+        }
+
+        function onWebEpisodesPerBookChanged(val) {
+            const n = Math.max(0, parseInt(val || '0', 10) || 0);
+            webEpisodesPerBookPref = n;
+            localStorage.setItem('decisions_web_eps_per_book', String(n));
+        }
+
+        function onWebTraversalModuleChanged(val) {
+            webTraversalModulePref = val || '';
+            localStorage.setItem('decisions_web_traversal_mod', webTraversalModulePref);
+        }
+
+        const _webBookKeyStore = new Map();
+        let _webBookKeySeq = 0;
+        function regWebBookKey(bookName) {
+            const k = `wb_${++_webBookKeySeq}`;
+            _webBookKeyStore.set(k, String(bookName || ''));
+            return k;
+        }
+
+        function renderWebTraversalPanel(wt) {
+            const panel = document.getElementById('webTraversalPanel');
+            if (!panel) return;
+            _webBookKeyStore.clear();
+            _webBookKeySeq = 0;
+            latestWebTraversal = wt || latestWebTraversal;
+            if (!latestWebTraversal) {
+                panel.innerHTML = '';
+                return;
+            }
+            const t = latestWebTraversal;
+            const totalBooks = t.total_books || 0;
+            const normalCnt = t.normal_book_count || 0;
+            const censoredCnt = t.censored_book_count || 0;
+            const totalEps = t.total_episodes || 0;
+            const lastBook = t.last_book || '';
+            const lastIdx = t.last_book_index;
+            const nextBook = t.next_book || '';
+            const nextIdx = t.next_book_index;
+            const remAfter = t.remaining_after_last || 0;
+            const newBooks = t.newly_added_books || [];
+            const queuedBooks = t.queued_books || [];
+            const allBooks = t.all_books || [];
+            const isRunning = !!(latestOverview && latestOverview.active_task && latestOverview.active_task.running);
+
+            const countLabel = webBookCountPref > 0 ? `${webBookCountPref}작품` : '잔여 전체';
+            const lastBookHeading = lastBook
+                ? `마지막으로 한 작품 (#${lastIdx || '-'}/${totalBooks}): ${escapeHtml(lastBook)}`
+                : '마지막으로 한 작품 미지정 (클릭 시 1번 작품부터 가나다순 수행)';
+            const nextHint = nextBook
+                ? `클릭 시 다음 가나다순 [#${nextIdx || 1} ${escapeHtml(nextBook)}]부터 설정된 작품 수만큼 바로 순회 · 끝까지 잔여 ${remAfter}작품`
+                : '순회할 작품이 없습니다.';
+
+            const newChipsHtml = newBooks.length
+                ? newBooks.map(b => {
+                    const ck = regWebBookKey(b.folder_name);
+                    return `
+                        <span class="web-book-chip ${b.is_censored ? 'censored' : ''}" title="${escapeHtml(b.folder_name)} (${b.episode_count}화)">
+                            <span class="mono" style="opacity:0.75;">#${b.index}</span>
+                            ${b.is_censored ? '<span style="color:var(--amber); font-weight:800;">[검열]</span>' : '<span style="color:var(--cyan); font-weight:800;">[신작]</span>'}
+                            <span class="web-book-chip-title">${escapeHtml(b.folder_name)}</span>
+                            <span class="mono" style="color:var(--text-muted);">${b.episode_count}화</span>
+                            <button type="button" class="btn btn-xs" style="padding:1px 6px; font-size:10.5px;" onclick="queueSingleNewWebBook('${ck}')">+대기</button>
+                        </span>
+                    `;
+                }).join('')
+                : '<span class="metric-sub">새로 추가된 미등록 작품이 없습니다. (새 소설이 DB에 추가되면 자동 표시됩니다)</span>';
+
+            const queueChipsHtml = queuedBooks.length
+                ? queuedBooks.map(b => {
+                    const ck = regWebBookKey(b.folder_name);
+                    return `
+                        <span class="web-book-chip ${b.is_censored ? 'censored' : ''}" title="${escapeHtml(b.folder_name)} (${b.episode_count}화)">
+                            <span class="mono" style="opacity:0.75;">#${b.index}</span>
+                            ${b.is_censored ? '<span style="color:var(--amber); font-weight:800;">[검열]</span>' : ''}
+                            <span class="web-book-chip-title">${escapeHtml(b.folder_name)}</span>
+                            <span class="mono" style="color:var(--text-muted);">${b.episode_count}화</span>
+                            <button type="button" class="chip-remove-x" title="대기열에서 제거" onclick="removeWebQueueBook('${ck}')">&times;</button>
+                        </span>
+                    `;
+                }).join('')
+                : '<span class="metric-sub">전용 대기열이 비어 있습니다. 왼쪽에서 새로 추가된 작품만 대기에 넣을 수 있습니다.</span>';
+
+            const cursorOptionsHtml = [
+                `<option value="">(처음부터 순회 — 기준 작품 초기화)</option>`,
+                ...allBooks.map(b => {
+                    const sel = b.folder_name === lastBook ? 'selected' : '';
+                    const prefix = b.is_censored ? '[검열] ' : '';
+                    return `<option value="${escapeHtml(b.folder_name)}" ${sel}>#${b.index} ${prefix}${escapeHtml(b.folder_name)} (${b.episode_count}화)</option>`;
+                }),
+            ].join('');
+
+            panel.innerHTML = `
+                <div class="web-traversal-panel">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                            <span class="pill pill-emerald mono">📚 전체 ${totalBooks.toLocaleString()}작품 (일반 ${normalCnt} + 🛡️ 검열서재 ${censoredCnt})</span>
+                            <span class="pill pill-muted mono">총 ${totalEps.toLocaleString()}화</span>
+                            ${newBooks.length > 0 ? `<span class="pill pill-amber">🆕 신규 ${newBooks.length}작품</span>` : ''}
+                            ${queuedBooks.length > 0 ? `<span class="pill pill-purple">📋 전용 대기열 ${queuedBooks.length}작품</span>` : ''}
+                        </div>
+                        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                            <select id="webLastBookSelect" class="select" style="max-width:300px; padding:5px 9px; font-size:12px;" title="마지막으로 완료한 기준 작품 변경">
+                                ${cursorOptionsHtml}
+                            </select>
+                            <button type="button" class="btn btn-xs" onclick="applySelectedWebLastBook()">📍 기준 작품 변경</button>
+                        </div>
+                    </div>
+
+                    <button type="button" class="web-last-book-btn" ${isRunning || totalBooks === 0 ? 'disabled' : ''}
+                        onclick="runWebTraversal('from_last')"
+                        title="클릭 시 마지막으로 한 작품의 다음 가나다순 작품부터 설정한 작품 개수만큼 바로 순회합니다">
+                        <div style="min-width:0; flex:1;">
+                            <div style="font-size:13.5px; font-weight:800; color:var(--text-main); word-break:break-word;">
+                                📍 ${lastBookHeading}
+                            </div>
+                            <div style="font-size:12px; color:var(--emerald); font-weight:700; margin-top:3px;">
+                                ▶ ${nextHint}
+                            </div>
+                        </div>
+                        <span class="btn btn-sm btn-emerald" style="pointer-events:none; flex-shrink:0;">
+                            <span class="material-icons-round" style="font-size:16px;">play_arrow</span>
+                            다음 가나다순 <span id="webRunNextCountLabel">${countLabel}</span> 실행
+                        </span>
+                    </button>
+
+                    <div class="sweep-controls" style="gap:10px;">
+                        <div class="field">
+                            <label for="webBookCountInput">순회할 작품 개수 (0=잔여 전체)</label>
+                            <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
+                                <input type="number" id="webBookCountInput" class="input input-num mono" style="width:86px; padding:6px 9px;"
+                                    value="${webBookCountPref}" min="0" max="1000" onchange="onWebBookCountChanged(this.value)" oninput="onWebBookCountChanged(this.value)">
+                                <button type="button" class="btn btn-xs" onclick="setWebBookCountQuick(1)">1작품</button>
+                                <button type="button" class="btn btn-xs" onclick="setWebBookCountQuick(3)">3작품</button>
+                                <button type="button" class="btn btn-xs" onclick="setWebBookCountQuick(5)">5작품</button>
+                                <button type="button" class="btn btn-xs" onclick="setWebBookCountQuick(10)">10작품</button>
+                                <button type="button" class="btn btn-xs" onclick="setWebBookCountQuick(0)">잔여 전체</button>
+                            </div>
+                        </div>
+                        <div class="field">
+                            <label for="webEpisodesPerBookSelect">작품당 방문 회차 범위</label>
+                            <select id="webEpisodesPerBookSelect" class="select" style="padding:6px 10px; font-size:12.5px;" onchange="onWebEpisodesPerBookChanged(this.value)">
+                                <option value="0" ${webEpisodesPerBookPref === 0 ? 'selected' : ''}>미방문 전체 회차 (작품 완전 스캔)</option>
+                                <option value="1" ${webEpisodesPerBookPref === 1 ? 'selected' : ''}>작품당 최신 1화 (빠른 점검)</option>
+                                <option value="5" ${webEpisodesPerBookPref === 5 ? 'selected' : ''}>작품당 최신 5화</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="webTraversalModuleSelect">순회 대상 모듈</label>
+                            <select id="webTraversalModuleSelect" class="select" style="padding:6px 10px; font-size:12.5px;" onchange="onWebTraversalModuleChanged(this.value)">
+                                <option value="" ${webTraversalModulePref === '' ? 'selected' : ''}>🌐 3종 통합 (삽화+루비+DOM 1회 방문)</option>
+                                <option value="web_ruby_audit" ${webTraversalModulePref === 'web_ruby_audit' ? 'selected' : ''}>🉐 원문 루비(PID) 검수만</option>
+                                <option value="web_illustration_scan" ${webTraversalModulePref === 'web_illustration_scan' ? 'selected' : ''}>🖼️ 원문 내장 삽화 발굴만</option>
+                                <option value="web_page_audit" ${webTraversalModulePref === 'web_page_audit' ? 'selected' : ''}>🔍 강세점·개정·DOM 경계만 (API 0회)</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="web-queue-grid">
+                        <div class="web-queue-box">
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                                <strong style="font-size:13px;">🆕 새로 추가된 작품 (${newBooks.length}작품)</strong>
+                                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                    <button type="button" class="btn btn-xs btn-primary" ${newBooks.length === 0 ? 'disabled' : ''} onclick="queueNewWebBooks()">
+                                        📥 새로 추가된 작품만 대기에 넣기 (${newBooks.length})
+                                    </button>
+                                    <button type="button" class="btn btn-xs" ${newBooks.length === 0 ? 'disabled' : ''} onclick="ackNewWebBooks()" title="대기열에 넣지 않고 신규 표시만 지웁니다">
+                                        ✓ 확인 비우기
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="web-chip-list">${newChipsHtml}</div>
+                        </div>
+
+                        <div class="web-queue-box">
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                                <strong style="font-size:13px;">📋 신규 작품 전용 대기열 (${queuedBooks.length}작품)</strong>
+                                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                    <button type="button" class="btn btn-xs btn-emerald" ${isRunning || queuedBooks.length === 0 ? 'disabled' : ''} onclick="runWebTraversal('queue_only')"
+                                        title="대기열에 담긴 작품들만 가나다순 순회합니다 (기존 마지막 작품 커서는 유지됩니다)">
+                                        ▶ 대기열만 실행 (${queuedBooks.length})
+                                    </button>
+                                    <button type="button" class="btn btn-xs btn-danger" ${queuedBooks.length === 0 ? 'disabled' : ''} onclick="clearWebQueue()">
+                                        🗑️ 비우기
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="web-chip-list">${queueChipsHtml}</div>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        async function queueNewWebBooks() {
+            try {
+                const res = await apiFetch('/api/decisions/web_traversal/queue_new', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({}),
                 });
+                showToast(`📥 ${res.message || '신규 작품을 대기열에 등록했습니다.'}`);
+                if (res.web_traversal) {
+                    if (latestOverview) latestOverview.web_traversal = res.web_traversal;
+                    renderWebTraversalPanel(res.web_traversal);
+                    if (latestOverview) renderModuleCardsList(latestOverview.web_modules, latestOverview.quota, latestOverview.evaluation_summary, 'webModulesGrid');
+                }
+            } catch (e) {
+                showToast(`대기열 등록 실패: ${e.message}`, true);
+            }
+        }
+
+        async function queueSingleNewWebBook(copyKey) {
+            const fname = _webBookKeyStore.get(copyKey) || '';
+            if (!fname) return;
+            try {
+                const res = await apiFetch('/api/decisions/web_traversal/queue_new', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ books: [fname] }),
+                });
+                showToast(`📥 '${fname}' 대기열에 추가됨`);
+                if (res.web_traversal) {
+                    if (latestOverview) latestOverview.web_traversal = res.web_traversal;
+                    renderWebTraversalPanel(res.web_traversal);
+                    if (latestOverview) renderModuleCardsList(latestOverview.web_modules, latestOverview.quota, latestOverview.evaluation_summary, 'webModulesGrid');
+                }
+            } catch (e) {
+                showToast(`대기열 추가 실패: ${e.message}`, true);
+            }
+        }
+
+        async function ackNewWebBooks() {
+            try {
+                const res = await apiFetch('/api/decisions/web_traversal/ack_new', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({}),
+                });
+                showToast(res.message || '신규 표시를 확인 처리했습니다.');
+                if (res.web_traversal) {
+                    if (latestOverview) latestOverview.web_traversal = res.web_traversal;
+                    renderWebTraversalPanel(res.web_traversal);
+                }
+            } catch (e) {
+                showToast(`확인 처리 실패: ${e.message}`, true);
+            }
+        }
+
+        async function removeWebQueueBook(copyKey) {
+            const fname = _webBookKeyStore.get(copyKey) || '';
+            if (!fname) return;
+            try {
+                const res = await apiFetch('/api/decisions/web_traversal/queue/remove', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ folder_name: fname, clear_all: false }),
+                });
+                if (res.web_traversal) {
+                    if (latestOverview) latestOverview.web_traversal = res.web_traversal;
+                    renderWebTraversalPanel(res.web_traversal);
+                    if (latestOverview) renderModuleCardsList(latestOverview.web_modules, latestOverview.quota, latestOverview.evaluation_summary, 'webModulesGrid');
+                }
+            } catch (e) {
+                showToast(`제거 실패: ${e.message}`, true);
+            }
+        }
+
+        async function clearWebQueue() {
+            try {
+                const res = await apiFetch('/api/decisions/web_traversal/queue/remove', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ clear_all: true }),
+                });
+                showToast(res.message || '대기열을 비웠습니다.');
+                if (res.web_traversal) {
+                    if (latestOverview) latestOverview.web_traversal = res.web_traversal;
+                    renderWebTraversalPanel(res.web_traversal);
+                    if (latestOverview) renderModuleCardsList(latestOverview.web_modules, latestOverview.quota, latestOverview.evaluation_summary, 'webModulesGrid');
+                }
+            } catch (e) {
+                showToast(`비우기 실패: ${e.message}`, true);
+            }
+        }
+
+        async function applySelectedWebLastBook() {
+            const sel = document.getElementById('webLastBookSelect');
+            if (!sel) return;
+            try {
+                const res = await apiFetch('/api/decisions/web_traversal/set_last_book', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ folder_name: sel.value || null }),
+                });
+                showToast(`📍 ${res.message || '기준 작품을 변경했습니다.'}`);
+                if (res.web_traversal) {
+                    if (latestOverview) latestOverview.web_traversal = res.web_traversal;
+                    renderWebTraversalPanel(res.web_traversal);
+                }
+            } catch (e) {
+                showToast(`기준 작품 변경 실패: ${e.message}`, true);
+            }
+        }
+
+        async function runWebTraversal(mode = 'from_last', overrideModuleKey = null) {
+            try {
+                const countInp = document.getElementById('webBookCountInput');
+                const epSel = document.getElementById('webEpisodesPerBookSelect');
+                const modSel = document.getElementById('webTraversalModuleSelect');
+                const bookCount = mode === 'queue_only'
+                    ? 0
+                    : Math.max(0, parseInt((countInp ? countInp.value : webBookCountPref) || '0', 10) || 0);
+                const episodesPerBook = Math.max(0, parseInt((epSel ? epSel.value : webEpisodesPerBookPref) || '0', 10) || 0);
+                const moduleKey = overrideModuleKey !== null
+                    ? overrideModuleKey
+                    : ((modSel ? modSel.value : webTraversalModulePref) || null);
+                const reserveRpd = parseInt(document.getElementById('reserveRpdInput')?.value || '500', 10);
+                const stopAtResetEl = document.getElementById('stopAtResetCheck');
+                const stopAtReset = stopAtResetEl ? stopAtResetEl.checked : true;
+
+                const data = await apiFetch('/api/decisions/web_traversal/run', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        mode,
+                        module_key: moduleKey || null,
+                        book_count: bookCount,
+                        episodes_per_book: episodesPerBook,
+                        run_decision_api: true,
+                        reserve_rpd: reserveRpd,
+                        stop_at_reset: stopAtReset,
+                    }),
+                });
+                wasSweepRunning = true;
+                showToast(data.message || '가나다순 작품 순회를 시작했습니다.');
+                await refreshStatusOnly();
+            } catch (e) {
+                showToast(`웹 작품 순회 실행 실패: ${e.message}`, true);
             }
         }
 
@@ -2187,11 +2928,61 @@
                 return;
             }
             const byMod = (quota && quota.by_module) || {};
+            const isWebGrid = targetId === 'webModulesGrid';
+            const queuedCnt = (latestWebTraversal && latestWebTraversal.queued_count) || 0;
+            const bookCntLabel = webBookCountPref > 0 ? `${webBookCountPref}작품` : '잔여전체';
             grid.innerHTML = modules.map(m => {
                 const isTop = m.rank === 1 && m.pending_count > 0 && targetId === 'modulesGrid';
-                const isEmpty = m.pending_count === 0;
+                const isEmpty = isWebGrid ? ((m.total_books ?? 0) === 0 && m.pending_count === 0) : (m.pending_count === 0);
                 const used = byMod[m.module_key] || { calls: 0, input_tokens: 0, hits_count: 0 };
                 const evBucket = (evalSummary && evalSummary[m.module_key]) || { pending: 0, applied: 0, dismissed: 0 };
+                const statsHtml = isWebGrid ? `
+                        <div class="module-stats">
+                            <div>
+                                <div class="ms-label">대상 작품 (검열포함)</div>
+                                <div class="ms-val">${(m.pending_books ?? 0).toLocaleString()} / ${(m.total_books ?? 0).toLocaleString()}작품</div>
+                            </div>
+                            <div>
+                                <div class="ms-label">미방문 회차</div>
+                                <div class="ms-val">${m.pending_count.toLocaleString()}화</div>
+                            </div>
+                            <div>
+                                <div class="ms-label">오늘 사용</div>
+                                <div class="ms-val">${used.calls.toLocaleString()}회 (${used.hits_count}적중)</div>
+                            </div>
+                        </div>
+                ` : `
+                        <div class="module-stats">
+                            <div>
+                                <div class="ms-label">대기 물량</div>
+                                <div class="ms-val">${m.pending_count.toLocaleString()}건</div>
+                            </div>
+                            <div>
+                                <div class="ms-label">예상 소모</div>
+                                <div class="ms-val">${m.est_calls_needed.toLocaleString()} RPD</div>
+                            </div>
+                            <div>
+                                <div class="ms-label">오늘 사용</div>
+                                <div class="ms-val">${used.calls.toLocaleString()}회 (${used.hits_count}적중)</div>
+                            </div>
+                        </div>
+                `;
+                const runBtnsHtml = isWebGrid ? `
+                            <button type="button" class="btn btn-sm btn-primary" ${isEmpty ? 'disabled' : ''} onclick="runWebTraversal('from_last', '${escapeHtml(m.module_key)}')" title="마지막 작품 다음 가나다순부터 설정한 작품 수만큼 실행">
+                                <span class="material-icons-round" style="font-size:14px;">play_arrow</span> 다음 ${bookCntLabel}
+                            </button>
+                            ${queuedCnt > 0 ? `
+                            <button type="button" class="btn btn-sm btn-emerald" onclick="runWebTraversal('queue_only', '${escapeHtml(m.module_key)}')" title="새로 추가되어 대기열에 넣은 작품만 실행">
+                                대기열(${queuedCnt})
+                            </button>` : ''}
+                ` : `
+                            <button type="button" class="btn btn-sm btn-primary" ${isEmpty ? 'disabled' : ''} onclick="startRun('${escapeHtml(m.module_key)}', 20)">
+                                <span class="material-icons-round" style="font-size:14px;">play_arrow</span> 20회
+                            </button>
+                            <button type="button" class="btn btn-sm" ${isEmpty ? 'disabled' : ''} onclick="startRun('${escapeHtml(m.module_key)}', 100)">
+                                100회
+                            </button>
+                `;
                 return `
                     <div class="module-card ${isTop ? 'rank-top' : ''} ${isEmpty ? 'empty-queue' : ''}">
                         <div class="module-top">
@@ -2209,30 +3000,17 @@
                             <div class="module-title">${escapeHtml(m.title)}</div>
                             <p class="module-desc">${escapeHtml(m.description)}</p>
                         </div>
-                        <div class="module-stats">
-                            <div>
-                                <div class="ms-label">대기 물량</div>
-                                <div class="ms-val">${m.pending_count.toLocaleString()}건</div>
-                            </div>
-                            <div>
-                                <div class="ms-label">예상 소모</div>
-                                <div class="ms-val">${m.est_calls_needed.toLocaleString()} RPD</div>
-                            </div>
-                            <div>
-                                <div class="ms-label">오늘 사용</div>
-                                <div class="ms-val">${used.calls.toLocaleString()}회 (${used.hits_count}적중)</div>
-                            </div>
-                        </div>
+                        ${statsHtml}
                         <div class="module-actions">
-                            <button type="button" class="btn btn-sm btn-primary" ${isEmpty ? 'disabled' : ''} onclick="startRun('${escapeHtml(m.module_key)}', 20)">
-                                <span class="material-icons-round" style="font-size:14px;">play_arrow</span> 20회
-                            </button>
-                            <button type="button" class="btn btn-sm" ${isEmpty ? 'disabled' : ''} onclick="startRun('${escapeHtml(m.module_key)}', 100)">
-                                100회
-                            </button>
+                            ${runBtnsHtml}
                             <button type="button" class="btn btn-sm btn-amber" onclick="inspectModule('${escapeHtml(m.module_key)}')">
                                 결과 검수 (${evBucket.pending})
                             </button>
+                            ${(evBucket.pending + evBucket.applied + evBucket.dismissed) > 0 ? `
+                            <button type="button" class="btn btn-sm" title="기존 판정을 모두 초기화(반영된 항목은 원복)하고 다시 스캔합니다"
+                                onclick="resetModuleEvaluations('${escapeHtml(m.module_key)}', '${escapeHtml(m.title)}', ${evBucket.applied})">
+                                🔄 초기화
+                            </button>` : ''}
                         </div>
                     </div>
                 `;
@@ -2254,20 +3032,23 @@
             const isRunning = state === 'PENDING' || state === 'PROGRESS';
             startBtn.disabled = isRunning;
             stopBtn.disabled = !isRunning;
+            document.querySelectorAll('.web-last-book-btn').forEach(b => { b.disabled = isRunning; });
 
             box.classList.add('visible');
             document.getElementById('sweepStatusText').textContent = meta.status || task.status || state;
             document.getElementById('sweepPercentText').textContent = `${meta.percentage ?? 0}% (${meta.current ?? 0}/${meta.total ?? 0})`;
             document.getElementById('sweepBarFill').style.width = `${Math.min(100, meta.percentage ?? 0)}%`;
 
-            if (wasSweepRunning && !isRunning && state === 'SUCCESS') {
-                triggerGlobalCompletionEffect('Auto-Sweep 실행 완료!', meta.status || '지정된 RPD 작업이 완료되었습니다.');
-                loadEvaluations();
+            if (wasSweepRunning && !isRunning) {
+                if (state === 'SUCCESS') {
+                    triggerGlobalCompletionEffect('Auto-Sweep 실행 완료!', meta.status || '지정된 RPD 작업이 완료되었습니다.');
+                }
+                refreshAll({ skipEvals: false });
             }
             wasSweepRunning = isRunning;
 
             if (isRunning && !pollTimer) {
-                pollTimer = setInterval(() => refreshAll({ skipEvals: true }), 2200);
+                pollTimer = setInterval(() => refreshStatusOnly(), 2200);
             } else if (!isRunning && pollTimer) {
                 clearInterval(pollTimer);
                 pollTimer = null;
@@ -2373,9 +3154,30 @@
         function getDraft(item) {
             if (!itemDrafts.has(item.id)) {
                 const p = item.payload || {};
+                let initEdited = p.ai_translated_text || p.suggested_translated || p.translated || p.db_translated || '';
+                if (item.module_key === 'ai_review_triage') {
+                    const oldT = (p.old_translated_text || '').trim();
+                    const aiT = (p.ai_translated_text || '').trim();
+                    const hdT = (p.hdtrans_draft || '').trim();
+                    if (hdT && (hdtransAutoFillDraft || !aiT || aiT === oldT)) {
+                        initEdited = hdT;
+                    }
+                } else if (item.module_key === 'web_ruby_audit') {
+                    if (item.verdict !== 'standard_furigana' && p.db_translated && /[（(]/.test(p.db_translated)) {
+                        const autoConv = convertKoParenToRubyPipe(p.db_translated);
+                        if (autoConv !== p.db_translated) {
+                            initEdited = autoConv;
+                        }
+                    }
+                } else if (item.module_key === 'ruby_paren_audit' && item.verdict === 'legacy_paren_to_ruby' && p.translated) {
+                    const autoConv = convertKoParenToRubyPipe(p.translated);
+                    if (autoConv !== p.translated) {
+                        initEdited = autoConv;
+                    }
+                }
                 const draft = {
                     verdict: item.verdict || '',
-                    edited_translated: p.ai_translated_text || p.translated || p.db_translated || '',
+                    edited_translated: initEdited,
                     separators: [...(p.detected_separators || [])],
                     tags: [...(p.recommended_tags || [])],
                     recommended_pid: p.recommended_pid || 'END',
@@ -2386,7 +3188,10 @@
                     semantic_action: 'ai_review',
                     selected_tids: new Set((p.flagged || []).map(x => Number(x.translation_id)).filter(Boolean)),
                     edited_paragraphs: {},
-                    apply_clean_original: Boolean(p.has_concatenated_in_db),
+                    web_page_edited_paragraphs: {},
+                    web_page_orig_map: {},
+                    web_page_sync_originals: {},
+                    apply_clean_original: true,
                 };
                 (p.flagged || []).forEach(x => {
                     if (x.translation_id) draft.edited_paragraphs[String(x.translation_id)] = x.translated || '';
@@ -2394,6 +3199,18 @@
                 (p.near_miss_candidates || []).forEach(x => {
                     if (x.translation_id && !draft.edited_paragraphs[String(x.translation_id)]) {
                         draft.edited_paragraphs[String(x.translation_id)] = x.translated || '';
+                    }
+                });
+                (p.emphasis_pids || []).forEach(e => {
+                    if (e.translation_id) {
+                        draft.web_page_edited_paragraphs[String(e.translation_id)] = e.translated || '';
+                        draft.web_page_orig_map[String(e.translation_id)] = e.translated || '';
+                    }
+                });
+                ((p.revision_diff || {}).modified || []).forEach(m => {
+                    if (m.translation_id && !(String(m.translation_id) in draft.web_page_edited_paragraphs)) {
+                        draft.web_page_edited_paragraphs[String(m.translation_id)] = m.db_translated || '';
+                        draft.web_page_orig_map[String(m.translation_id)] = m.db_translated || '';
                     }
                 });
                 itemDrafts.set(item.id, draft);
@@ -2414,6 +3231,9 @@
             if (p.old_translated_text || p.translated || p.db_translated) {
                 lines.push('', '--- 기존 번역 ---', p.old_translated_text || p.translated || p.db_translated);
             }
+            if (p.hdtrans_draft) {
+                lines.push('', '--- hdTrans 검수 초안 ---', p.hdtrans_draft);
+            }
             if (p.ai_translated_text) {
                 lines.push('', '--- AI 번역 ---', p.ai_translated_text);
             }
@@ -2424,6 +3244,20 @@
                     lines.push(`   원문: ${x.original || ''}`);
                     lines.push(`   번역: ${x.translated || ''}`);
                 });
+            }
+            if (item.module_key === 'web_page_audit') {
+                const emph = p.emphasis_pids || [];
+                const rev = p.revision_diff || {};
+                const dom = p.dom_sections || {};
+                if (emph.length) {
+                    lines.push('', '--- 강세점(傍点) PID ---');
+                    emph.forEach(e => lines.push(`[${e.pid}] ${(e.emphasized_texts || []).join(', ')} | ${e.original || ''}`));
+                }
+                if ((rev.modified || []).length) {
+                    lines.push('', '--- 원문 개정 변경 ---');
+                    rev.modified.forEach(m => lines.push(`[${m.pid}] 웹: ${m.web_text || ''} / DB: ${m.db_original || ''}`));
+                }
+                lines.push('', `DOM 경계: 머리말=[${(dom.preface_pids || []).join(', ')}] / 후기=[${(dom.afterword_pids || []).join(', ')}]`);
             }
             if (p.detected_separators) lines.push('', `구분선: ${p.detected_separators.join(', ')}`);
             if (p.recommended_tags) lines.push('', `추천 태그: ${p.recommended_tags.join(', ')}`);
@@ -2439,6 +3273,13 @@
                 const orig = p.original_text || '';
                 const oldT = p.old_translated_text || '';
                 const aiT = draft.edited_translated;
+                const hdDraft = (p.hdtrans_draft || '').trim();
+                const isHdLoading = hdtransDraftInflightIds.has(item.id);
+                const hdBodyHtml = hdDraft
+                    ? renderSegmentedParagraphs(hdDraft)
+                    : (isHdLoading
+                        ? '<span style="color:var(--cyan); font-size:13px;">⏳ tools/hdtrans 엔진으로 검수 초안 생성 중...</span>'
+                        : '<span style="color:var(--text-muted); font-size:13px;">초안 준비 중... (또는 우측 [초안 생성] 클릭)</span>');
                 return `
                     <div class="card-section">
                         <div class="card-section-label">
@@ -2456,7 +3297,22 @@
                     </div>
                     <div class="card-section">
                         <div class="card-section-label">
-                            <span style="color:var(--emerald);">✅ DB 반영 전 판정 및 번역문 수정</span>
+                            <span style="color:var(--cyan);">⚡ hdTrans 검수 초안 <span class="pill pill-cyan" style="font-size:10.5px;">tools/hdtrans · 쿼터 0</span></span>
+                            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                                <label style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; font-weight:700; color:var(--text-sub); cursor:pointer;" title="체크 시 새로 여는 AI 검수 항목의 수정창에 hdTrans 초안을 자동으로 채웁니다">
+                                    <input type="checkbox" ${hdtransAutoFillDraft ? 'checked' : ''} onchange="toggleHdtransAutoFill(this.checked)">
+                                    <span>자동 채우기</span>
+                                </label>
+                                <button type="button" class="btn btn-xs btn-primary" id="hdtransApplyBtn-${containerKey}-${item.id}" ${hdDraft ? '' : 'disabled'} onclick="applyHdtransDraftToEditor(${item.id}, '${containerKey}')">⬇️ 수정창에 초안 적용</button>
+                                <button type="button" class="btn btn-xs" onclick="regenerateHdtransDraft(${item.id})">🔄 초안 재생성</button>
+                                <button type="button" class="btn btn-xs" onclick="copyTextSafe((evalItems.find(x => x.id === ${item.id})?.payload?.hdtrans_draft) || '', 'hdTrans 초안')">📋 초안 복사</button>
+                            </div>
+                        </div>
+                        <div class="box-hdtrans kr-text" id="hdtransDraftBox-${containerKey}-${item.id}">${hdBodyHtml}</div>
+                    </div>
+                    <div class="card-section">
+                        <div class="card-section-label">
+                            <span class="edit-field-label" style="margin-bottom:0;">✅ DB 반영 전 판정 및 번역문 수정</span>
                             <div style="display:flex; gap:6px; flex-wrap:wrap;">
                                 <button type="button" class="btn btn-xs ${draft.verdict === 'approve_ai' ? 'btn-emerald' : ''}" onclick="setTriageVerdict(${item.id}, 'approve_ai', '${containerKey}')">✅ AI 승인 반영</button>
                                 <button type="button" class="btn btn-xs ${draft.verdict === 'reject_reretranslate' ? 'btn-danger' : ''}" onclick="setTriageVerdict(${item.id}, 'reject_reretranslate', '${containerKey}')">🔁 재재번역 거절</button>
@@ -2465,8 +3321,8 @@
                             </div>
                         </div>
                         <div class="box-diff kr-text" id="diffPreview-${containerKey}-${item.id}">${computeWordDiffHtml(oldT, aiT)}</div>
-                        <textarea class="edit-textarea kr-text" id="editArea-${containerKey}-${item.id}" rows="3"
-                            oninput="onTriageTextareaInput(${item.id}, this.value, '${containerKey}')">${escapeHtml(aiT)}</textarea>
+                        <textarea class="edit-textarea kr-text" id="editArea-${containerKey}-${item.id}" rows="5"
+                            oninput="onTriageTextareaInput(${item.id}, this.value, '${containerKey}'); autoResizeEditTextarea(this);">${escapeHtml(aiT)}</textarea>
                     </div>
                 `;
             }
@@ -2476,8 +3332,14 @@
                 const nearMiss = (p.near_miss_candidates || []).filter(nm => !flagged.some(f => f.translation_id === nm.translation_id));
                 const allSegs = [...flagged.map(x => ({ ...x, isNear: false })), ...nearMiss.map(x => ({ ...x, isNear: true }))];
                 const actVal = draft.semantic_action;
+                const totalSegs = allSegs.length;
+                const showAll = semanticShowAllMap.get(item.id) === true;
+                let curIdx = semanticSegIdxMap.get(item.id) ?? 0;
+                if (curIdx < 0) curIdx = 0;
+                if (curIdx >= totalSegs) curIdx = Math.max(0, totalSegs - 1);
+                semanticSegIdxMap.set(item.id, curIdx);
 
-                const segHtml = allSegs.length ? allSegs.map((seg, idx) => {
+                const renderSegCard = (seg, idx) => {
                     const tid = seg.translation_id;
                     const checked = draft.selected_tids.has(Number(tid));
                     const curEdit = draft.edited_paragraphs[String(tid)] ?? seg.translated ?? '';
@@ -2485,9 +3347,9 @@
                     return `
                         <div class="para-segment-card" style="border-color:${checked ? 'var(--cyan)' : 'var(--border)'};">
                             <div class="para-segment-head">
-                                <label style="display:inline-flex; align-items:center; gap:7px; font-weight:700; font-size:12.5px; cursor:pointer;">
+                                <label style="display:inline-flex; align-items:center; gap:7px; font-weight:700; font-size:12.5px; cursor:pointer; flex-wrap:wrap;">
                                     <input type="checkbox" ${checked ? 'checked' : ''} onchange="toggleSemanticTid(${item.id}, ${tid}, this.checked, '${containerKey}')">
-                                    <span>문단 #${idx + 1}</span>
+                                    <span>문단 #${idx + 1} / ${totalSegs}</span>
                                     <span class="pill pill-cyan mono">PID: ${escapeHtml(seg.pid || '-')}</span>
                                     <span class="pill ${seg.isNear ? 'pill-muted' : 'pill-rose'} mono">${seg.isNear ? '준의심' : '오역의심'} ${probPct}%</span>
                                 </label>
@@ -2496,16 +3358,56 @@
                                     <button type="button" class="btn btn-xs" onclick="copyByKey('${regCopy(curEdit)}', '문단 번역')">📋 번역</button>
                                 </div>
                             </div>
-                            <div class="box-jp jp-text" style="padding:10px 12px;">${renderSegmentedParagraphs(seg.original || '')}</div>
-                            <div class="box-before kr-text" style="padding:10px 12px;"><strong>기존:</strong> ${renderSegmentedParagraphs(seg.translated || '')}</div>
+                            <div class="box-jp jp-text" style="padding:12px 14px;">${renderSegmentedParagraphs(seg.original || '')}</div>
+                            <div class="box-before kr-text" style="padding:12px 14px;"><strong>기존:</strong> ${renderSegmentedParagraphs(seg.translated || '')}</div>
+                            <div class="box-diff kr-text" id="semanticDiff-${containerKey}-${item.id}-${tid}">${computeWordDiffHtml(seg.translated || '', curEdit)}</div>
                             <div>
-                                <div style="font-size:11.5px; font-weight:700; color:var(--emerald); margin-bottom:4px;">✏️ 수정 번역 (직접 수정 후 반영 가능)</div>
-                                <textarea class="edit-textarea kr-text" rows="2" style="min-height:62px; padding:9px 12px;"
-                                    oninput="onSemanticParaEdit(${item.id}, ${tid}, this.value)">${escapeHtml(curEdit)}</textarea>
+                                <div class="edit-field-label"><span>✏️ 수정 번역 (직접 수정 후 반영 가능)</span></div>
+                                <textarea class="edit-textarea kr-text" rows="5"
+                                    oninput="onSemanticParaEdit(${item.id}, ${tid}, this.value, '${containerKey}'); autoResizeEditTextarea(this);">${escapeHtml(curEdit)}</textarea>
                             </div>
                         </div>
                     `;
-                }).join('') : '<div class="pill pill-emerald">의심 문단 없음 (Clean)</div>';
+                };
+
+                const segTabsHtml = (totalSegs > 1 && totalSegs <= 14)
+                    ? `<div style="display:flex; gap:4px; flex-wrap:wrap; margin-top:6px;">
+                        ${allSegs.map((s, i) => {
+                            const active = !showAll && i === curIdx;
+                            const isInc = draft.selected_tids.has(Number(s.translation_id));
+                            return `<button type="button" class="btn btn-xs ${active ? 'btn-primary' : (isInc ? 'btn-amber' : '')}"
+                                onclick="setSemanticSegIndex(${item.id}, ${i})"
+                                title="문단 #${i + 1} (PID ${escapeHtml(s.pid || '-')})">
+                                ${isInc ? '☑ ' : ''}#${i + 1}${s.pid ? '·P' + escapeHtml(s.pid) : ''}
+                            </button>`;
+                        }).join('')}
+                    </div>`
+                    : '';
+
+                const stepperBarHtml = totalSegs > 0 ? `
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; padding:9px 12px; background:var(--bg-soft); border:1px solid var(--border); border-radius:10px; margin-bottom:10px;">
+                        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                            <span class="pill pill-purple mono">${showAll ? `전체 ${totalSegs}문단` : `문단 ${curIdx + 1} / ${totalSegs}`}</span>
+                            <span class="metric-sub">오역의심 ${flagged.length} · 준의심 ${nearMiss.length} · 선택 ${draft.selected_tids.size}건</span>
+                        </div>
+                        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                            ${totalSegs > 1 ? `
+                                <button type="button" class="btn btn-xs" ${showAll || curIdx <= 0 ? 'disabled' : ''} onclick="setSemanticSegIndex(${item.id}, ${curIdx - 1})">◀ 이전 문단</button>
+                                <button type="button" class="btn btn-xs" ${showAll || curIdx >= totalSegs - 1 ? 'disabled' : ''} onclick="setSemanticSegIndex(${item.id}, ${curIdx + 1})">다음 문단 ▶</button>
+                                <button type="button" class="btn btn-xs ${showAll ? 'btn-primary' : ''}" onclick="toggleSemanticShowAll(${item.id})">
+                                    ${showAll ? '🔍 한 문단씩 보기' : `📑 전체 펼치기 (${totalSegs})`}
+                                </button>
+                            ` : ''}
+                        </div>
+                        ${segTabsHtml}
+                    </div>
+                ` : '';
+
+                const visibleSegHtml = totalSegs
+                    ? (showAll
+                        ? allSegs.map((seg, idx) => renderSegCard(seg, idx)).join('')
+                        : renderSegCard(allSegs[curIdx], curIdx))
+                    : '<div class="pill pill-emerald">의심 문단 없음 (Clean)</div>';
 
                 return `
                     <div class="card-section">
@@ -2519,7 +3421,8 @@
                             <button type="button" class="btn btn-xs ${actVal === 'highlight' ? 'btn-purple' : ''}" onclick="setSemanticAction(${item.id}, 'highlight', '${containerKey}')">🖊️ 수정 대기 마킹 등록</button>
                         </div>
                     </div>
-                    <div class="para-segment-list">${segHtml}</div>
+                    ${stepperBarHtml}
+                    <div class="para-segment-list">${visibleSegHtml}</div>
                 `;
             }
 
@@ -2530,15 +3433,40 @@
                         <button type="button" class="chip-remove-x" onclick="removeDraftSeparator(${item.id}, ${idx}, '${containerKey}')" title="제거">&times;</button>
                     </span>
                 `).join('') || '<span class="metric-sub">등록 예정인 구분선 없음</span>';
+                const matchedSamples = Array.isArray(p.matched_samples) ? p.matched_samples : [];
+                const sampleLinksHtml = [
+                    p.preface_url ? `<a href="${escapeHtml(p.preface_url)}" target="lanovel_novel_reader" class="btn btn-xs btn-primary">🔗 머리말 감지 회차 ↗</a>` : '',
+                    p.afterword_url && p.afterword_url !== p.preface_url ? `<a href="${escapeHtml(p.afterword_url)}" target="lanovel_novel_reader" class="btn btn-xs">🔗 후기 감지 회차 ↗</a>` : '',
+                    ...(Array.isArray(p.sample_urls) ? p.sample_urls : []).filter(u => u && u !== item.target_url && u !== p.preface_url && u !== p.afterword_url).map((u, idx) => `<a href="${escapeHtml(u)}" target="lanovel_novel_reader" class="btn btn-xs">🔗 비교 회차 #${idx + 1} ↗</a>`),
+                ].filter(Boolean).join(' ');
+                const matchedHtml = matchedSamples.length ? `
+                    <div style="margin-top:8px; padding:8px 10px; background:var(--bg-soft); border:1px solid var(--border); border-radius:8px;">
+                        <div style="font-size:11.5px; font-weight:700; color:var(--text-sub); margin-bottom:4px;">📍 구분선 감지 원문 출처</div>
+                        ${matchedSamples.map(ms => `
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-top:4px; font-size:12px;">
+                                <span>
+                                    <span class="pill ${ms.role === 'preface' ? 'pill-cyan' : 'pill-amber'}">${ms.role === 'preface' ? '머리말' : '후기'}</span>
+                                    <code class="jp-text">${escapeHtml(ms.separator || '')}</code>
+                                    ${ms.ep_idx ? `<span class="metric-sub">(샘플 #${ms.ep_idx})</span>` : ''}
+                                </span>
+                                ${ms.ep_url ? `<a href="${escapeHtml(ms.ep_url)}" target="lanovel_novel_reader" class="btn btn-xs">해당 회차 열기 ↗</a>` : ''}
+                            </div>
+                        `).join('')}
+                    </div>
+                ` : '';
                 return `
                     <div class="card-section">
                         <div class="card-section-label">
                             <span>✂️ 탐지된 머리말/후기 구분선 (반영 전 추가·삭제 가능)</span>
-                            <button type="button" class="btn btn-xs" onclick="copyByKey('${regCopy(draft.separators.join('\n'))}', '구분선 목록')">📋 복사</button>
+                            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                ${sampleLinksHtml}
+                                <button type="button" class="btn btn-xs" onclick="copyByKey('${regCopy(draft.separators.join('\n'))}', '구분선 목록')">📋 복사</button>
+                            </div>
                         </div>
                         <div style="display:flex; gap:8px; flex-wrap:wrap; padding:10px; background:var(--bg-soft); border-radius:10px; border:1px solid var(--border);">
                             ${chips}
                         </div>
+                        ${matchedHtml}
                         <div style="display:flex; gap:8px; margin-top:6px;">
                             <input type="text" class="input" id="addSepInput-${containerKey}-${item.id}" style="flex:1;" placeholder="새 구분선 문자열 직접 추가 (예: ━━━)">
                             <button type="button" class="btn btn-sm btn-primary" onclick="addDraftSeparator(${item.id}, '${containerKey}')">+ 추가</button>
@@ -2641,8 +3569,9 @@
                             </div>
                         ` : `
                             <div class="box-before kr-text" style="margin-top:8px;"><strong>현재 번역:</strong> ${renderSegmentedParagraphs(p.translated || '')}</div>
-                            <textarea class="edit-textarea kr-text" style="margin-top:6px;" rows="3"
-                                oninput="getDraftById(${item.id}).edited_translated = this.value">${escapeHtml(curT)}</textarea>
+                            <div class="edit-field-label" style="margin-top:8px;"><span>✏️ 교정 번역문 입력</span></div>
+                            <textarea class="edit-textarea kr-text" rows="5"
+                                oninput="getDraftById(${item.id}).edited_translated = this.value; autoResizeEditTextarea(this);">${escapeHtml(curT)}</textarea>
                         `}
                     </div>
                 `;
@@ -2667,54 +3596,293 @@
                                 <button type="button" class="btn btn-xs ${draft.recommended_model === m ? 'btn-primary' : ''}" onclick="setReretModel(${item.id}, '${m}', '${containerKey}')">${m}</button>
                             `).join('')}
                         </div>
-                        <textarea class="edit-textarea kr-text" rows="2" placeholder="(선택) 여기서 직접 번역문을 입력해 반영하면 재재번역을 건너뛰고 즉시 완료됩니다."
-                            oninput="getDraftById(${item.id}).edited_translated = this.value">${escapeHtml(curEdit)}</textarea>
+                        <div class="edit-field-label" style="margin-top:6px;"><span>✏️ 직접 번역문 입력 (선택)</span></div>
+                        <textarea class="edit-textarea kr-text" rows="5" placeholder="(선택) 여기서 직접 번역문을 입력해 반영하면 재재번역을 건너뛰고 즉시 완료됩니다."
+                            oninput="getDraftById(${item.id}).edited_translated = this.value; autoResizeEditTextarea(this);">${escapeHtml(curEdit)}</textarea>
                     </div>
                 `;
             }
 
             if (mk === 'web_ruby_audit') {
                 const rubies = p.rubies || [];
-                const rubyBadges = rubies.map(r => `<span class="pill pill-amber jp-text">${escapeHtml(r.base)} → ${escapeHtml(r.rt)} ${r.is_concatenated_in_db ? '⚠️병합오염' : ''}</span>`).join('');
+                const rawOrig = p.ruby_marked_original || p.clean_original_with_ruby || p.clean_original_with_parens || p.plain_original || '';
+                const pipeOrig = convertRubyMetaToPipeFormat(rawOrig, rubies);
+                const rubyBadges = rubies.map(r => {
+                    const markup = `｜${r.base}《${r.rt}》`;
+                    const statusBadge = r.is_concatenated_in_db
+                        ? ' ⚠️병합오염'
+                        : (r.is_paren_ruby_in_db ? ' ⚠️일반괄호()혼용' : '');
+                    return `<button type="button" class="pill pill-amber jp-text ruby-insert-chip" title="클릭 시 번역문 수정창에 ${escapeHtml(markup)} 삽입" onclick="insertRubyMarkup(${item.id}, '${regCopy(markup)}', '${containerKey}')"><ruby class="novel-ruby">${escapeHtml(r.base)}<rt>${escapeHtml(r.rt)}</rt></ruby>${statusBadge}</button>`;
+                }).join('');
+                const previewHtml = draft.edited_translated
+                    ? renderNovelRubyHtml(draft.edited_translated)
+                    : '<span style="color:var(--text-muted); font-size:12.5px;">번역문에 ｜단어《루비》를 입력하면 상단 루비가 미리보기로 표시됩니다.</span>';
                 return `
                     <div class="card-section">
                         <div class="card-section-label">
-                            <span>🉐 원문 웹 <code>&lt;ruby&gt;</code> 표현 (PID: <code class="mono">${escapeHtml(p.pid || '-')}</code>)</span>
-                            <button type="button" class="btn btn-xs" onclick="copyByKey('${regCopy(p.clean_original_with_parens || p.plain_original || '')}', '루비 원문')">📋 루비원문 복사</button>
+                            <span>🉐 원문 웹 <code>&lt;ruby&gt;</code> 표현 (PID: <code class="mono">${escapeHtml(p.pid || '-')}</code> · 칩 클릭 시 삽입)</span>
+                            <button type="button" class="btn btn-xs" onclick="copyByKey('${regCopy(pipeOrig)}', '루비 원문')">📋 루비원문 복사</button>
                         </div>
                         <div style="display:flex; gap:6px; flex-wrap:wrap;">${rubyBadges}</div>
-                        <div class="box-jp jp-text">${renderSegmentedParagraphs(p.clean_original_with_parens || p.plain_original || '')}</div>
+                        <div class="box-jp jp-text" style="line-height:2.05;">${renderSegmentedParagraphs(rawOrig, [], rubies)}</div>
                         <label class="check-inline" style="align-self:flex-start;">
                             <input type="checkbox" ${draft.apply_clean_original ? 'checked' : ''} onchange="getDraftById(${item.id}).apply_clean_original = this.checked">
-                            <span>DB 원문을 <code>漢字(ルビ)</code> 괄호 정제형으로 함께 복구</span>
+                            <span>DB 원문을 <code>｜漢字《ルビ》</code> 루비 전용 표기로 분리 복구</span>
                         </label>
                     </div>
                     <div class="card-section">
-                        <div class="card-section-label"><span>✏️ 한국어 번역문 보완 수정</span></div>
-                        <textarea class="edit-textarea kr-text" rows="3"
-                            oninput="getDraftById(${item.id}).edited_translated = this.value">${escapeHtml(draft.edited_translated)}</textarea>
+                        <div class="card-section-label">
+                            <span>📖 상단 루비 실시간 렌더링 미리보기 &amp; 한국어 번역문 보완 수정</span>
+                            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                <button type="button" class="btn btn-xs btn-primary" onclick="convertRubyAuditTranslatedToPipe(${item.id}, '${containerKey}')">🔤 한글 괄호() → ｜단어《루비》 자동변환</button>
+                                <button type="button" class="btn btn-xs" onclick="restoreRubyAuditOriginalTranslated(${item.id}, '${containerKey}')">↩️ 기존 번역 복원</button>
+                            </div>
+                        </div>
+                        <div class="box-diff kr-text" id="rubyPreview-${containerKey}-${item.id}" style="min-height:54px; line-height:2.0;">${previewHtml}</div>
+                        <div class="edit-field-label"><span>✏️ 번역문 루비 보완 수정</span></div>
+                        <textarea class="edit-textarea kr-text" id="rubyEditArea-${containerKey}-${item.id}" rows="5"
+                            oninput="onRubyAuditTextareaInput(${item.id}, this.value, '${containerKey}'); autoResizeEditTextarea(this);">${escapeHtml(draft.edited_translated)}</textarea>
+                    </div>
+                `;
+            }
+
+            if (mk === 'ruby_paren_audit') {
+                const orig = p.original || '';
+                const curTrans = p.translated || '';
+                const sugTrans = draft.edited_translated || '';
+                const previewHtml = sugTrans.trim()
+                    ? renderNovelRubyHtml(sugTrans)
+                    : '<span style="color:var(--text-muted); font-size:12.5px;">루비/괄호 표기 미리보기</span>';
+                const vButtons = [
+                    { key: 'legacy_paren_to_ruby', label: '🔤 () → ｜단어《루비》 변환' },
+                    { key: 'angle_not_ruby_fix', label: '↔️ 일반 《》 공백 분리' },
+                    { key: 'ruby_add_pipe', label: '｜ 파이프 접두사 보강' },
+                    { key: 'normal_paren_keep', label: '✅ 일반 괄호 그대로 유지' },
+                ];
+                return `
+                    <div class="card-section">
+                        <div class="card-section-label">
+                            <span>🇯🇵 일본어 원문 문단</span>
+                            <button type="button" class="btn btn-xs" onclick="copyByKey('${regCopy(orig)}', '원문')">📋 원문 복사</button>
+                        </div>
+                        <div class="box-jp jp-text">${renderSegmentedParagraphs(orig)}</div>
+                    </div>
+                    <div class="card-section">
+                        <div class="card-section-label">
+                            <span>📜 기존 DB 번역문 (일반 괄호 vs 루비 혼재 확인)</span>
+                            <button type="button" class="btn btn-xs" onclick="copyByKey('${regCopy(curTrans)}', '기존 번역')">📋 복사</button>
+                        </div>
+                        <div class="box-before kr-text">${renderNovelRubyHtml(curTrans)}</div>
+                    </div>
+                    <div class="card-section">
+                        <div class="card-section-label">
+                            <span>🎯 판정 유형 선택 &amp; 수정본 상단 루비 미리보기</span>
+                            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                ${vButtons.map(b => `
+                                    <button type="button" class="btn btn-xs ${draft.verdict === b.key ? 'btn-primary' : ''}"
+                                        onclick="setRubyParenVerdict(${item.id}, '${b.key}', '${containerKey}')">${b.label}</button>
+                                `).join('')}
+                            </div>
+                        </div>
+                        <div class="box-diff kr-text" id="rubyPreview-${containerKey}-${item.id}" style="min-height:54px; line-height:2.0;">${previewHtml}</div>
+                        <div class="edit-field-label"><span>✏️ 괄호·루비 번역문 수정</span></div>
+                        <textarea class="edit-textarea kr-text" id="rubyEditArea-${containerKey}-${item.id}" rows="5"
+                            oninput="onRubyAuditTextareaInput(${item.id}, this.value, '${containerKey}'); autoResizeEditTextarea(this);">${escapeHtml(sugTrans)}</textarea>
                     </div>
                 `;
             }
 
             if (mk === 'web_page_audit') {
-                const emph = p.emphasis_pids || [];
+                const emph = Array.isArray(p.emphasis_pids) ? p.emphasis_pids : [];
                 const rev = p.revision_diff || {};
+                const revMod = Array.isArray(rev.modified) ? rev.modified : [];
+                const revAdd = Array.isArray(rev.added_on_web) ? rev.added_on_web : [];
+                const revRem = Array.isArray(rev.removed_from_web) ? rev.removed_from_web : [];
                 const dom = p.dom_sections || {};
+                const prefacePids = Array.isArray(dom.preface_pids) ? dom.preface_pids : [];
+                const afterwordPids = Array.isArray(dom.afterword_pids) ? dom.afterword_pids : [];
+
+                const allSegs = [
+                    ...emph.map(e => ({ kind: 'emphasis', badge: '✨ 강세점(傍点)', pillCls: 'pill-purple', ...e })),
+                    ...revMod.map(m => ({ kind: 'rev_modified', badge: '📝 원문 개정(변경)', pillCls: 'pill-amber', ...m })),
+                    ...revAdd.map(a => ({ kind: 'rev_added', badge: '➕ 웹 신규 추가', pillCls: 'pill-cyan', ...a })),
+                    ...revRem.map(r => ({ kind: 'rev_removed', badge: '➖ 웹 삭제 문단', pillCls: 'pill-rose', ...r })),
+                ];
+                const totalSegs = allSegs.length;
+                const showAll = webPageShowAllMap.get(item.id) === true;
+                let curIdx = webPageSegIdxMap.get(item.id) ?? 0;
+                if (curIdx < 0) curIdx = 0;
+                if (curIdx >= totalSegs) curIdx = Math.max(0, totalSegs - 1);
+                webPageSegIdxMap.set(item.id, curIdx);
+
+                const renderWebPageSegCard = (seg, idx) => {
+                    const pidTxt = seg.pid || '-';
+                    if (seg.kind === 'emphasis') {
+                        const tid = seg.translation_id;
+                        const origTrans = seg.translated || '';
+                        const curEdit = tid ? (draft.web_page_edited_paragraphs[String(tid)] ?? origTrans) : origTrans;
+                        const boutenChips = (seg.emphasized_texts || []).map(t =>
+                            `<span class="pill pill-amber jp-text" style="line-height:1.9;">${renderNovelRubyHtml(_toCharBoutenMarkup(t))}</span>`
+                        ).join(' ');
+                        return `
+                            <div class="para-segment-card" style="border-color:var(--purple-border);">
+                                <div class="para-segment-head">
+                                    <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                                        <strong>문단 #${idx + 1} / ${totalSegs}</strong>
+                                        <span class="pill pill-cyan mono">PID: ${escapeHtml(pidTxt)}</span>
+                                        <span class="pill ${seg.pillCls}">${seg.badge}</span>
+                                        ${boutenChips}
+                                    </div>
+                                    <div style="display:flex; gap:6px;">
+                                        ${seg.original ? `<button type="button" class="btn btn-xs" onclick="copyByKey('${regCopy(seg.original)}', '강세점 원문')">📋 원문</button>` : ''}
+                                        ${curEdit ? `<button type="button" class="btn btn-xs" onclick="copyByKey('${regCopy(curEdit)}', '번역문')">📋 번역</button>` : ''}
+                                    </div>
+                                </div>
+                                ${seg.original ? `<div class="box-jp jp-text">${renderSegmentedParagraphs(seg.original)}</div>` : ''}
+                                ${origTrans ? `<div class="box-before kr-text"><strong>현재 DB 번역:</strong> ${renderSegmentedParagraphs(origTrans)}</div>` : ''}
+                                ${tid ? `
+                                    <div class="box-diff kr-text" id="webPageDiff-${containerKey}-${item.id}-${tid}">${computeWordDiffHtml(origTrans, curEdit)}</div>
+                                    <div>
+                                        <div class="edit-field-label"><span>✏️ 번역문 수정 (방점 <code>(・)</code> 반영 등 · 수정 시 DB 반영)</span></div>
+                                        <textarea class="edit-textarea kr-text" rows="5"
+                                            oninput="onWebPageParaEdit(${item.id}, ${tid}, this.value, '${containerKey}'); autoResizeEditTextarea(this);">${escapeHtml(curEdit)}</textarea>
+                                    </div>
+                                ` : ''}
+                            </div>
+                        `;
+                    }
+
+                    if (seg.kind === 'rev_modified') {
+                        const tid = seg.translation_id;
+                        const webTxt = seg.web_text || '';
+                        const dbOrig = seg.db_original || '';
+                        const origTrans = seg.db_translated || '';
+                        const curEdit = tid ? (draft.web_page_edited_paragraphs[String(tid)] ?? origTrans) : origTrans;
+                        const syncChecked = !!(tid && draft.web_page_sync_originals && draft.web_page_sync_originals[String(tid)]);
+                        const webCopyKey = regCopy(webTxt);
+                        return `
+                            <div class="para-segment-card" style="border-color:var(--amber-border);">
+                                <div class="para-segment-head">
+                                    <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                                        <strong>문단 #${idx + 1} / ${totalSegs}</strong>
+                                        <span class="pill pill-cyan mono">PID: ${escapeHtml(pidTxt)}</span>
+                                        <span class="pill ${seg.pillCls}">${seg.badge}</span>
+                                    </div>
+                                    <div style="display:flex; gap:6px;">
+                                        <button type="button" class="btn btn-xs" onclick="copyByKey('${webCopyKey}', '웹 최신 원문')">📋 웹 원문</button>
+                                        <button type="button" class="btn btn-xs" onclick="copyByKey('${regCopy(dbOrig)}', 'DB 원문')">📋 DB 원문</button>
+                                    </div>
+                                </div>
+                                <div class="card-section-label"><span style="color:var(--cyan);">🌐 웹 최신 원문</span></div>
+                                <div class="box-jp jp-text">${renderSegmentedParagraphs(webTxt)}</div>
+                                <div class="card-section-label"><span style="color:var(--rose);">💾 기존 DB 원문</span></div>
+                                <div class="box-before jp-text">${renderSegmentedParagraphs(dbOrig)}</div>
+                                <div class="card-section-label"><span style="color:var(--text-sub);">🔍 원문 변경 Diff</span></div>
+                                <div class="box-diff jp-text">${computeWordDiffHtml(dbOrig, webTxt)}</div>
+                                ${tid ? `
+                                    <label class="check-inline" style="align-self:flex-start;">
+                                        <input type="checkbox" ${syncChecked ? 'checked' : ''} onchange="toggleWebPageSyncOrig(${item.id}, ${tid}, '${webCopyKey}', this.checked)">
+                                        <span>DB 원문을 웹 최신 원문으로 동기화</span>
+                                    </label>
+                                    <div>
+                                        <div class="edit-field-label"><span>✏️ 개정 대응 번역문 수정 (선택 · 입력 시 DB 반영)</span></div>
+                                        ${origTrans ? `<div class="box-diff kr-text" id="webPageDiff-${containerKey}-${item.id}-${tid}" style="margin-bottom:8px;">${computeWordDiffHtml(origTrans, curEdit)}</div>` : ''}
+                                        <textarea class="edit-textarea kr-text" rows="5" placeholder="(선택) 개정된 원문에 맞춰 번역문을 수정하려면 여기에 입력하세요."
+                                            oninput="onWebPageParaEdit(${item.id}, ${tid}, this.value, '${containerKey}'); autoResizeEditTextarea(this);">${escapeHtml(curEdit)}</textarea>
+                                    </div>
+                                ` : ''}
+                            </div>
+                        `;
+                    }
+
+                    if (seg.kind === 'rev_added') {
+                        const webTxt = seg.web_text || '';
+                        return `
+                            <div class="para-segment-card" style="border-color:var(--cyan-border);">
+                                <div class="para-segment-head">
+                                    <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                                        <strong>문단 #${idx + 1} / ${totalSegs}</strong>
+                                        <span class="pill pill-cyan mono">PID: ${escapeHtml(pidTxt)}</span>
+                                        <span class="pill ${seg.pillCls}">${seg.badge}</span>
+                                    </div>
+                                    <button type="button" class="btn btn-xs" onclick="copyByKey('${regCopy(webTxt)}', '추가 원문')">📋 원문 복사</button>
+                                </div>
+                                <div class="box-jp jp-text">${renderSegmentedParagraphs(webTxt)}</div>
+                            </div>
+                        `;
+                    }
+
+                    const dbOrig = seg.db_original || '';
+                    return `
+                        <div class="para-segment-card" style="border-color:var(--rose-border);">
+                            <div class="para-segment-head">
+                                <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                                    <strong>문단 #${idx + 1} / ${totalSegs}</strong>
+                                    <span class="pill pill-cyan mono">PID: ${escapeHtml(pidTxt)}</span>
+                                    <span class="pill ${seg.pillCls}">${seg.badge}</span>
+                                </div>
+                                <button type="button" class="btn btn-xs" onclick="copyByKey('${regCopy(dbOrig)}', '삭제 원문')">📋 DB 원문 복사</button>
+                            </div>
+                            <div class="box-before jp-text">${renderSegmentedParagraphs(dbOrig)}</div>
+                        </div>
+                    `;
+                };
+
+                const segTabsHtml = (totalSegs > 1 && totalSegs <= 14)
+                    ? `<div style="display:flex; gap:4px; flex-wrap:wrap; margin-top:6px;">
+                        ${allSegs.map((s, i) => {
+                            const active = !showAll && i === curIdx;
+                            return `<button type="button" class="btn btn-xs ${active ? 'btn-primary' : ''}"
+                                onclick="setWebPageSegIndex(${item.id}, ${i})"
+                                title="문단 #${i + 1} (${escapeHtml(s.badge)} · PID ${escapeHtml(s.pid || '-')})">
+                                #${i + 1}${s.pid ? '·' + escapeHtml(s.pid) : ''}
+                            </button>`;
+                        }).join('')}
+                    </div>`
+                    : '';
+
+                const stepperBarHtml = totalSegs > 0 ? `
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; padding:10px 13px; background:var(--bg-soft); border:1px solid var(--border); border-radius:10px;">
+                        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                            <span class="pill pill-purple mono">${showAll ? `전체 ${totalSegs}문단` : `문단 ${curIdx + 1} / ${totalSegs}`}</span>
+                            <span class="metric-sub">강세점 ${emph.length} · 개정변경 ${revMod.length} · 웹추가 ${revAdd.length} · 웹삭제 ${revRem.length}</span>
+                        </div>
+                        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                            ${totalSegs > 1 ? `
+                                <button type="button" class="btn btn-xs" ${showAll || curIdx <= 0 ? 'disabled' : ''} onclick="setWebPageSegIndex(${item.id}, ${curIdx - 1})">◀ 이전 문단 [[]</button>
+                                <button type="button" class="btn btn-xs" ${showAll || curIdx >= totalSegs - 1 ? 'disabled' : ''} onclick="setWebPageSegIndex(${item.id}, ${curIdx + 1})">다음 문단 []] ▶</button>
+                                <button type="button" class="btn btn-xs ${showAll ? 'btn-primary' : ''}" onclick="toggleWebPageShowAll(${item.id})">
+                                    ${showAll ? '🔍 한 문단씩 보기' : `📑 전체 펼치기 (${totalSegs})`}
+                                </button>
+                            ` : ''}
+                        </div>
+                        ${segTabsHtml}
+                    </div>
+                ` : '';
+
+                const domSummaryHtml = `
+                    <div class="para-segment-card" style="padding:10px 13px;">
+                        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; font-size:12.5px;">
+                            <strong>📑 네이티브 DOM 경계 (${escapeHtml(p.platform || '-')})</strong>
+                            <span class="mono" style="color:var(--text-sub);">
+                                머리말 PID: <b>${escapeHtml(prefacePids.join(', ') || '없음')}</b>
+                                · 후기 PID: <b>${escapeHtml(afterwordPids.join(', ') || '없음')}</b>
+                            </span>
+                        </div>
+                    </div>
+                `;
+
+                const visibleSegHtml = totalSegs > 0
+                    ? (showAll
+                        ? allSegs.map((seg, idx) => renderWebPageSegCard(seg, idx)).join('')
+                        : renderWebPageSegCard(allSegs[curIdx], curIdx))
+                    : '<div class="pill pill-emerald" style="align-self:flex-start;">개별 문단 변경/강세점 없음 (네이티브 머리말·후기 DOM 경계만 감지됨)</div>';
+
                 return `
                     <div class="para-segment-list">
-                        <div class="para-segment-card">
-                            <strong>✨ 강세점(傍点) 발견 PID (${emph.length}개):</strong>
-                            <div>${emph.map(e => `<span class="pill pill-purple mono">${escapeHtml(e.pid)}: ${escapeHtml((e.emphasized_texts || []).join(', '))}</span>`).join(' ') || '없음'}</div>
-                        </div>
-                        <div class="para-segment-card">
-                            <strong>📝 원문 개정(改稿) Diff (${rev.changed_count || 0}건):</strong>
-                            ${(rev.modified || []).map(m => `<p class="para-line mono">[${escapeHtml(m.pid)}] 웹: ${escapeHtml(m.web_text)}<br>DB: ${escapeHtml(m.db_original)}</p>`).join('') || '<p class="para-line">변경된 문단 없음</p>'}
-                        </div>
-                        <div class="para-segment-card">
-                            <strong>📑 네이티브 DOM 경계:</strong>
-                            <div>머리말 PID: ${(dom.preface_pids || []).join(', ') || '없음'} | 후기 PID: ${(dom.afterword_pids || []).join(', ') || '없음'}</div>
-                        </div>
+                        ${domSummaryHtml}
+                        ${stepperBarHtml}
+                        ${visibleSegHtml}
                     </div>
                 `;
             }
@@ -2772,6 +3940,7 @@
                     <div class="shortcut-item"><span class="key-badge">D</span> 무시</div>
                     <div class="shortcut-item"><span class="key-badge">Z</span> 직전 반영 Undo</div>
                     <div class="shortcut-item"><span class="key-badge">R</span> 제안 복원</div>
+                    <div class="shortcut-item"><span class="key-badge">[</span>/<span class="key-badge">]</span> 이전·다음 문단</div>
                 </div>
             `;
         }
@@ -2790,11 +3959,208 @@
         function onTriageTextareaInput(evalId, val, containerKey) {
             const it = evalItems.find(x => x.id === evalId);
             if (!it) return;
+            triageUserEditedIds.add(evalId);
             const d = getDraft(it);
             d.edited_translated = val;
-            const diffEl = document.getElementById(`diffPreview-${containerKey}-${evalId}`);
-            if (diffEl) {
-                diffEl.innerHTML = computeWordDiffHtml((it.payload || {}).old_translated_text || '', val);
+            if (d.verdict === 'reject_reretranslate' && val.trim()) {
+                d.verdict = 'approve_ai';
+            }
+            ['stage', 'popup'].forEach(ck => {
+                const diffEl = document.getElementById(`diffPreview-${ck}-${evalId}`);
+                if (diffEl) {
+                    diffEl.innerHTML = computeWordDiffHtml((it.payload || {}).old_translated_text || '', val);
+                }
+                if (ck !== containerKey) {
+                    const otherTa = document.getElementById(`editArea-${ck}-${evalId}`);
+                    if (otherTa && otherTa.value !== val) {
+                        otherTa.value = val;
+                        autoResizeEditTextarea(otherTa);
+                    }
+                }
+            });
+        }
+
+        function _updateHdtransDraftDomForItem(item, hdText, available = true) {
+            if (!item) return;
+            const evalId = item.id;
+            const clean = String(hdText || '').trim();
+            const bodyHtml = clean
+                ? renderSegmentedParagraphs(clean)
+                : (available
+                    ? '<span style="color:var(--text-muted); font-size:13px;">생성된 hdTrans 초안이 비어 있습니다.</span>'
+                    : '<span style="color:var(--rose); font-size:13px;">tools/hdtrans/hdtrans.exe를 찾을 수 없습니다.</span>');
+
+            ['stage', 'popup'].forEach(ck => {
+                const box = document.getElementById(`hdtransDraftBox-${ck}-${evalId}`);
+                if (box) box.innerHTML = bodyHtml;
+                const applyBtn = document.getElementById(`hdtransApplyBtn-${ck}-${evalId}`);
+                if (applyBtn) applyBtn.disabled = !clean;
+            });
+
+            if (clean && !triageUserEditedIds.has(evalId)) {
+                const p = item.payload || {};
+                const oldT = (p.old_translated_text || '').trim();
+                const aiT = (p.ai_translated_text || '').trim();
+                const shouldAutoFill = hdtransAutoFillDraft || !aiT || aiT === oldT;
+                if (shouldAutoFill) {
+                    const d = getDraft(item);
+                    d.edited_translated = clean;
+                    ['stage', 'popup'].forEach(ck => {
+                        const ta = document.getElementById(`editArea-${ck}-${evalId}`);
+                        if (ta) {
+                            ta.value = clean;
+                            autoResizeEditTextarea(ta);
+                        }
+                        const diffEl = document.getElementById(`diffPreview-${ck}-${evalId}`);
+                        if (diffEl) diffEl.innerHTML = computeWordDiffHtml(p.old_translated_text || '', clean);
+                    });
+                }
+            }
+        }
+
+        async function prefetchHdtransDraftsForTriage(startIdx) {
+            const idsToFetch = [];
+            const maxScan = Math.min(evalItems.length, Math.max(0, startIdx) + 10);
+            for (let i = Math.max(0, startIdx); i < maxScan; i++) {
+                const it = evalItems[i];
+                if (!it || it.module_key !== 'ai_review_triage') continue;
+                const existing = (it.payload && it.payload.hdtrans_draft) || '';
+                if (existing.trim()) continue;
+                if (hdtransDraftInflightIds.has(it.id) || hdtransDraftCheckedIds.has(it.id)) continue;
+                idsToFetch.push(it.id);
+            }
+            if (!idsToFetch.length) return;
+            idsToFetch.forEach(id => hdtransDraftInflightIds.add(id));
+
+            // 현재 화면에 표시된 항목에 로딩 상태 반영
+            const activeItem = evalItems[focusIndex];
+            if (activeItem && idsToFetch.includes(activeItem.id)) {
+                ['stage', 'popup'].forEach(ck => {
+                    const box = document.getElementById(`hdtransDraftBox-${ck}-${activeItem.id}`);
+                    if (box && !(activeItem.payload && activeItem.payload.hdtrans_draft)) {
+                        box.innerHTML = '<span style="color:var(--cyan); font-size:13px;">⏳ tools/hdtrans 엔진으로 검수 초안 생성 중...</span>';
+                    }
+                });
+            }
+
+            try {
+                const res = await apiFetch('/api/decisions/evaluations/hdtrans_drafts', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ eval_ids: idsToFetch, force: false }),
+                });
+                const draftsMap = res.drafts || {};
+                const avail = res.available !== false;
+                for (const eid of idsToFetch) {
+                    hdtransDraftInflightIds.delete(eid);
+                    hdtransDraftCheckedIds.add(eid);
+                    const targetItem = evalItems.find(x => x.id === eid);
+                    if (!targetItem) continue;
+                    const hdText = String(draftsMap[String(eid)] || '').trim();
+                    if (!targetItem.payload) targetItem.payload = {};
+                    if (hdText) targetItem.payload.hdtrans_draft = hdText;
+                    _updateHdtransDraftDomForItem(targetItem, hdText, avail);
+                }
+            } catch (e) {
+                idsToFetch.forEach(id => hdtransDraftInflightIds.delete(id));
+                const cur = evalItems[focusIndex];
+                if (cur && idsToFetch.includes(cur.id)) {
+                    ['stage', 'popup'].forEach(ck => {
+                        const box = document.getElementById(`hdtransDraftBox-${ck}-${cur.id}`);
+                        if (box) box.innerHTML = `<span style="color:var(--rose); font-size:12.5px;">hdTrans 초안 생성 실패: ${escapeHtml(e.message)}</span>`;
+                    });
+                }
+            }
+        }
+
+        async function regenerateHdtransDraft(evalId) {
+            const it = evalItems.find(x => x.id === evalId);
+            if (!it) return;
+            hdtransDraftInflightIds.add(evalId);
+            ['stage', 'popup'].forEach(ck => {
+                const box = document.getElementById(`hdtransDraftBox-${ck}-${evalId}`);
+                if (box) box.innerHTML = '<span style="color:var(--cyan); font-size:13px;">⏳ tools/hdtrans 초안 다시 생성 중...</span>';
+            });
+            try {
+                const res = await apiFetch(`/api/decisions/evaluations/${evalId}/hdtrans_draft?force=true`, { method: 'POST' });
+                const hdText = String(res.hdtrans_draft || '').trim();
+                if (!it.payload) it.payload = {};
+                it.payload.hdtrans_draft = hdText;
+                hdtransDraftCheckedIds.add(evalId);
+                _updateHdtransDraftDomForItem(it, hdText, res.available !== false);
+                showToast(hdText ? '⚡ tools/hdtrans 검수 초안을 생성했습니다.' : '초안이 비어 있습니다.', !hdText);
+            } catch (e) {
+                showToast(`hdTrans 초안 생성 실패: ${e.message}`, true);
+            } finally {
+                hdtransDraftInflightIds.delete(evalId);
+            }
+        }
+
+        function applyHdtransDraftToEditor(evalId, containerKey) {
+            const it = evalItems.find(x => x.id === evalId);
+            if (!it) return;
+            const hdText = String((it.payload && it.payload.hdtrans_draft) || '').trim();
+            if (!hdText) {
+                showToast('적용할 hdTrans 초안이 아직 없습니다.', true);
+                return;
+            }
+            triageUserEditedIds.add(evalId);
+            const d = getDraft(it);
+            d.edited_translated = hdText;
+            d.verdict = 'approve_ai';
+            renderCurrentEvaluationView();
+            showToast('⚡ hdTrans 검수 초안을 수정창에 적용했습니다.');
+        }
+
+        function toggleHdtransAutoFill(checked) {
+            hdtransAutoFillDraft = !!checked;
+            localStorage.setItem('decisions_hdtrans_autofill', hdtransAutoFillDraft ? 'true' : 'false');
+            showToast(hdtransAutoFillDraft ? '⚡ 새 AI 검수 항목 열람 시 hdTrans 초안을 수정창에 자동 채웁니다.' : 'hdTrans 초안 자동 채우기를 해제했습니다.');
+            const activeItem = evalItems[focusIndex];
+            if (hdtransAutoFillDraft && activeItem && activeItem.module_key === 'ai_review_triage' && !triageUserEditedIds.has(activeItem.id)) {
+                const hdText = String((activeItem.payload && activeItem.payload.hdtrans_draft) || '').trim();
+                if (hdText) {
+                    const d = getDraft(activeItem);
+                    d.edited_translated = hdText;
+                    renderCurrentEvaluationView();
+                }
+            }
+        }
+
+        function updateRubyLivePreview(evalId, val, containerKey) {
+            const previewEl = document.getElementById(`rubyPreview-${containerKey}-${evalId}`);
+            if (!previewEl) return;
+            const txt = String(val || '');
+            previewEl.innerHTML = txt.trim()
+                ? renderNovelRubyHtml(txt)
+                : '<span style="color:var(--text-muted); font-size:12.5px;">번역문에 |단어《루비》 또는 단어《루비》를 입력하면 상단 루비가 미리보기로 표시됩니다.</span>';
+        }
+
+        function onRubyAuditTextareaInput(evalId, val, containerKey) {
+            const d = getDraftById(evalId);
+            d.edited_translated = val;
+            updateRubyLivePreview(evalId, val, containerKey);
+        }
+
+        function insertRubyMarkup(evalId, copyKey, containerKey) {
+            const markup = _copyStore.get(copyKey) || '';
+            if (!markup) return;
+            const ta = document.getElementById(`rubyEditArea-${containerKey}-${evalId}`);
+            const d = getDraftById(evalId);
+            if (ta) {
+                const start = typeof ta.selectionStart === 'number' ? ta.selectionStart : ta.value.length;
+                const end = typeof ta.selectionEnd === 'number' ? ta.selectionEnd : ta.value.length;
+                const nextVal = ta.value.slice(0, start) + markup + ta.value.slice(end);
+                ta.value = nextVal;
+                ta.focus();
+                if (typeof ta.setSelectionRange === 'function') {
+                    ta.setSelectionRange(start + markup.length, start + markup.length);
+                }
+                d.edited_translated = nextVal;
+                updateRubyLivePreview(evalId, nextVal, containerKey);
+                showToast(`루비 마크업(${markup}) 삽입 완료`);
+            } else {
+                copyTextSafe(markup, '루비 마크업');
             }
         }
 
@@ -2802,6 +4168,56 @@
             const it = evalItems.find(x => x.id === evalId);
             if (!it) return;
             getDraft(it).verdict = v;
+            renderCurrentEvaluationView();
+        }
+
+        function convertRubyAuditTranslatedToPipe(evalId, containerKey) {
+            const it = evalItems.find(x => x.id === evalId);
+            if (!it) return;
+            const d = getDraft(it);
+            const ta = document.getElementById(`rubyEditArea-${containerKey}-${evalId}`);
+            const curVal = ta ? ta.value : (d.edited_translated || (it.payload || {}).db_translated || '');
+            const converted = convertKoParenToRubyPipe(curVal);
+            d.edited_translated = converted;
+            if (ta) ta.value = converted;
+            updateRubyLivePreview(evalId, converted, containerKey);
+            showToast('한글 괄호()를 ｜단어《루비》 형식으로 변환했습니다.');
+        }
+
+        function restoreRubyAuditOriginalTranslated(evalId, containerKey) {
+            const it = evalItems.find(x => x.id === evalId);
+            if (!it) return;
+            const d = getDraft(it);
+            const origTrans = (it.payload || {}).db_translated || (it.payload || {}).translated || '';
+            d.edited_translated = origTrans;
+            const ta = document.getElementById(`rubyEditArea-${containerKey}-${evalId}`);
+            if (ta) ta.value = origTrans;
+            updateRubyLivePreview(evalId, origTrans, containerKey);
+            showToast('기존 DB 번역문으로 복원했습니다.');
+        }
+
+        function setRubyParenVerdict(evalId, v) {
+            const it = evalItems.find(x => x.id === evalId);
+            if (!it) return;
+            const d = getDraft(it);
+            d.verdict = v;
+            const origTrans = (it.payload || {}).translated || '';
+            const unpipedWord = '[가-힣a-zA-Z0-9_\\uFF10-\\uFF19\\uFF21-\\uFF3A\\uFF41-\\uFF5A\\u3040-\\u309F\\u30A0-\\u30FF\\u4E00-\\u9FFF\\u3400-\\u4DBF々ヶヵ]+(?:[・·][가-힣a-zA-Z0-9_\\uFF10-\\uFF19\\uFF21-\\uFF3A\\uFF41-\\uFF5A\\u3040-\\u309F\\u30A0-\\u30FF\\u4E00-\\u9FFF\\u3400-\\u4DBF々ヶヵ]+)*';
+            if (v === 'normal_paren_keep') {
+                d.edited_translated = origTrans;
+            } else if (v === 'ruby_add_pipe') {
+                d.edited_translated = origTrans.replace(
+                    new RegExp(`(?<![|｜])(【[^|｜《》【】\\r\\n]{1,30}】|\\[[^|｜《》\\[\\]\\r\\n]{1,30}\\]|『[^|｜《》『』\\r\\n]{1,30}』|(?:[가-힣]{1,10}의\\s+)?${unpipedWord})《([^《》\\r\\n]{1,60})》`, 'g'),
+                    '｜$1《$2》'
+                );
+            } else if (v === 'angle_not_ruby_fix') {
+                d.edited_translated = origTrans.replace(
+                    new RegExp(`(?<![|｜])(【[^|｜《》【】\\r\\n]{1,30}】|\\[[^|｜《》\\[\\]\\r\\n]{1,30}\\]|『[^|｜《》『』\\r\\n]{1,30}』|${unpipedWord})《([^《》\\r\\n]{1,60})》`, 'g'),
+                    '$1 《$2》'
+                );
+            } else if (v === 'legacy_paren_to_ruby') {
+                d.edited_translated = convertKoParenToRubyPipe(origTrans);
+            }
             renderCurrentEvaluationView();
         }
 
@@ -2814,6 +4230,16 @@
             showToast('초기 AI 제안문으로 복원했습니다.');
         }
 
+        function setSemanticSegIndex(evalId, idx) {
+            semanticSegIdxMap.set(evalId, Math.max(0, Number(idx) || 0));
+            renderCurrentEvaluationView();
+        }
+
+        function toggleSemanticShowAll(evalId) {
+            semanticShowAllMap.set(evalId, !(semanticShowAllMap.get(evalId) === true));
+            renderCurrentEvaluationView();
+        }
+
         function toggleSemanticTid(evalId, tid, checked, containerKey) {
             const d = getDraftById(evalId);
             if (!d.selected_tids) d.selected_tids = new Set();
@@ -2822,15 +4248,55 @@
             renderCurrentEvaluationView();
         }
 
-        function onSemanticParaEdit(evalId, tid, val) {
+        function onSemanticParaEdit(evalId, tid, val, containerKey) {
             const d = getDraftById(evalId);
             if (!d.edited_paragraphs) d.edited_paragraphs = {};
             d.edited_paragraphs[String(tid)] = val;
+            const it = evalItems.find(x => x.id === evalId);
+            if (!it) return;
+            const p = it.payload || {};
+            const seg = [...(p.flagged || []), ...(p.near_miss_candidates || [])].find(x => Number(x.translation_id) === Number(tid));
+            const origTrans = (seg && seg.translated) || '';
+            ['stage', 'popup'].forEach(ck => {
+                const diffEl = document.getElementById(`semanticDiff-${ck}-${evalId}-${tid}`);
+                if (diffEl) diffEl.innerHTML = computeWordDiffHtml(origTrans, val);
+            });
         }
 
         function setSemanticAction(evalId, act, containerKey) {
             getDraftById(evalId).semantic_action = act;
             renderCurrentEvaluationView();
+        }
+
+        function setWebPageSegIndex(evalId, idx) {
+            webPageSegIdxMap.set(evalId, Math.max(0, Number(idx) || 0));
+            renderCurrentEvaluationView();
+        }
+
+        function toggleWebPageShowAll(evalId) {
+            webPageShowAllMap.set(evalId, !(webPageShowAllMap.get(evalId) === true));
+            renderCurrentEvaluationView();
+        }
+
+        function onWebPageParaEdit(evalId, tid, val, containerKey) {
+            const d = getDraftById(evalId);
+            if (!d.web_page_edited_paragraphs) d.web_page_edited_paragraphs = {};
+            d.web_page_edited_paragraphs[String(tid)] = val;
+            const origTrans = (d.web_page_orig_map && d.web_page_orig_map[String(tid)]) || '';
+            ['stage', 'popup'].forEach(ck => {
+                const diffEl = document.getElementById(`webPageDiff-${ck}-${evalId}-${tid}`);
+                if (diffEl) diffEl.innerHTML = computeWordDiffHtml(origTrans, val);
+            });
+        }
+
+        function toggleWebPageSyncOrig(evalId, tid, webCopyKey, checked) {
+            const d = getDraftById(evalId);
+            if (!d.web_page_sync_originals) d.web_page_sync_originals = {};
+            if (checked) {
+                d.web_page_sync_originals[String(tid)] = _copyStore.get(webCopyKey) || '';
+            } else {
+                delete d.web_page_sync_originals[String(tid)];
+            }
         }
 
         function removeDraftSeparator(evalId, idx, containerKey) {
@@ -2883,6 +4349,9 @@
             const d = getDraft(item);
             const mk = item.module_key;
             if (mk === 'ai_review_triage') {
+                if (d.verdict === 'reject_reretranslate') {
+                    return { verdict: 'reject_reretranslate', edited_translated: null };
+                }
                 return { verdict: d.verdict, edited_translated: d.edited_translated };
             }
             if (mk === 'semantic_audit') {
@@ -2915,6 +4384,30 @@
                     edited_translated: d.edited_translated,
                     apply_clean_original: d.apply_clean_original,
                 };
+            }
+            if (mk === 'ruby_paren_audit') {
+                return {
+                    verdict: d.verdict,
+                    edited_translated: d.edited_translated,
+                };
+            }
+            if (mk === 'web_page_audit') {
+                const changedParas = {};
+                const origMap = d.web_page_orig_map || {};
+                for (const [tid, txt] of Object.entries(d.web_page_edited_paragraphs || {})) {
+                    const cleanVal = String(txt || '').trim();
+                    if (cleanVal && cleanVal !== String(origMap[tid] || '').trim()) {
+                        changedParas[tid] = cleanVal;
+                    }
+                }
+                const syncOrigs = d.web_page_sync_originals || {};
+                if (Object.keys(changedParas).length || Object.keys(syncOrigs).length) {
+                    return {
+                        edited_paragraphs: changedParas,
+                        sync_web_originals: syncOrigs,
+                    };
+                }
+                return null;
             }
             return null;
         }
@@ -2968,6 +4461,10 @@
                 if (isPopupOpen) {
                     popupBody.innerHTML = buildFocusCardHtml(activeItem, evalItems.length, focusIndex, 'popup');
                 }
+                requestAnimationFrame(() => autoResizeAllEditTextareas());
+                if (activeItem && activeItem.module_key === 'ai_review_triage') {
+                    prefetchHdtransDraftsForTriage(focusIndex);
+                }
             } else {
                 stageEl.style.display = 'none';
                 tableWrap.style.display = 'block';
@@ -2981,8 +4478,11 @@
         function formatEvaluationPayload(it) {
             const p = it.payload || {};
             if (it.module_key === 'ai_review_triage') {
-                return `<div><b>원문:</b> ${escapeHtml((p.original_text || '').slice(0, 120))}</div>
-                        <div><b>AI:</b> ${escapeHtml((p.ai_translated_text || '').slice(0, 120))}</div>`;
+                const hdLine = p.hdtrans_draft
+                    ? `<div><b>hdTrans초안:</b> ${renderNovelRubyHtml((p.hdtrans_draft || '').slice(0, 120))}</div>`
+                    : '';
+                return `<div><b>원문:</b> ${renderNovelRubyHtml((p.original_text || '').slice(0, 120))}</div>
+                        <div><b>AI:</b> ${renderNovelRubyHtml((p.ai_translated_text || '').slice(0, 120))}</div>${hdLine}`;
             }
             if (it.module_key === 'separator_detect') {
                 return `탐지된 구분선: <b>${escapeHtml((p.detected_separators || []).join(', ') || '없음')}</b>`;
@@ -2992,7 +4492,7 @@
                 const lines = fl.slice(0, 5).map(x => {
                     const orig = (x.original || '').slice(0, 80);
                     const trans = (x.translated || '').slice(0, 80);
-                    return escapeHtml(`[#${x.translation_id}] ${orig} → ${trans}`);
+                    return `${escapeHtml(`[#${x.translation_id}]`)} ${renderNovelRubyHtml(orig)} → ${renderNovelRubyHtml(trans)}`;
                 });
                 const moreNote = fl.length > 5 ? `<br><span style="color:var(--text-muted);">… 외 ${fl.length - 5}건</span>` : '';
                 return `의심 문단 <b>${fl.length}건</b><br>${lines.join('<br>')}${moreNote}`;
@@ -3004,13 +4504,29 @@
                 return `삽화: 현재 <code>${escapeHtml(p.current_after_pid || '-')}</code> → 추천 <b><code>${escapeHtml(p.recommended_pid)}</code></b>`;
             }
             if (it.module_key === 'character_disambig') {
-                return `[${escapeHtml(p.source)} → ${escapeHtml(p.target)}] ${escapeHtml((p.original || '').slice(0, 100))}`;
+                return `[${escapeHtml(p.source)} → ${escapeHtml(p.target)}] ${renderNovelRubyHtml((p.original || '').slice(0, 100))}`;
             }
             if (it.module_key === 'reretranslate_routing') {
-                return `추천 모델: <b>${escapeHtml(p.recommended_model)}</b> | ${escapeHtml((p.original_text || '').slice(0, 90))}`;
+                return `추천 모델: <b>${escapeHtml(p.recommended_model)}</b> | ${renderNovelRubyHtml((p.original_text || '').slice(0, 90))}`;
             }
             if (it.module_key === 'web_ruby_audit') {
-                return `PID <code>${escapeHtml(p.pid)}</code> | ${escapeHtml((p.clean_original_with_parens || '').slice(0, 100))}`;
+                const rawOrig = p.ruby_marked_original || p.clean_original_with_ruby || p.clean_original_with_parens || p.plain_original || '';
+                const origRendered = renderOriginalWithRubyMeta(rawOrig.slice(0, 120), p.rubies || []);
+                const transRendered = p.db_translated ? `<div style="margin-top:4px;">${renderNovelRubyHtml(p.db_translated.slice(0, 120))}</div>` : '';
+                return `PID <code>${escapeHtml(p.pid)}</code> | <span style="line-height:1.95;">${origRendered}</span>${transRendered}`;
+            }
+            if (it.module_key === 'ruby_paren_audit') {
+                const beforeTxt = renderNovelRubyHtml((p.translated || '').slice(0, 90));
+                const afterTxt = renderNovelRubyHtml((p.suggested_translated || '').slice(0, 90));
+                return `<div><b>기존:</b> ${beforeTxt}</div><div><b>제안:</b> ${afterTxt}</div>`;
+            }
+            if (it.module_key === 'web_page_audit') {
+                const emphCnt = (p.emphasis_pids || []).length;
+                const revCnt = ((p.revision_diff || {}).changed_count) || 0;
+                const dom = p.dom_sections || {};
+                const prefCnt = (dom.preface_pids || []).length;
+                const aftCnt = (dom.afterword_pids || []).length;
+                return `강세점 <b>${emphCnt}</b> · 원문개정 <b>${revCnt}</b> · 머리말 <b>${prefCnt}</b> / 후기 <b>${aftCnt}</b>`;
             }
             return escapeHtml(JSON.stringify(p).slice(0, 140));
         }
@@ -3117,8 +4633,8 @@
                 if (evalItems.length === 0) {
                     triggerGlobalCompletionEffect('모든 반영 대기 항목 검수 완료!', '현재 필터의 모든 판정 결과를 DB에 반영했습니다.');
                 }
-                // Background refresh of counts/quota WITHOUT wiping focus stage DOM
-                await Promise.all([refreshAll({ skipEvals: true }), loadEvaluationFacetsOnly()]);
+                isApplyingNow = false;
+                Promise.all([refreshStatusOnly(), loadEvaluationFacetsOnly()]).catch(() => {});
             } catch (e) {
                 showToast(`반영 실패: ${e.message}`, true);
                 if (btn) {
@@ -3145,7 +4661,8 @@
                 if (evalItems.length === 0) {
                     triggerGlobalCompletionEffect('대기열 검수 완료!', '현재 조건의 반영 대기 항목을 모두 정리했습니다.');
                 }
-                await Promise.all([refreshAll({ skipEvals: true }), loadEvaluationFacetsOnly()]);
+                isApplyingNow = false;
+                Promise.all([refreshStatusOnly(), loadEvaluationFacetsOnly()]).catch(() => {});
             } catch (e) {
                 showToast(`처리 실패: ${e.message}`, true);
             } finally {
@@ -3163,11 +4680,32 @@
                 if (focusIndex >= evalItems.length) focusIndex = Math.max(0, evalItems.length - 1);
                 showToast('🔄 재판정 대기열로 복귀했습니다.');
                 renderCurrentEvaluationView();
-                await Promise.all([refreshAll({ skipEvals: true }), loadEvaluationFacetsOnly()]);
+                isApplyingNow = false;
+                Promise.all([refreshStatusOnly(), loadEvaluationFacetsOnly()]).catch(() => {});
             } catch (e) {
                 showToast(`복귀 실패: ${e.message}`, true);
             } finally {
                 isApplyingNow = false;
+            }
+        }
+
+        async function resetModuleEvaluations(moduleKey, moduleTitle, appliedCount) {
+            const extraNote = appliedCount > 0
+                ? `\n\n(이미 DB에 반영된 ${appliedCount}건은 먼저 원래 상태로 안전 원복한 뒤 초기화됩니다.)`
+                : '';
+            if (!confirm(`[${moduleTitle}]의 기존 판정 기록을 모두 초기화하고 전체 대상을 다시 스캔할 수 있게 되돌릴까요?${extraNote}`)) {
+                return;
+            }
+            try {
+                const res = await apiFetch(`/api/decisions/modules/${encodeURIComponent(moduleKey)}/reset?undo_applied=true`, {
+                    method: 'POST',
+                });
+                showToast(`🔄 ${res.message || '모듈 판정이 초기화되었습니다.'}`);
+                itemDrafts.clear();
+                focusIndex = 0;
+                await refreshAll();
+            } catch (e) {
+                showToast(`초기화 실패: ${e.message}`, true);
             }
         }
 
@@ -3183,7 +4721,7 @@
             try {
                 const res = await apiFetch(`/api/decisions/evaluations/${evalId}/undo`, { method: 'POST' });
                 showToast(`↩️ ${res.message || 'Undo 복원 완료'}`);
-                await Promise.all([refreshAll({ skipEvals: true }), loadEvaluations()]);
+                await loadEvaluations();
                 if (res.item) {
                     const idx = evalItems.findIndex(x => x.id === res.item.id);
                     if (idx >= 0) {
@@ -3191,6 +4729,8 @@
                         renderCurrentEvaluationView();
                     }
                 }
+                isApplyingNow = false;
+                refreshStatusOnly().catch(() => {});
             } catch (e) {
                 showToast(`Undo 실패: ${e.message}`, true);
             } finally {
@@ -3204,7 +4744,9 @@
             try {
                 const res = await apiFetch(`/api/decisions/evaluations/${evalId}/apply`, { method: 'POST' });
                 showToast(res.message || '반영 완료', !res.success);
-                await Promise.all([refreshAll({ skipEvals: true }), loadEvaluations()]);
+                await loadEvaluations();
+                isApplyingNow = false;
+                refreshStatusOnly().catch(() => {});
             } catch (e) {
                 showToast(`반영 실패: ${e.message}`, true);
             } finally {
@@ -3218,7 +4760,9 @@
             try {
                 const res = await apiFetch(`/api/decisions/evaluations/${evalId}/dismiss`, { method: 'POST' });
                 showToast(res.message || '무시 처리됨');
-                await Promise.all([refreshAll({ skipEvals: true }), loadEvaluations()]);
+                await loadEvaluations();
+                isApplyingNow = false;
+                refreshStatusOnly().catch(() => {});
             } catch (e) {
                 showToast(`처리 실패: ${e.message}`, true);
             } finally {
@@ -3285,12 +4829,37 @@
             }
         }
 
+        async function refreshStatusOnly() {
+            try {
+                const data = await apiFetch('/api/decisions/status');
+                if (data.quota) renderQuota(data.quota);
+                if (latestOverview && data.active_task !== undefined) {
+                    latestOverview.active_task = data.active_task;
+                }
+                if (data.evaluation_summary && latestOverview) {
+                    latestOverview.evaluation_summary = data.evaluation_summary;
+                    renderModuleCardsList(latestOverview.modules, data.quota || latestOverview.quota, data.evaluation_summary, 'modulesGrid');
+                    renderModuleCardsList(latestOverview.web_modules, data.quota || latestOverview.quota, data.evaluation_summary, 'webModulesGrid');
+                }
+                if (typeof data.low_conf_clean_total === 'number') {
+                    document.getElementById('lowCleanCounterPill').textContent = `저신뢰 Clean 재검대기: ${data.low_conf_clean_total.toLocaleString()}건`;
+                }
+                if (data.evaluation_summary) {
+                    const totalPending = Object.values(data.evaluation_summary).reduce((acc, b) => acc + (Number(b?.pending || 0)), 0);
+                    const tabPill = document.getElementById('tabPendingCountPill');
+                    if (tabPill) tabPill.textContent = String(totalPending);
+                }
+                renderActiveTask(data.active_task);
+            } catch (_) {}
+        }
+
         async function refreshAll(opts = {}) {
             try {
                 const data = await apiFetch('/api/decisions/overview');
                 latestOverview = data;
                 populateStaticDropdowns(data);
                 renderQuota(data.quota);
+                renderWebTraversalPanel(data.web_traversal);
                 renderModuleCardsList(data.modules, data.quota, data.evaluation_summary, 'modulesGrid');
                 renderModuleCardsList(data.web_modules, data.quota, data.evaluation_summary, 'webModulesGrid');
                 renderActiveTask(data.active_task);
@@ -3400,7 +4969,7 @@
                 });
                 wasSweepRunning = true;
                 showToast(data.message || '작업을 시작했습니다.');
-                await refreshAll({ skipEvals: true });
+                await refreshStatusOnly();
             } catch (e) {
                 showToast(`실행 실패: ${e.message}`, true);
             }
@@ -3410,7 +4979,7 @@
             try {
                 const data = await apiFetch('/api/decisions/stop', { method: 'POST' });
                 showToast(data.message || '중지를 요청했습니다.');
-                await refreshAll({ skipEvals: true });
+                await refreshStatusOnly();
             } catch (e) {
                 showToast(`중지 실패: ${e.message}`, true);
             }
@@ -3463,7 +5032,11 @@
                 });
                 lastWebReport = rep;
                 renderWebInspectReport(rep);
-                showToast('🌐 원문 웹페이지 방문 진단이 완료되었습니다.');
+                if (Array.isArray(rep?.deferred_modules) && rep.deferred_modules.length > 0) {
+                    showToast(`🌐 DOM 진단은 완료했으나 일부 AI 판정이 정책 차단으로 대기 보류되었습니다 (${rep.deferred_modules.join(', ')})`, true);
+                } else {
+                    showToast('🌐 원문 웹페이지 방문 진단이 완료되었습니다.');
+                }
                 await Promise.all([refreshAll({ skipEvals: true }), loadEvaluationFacetsOnly()]);
             } catch (e) {
                 showToast(`원문 웹 진단 실패: ${e.message}`, true);
@@ -3486,15 +5059,27 @@
             const emph = ext.emphasis_pids || [];
             const rev = ext.revision_diff || {};
             const dom = ext.dom_sections || {};
+            const defMods = Array.isArray(rep.deferred_modules) ? rep.deferred_modules : [];
+            const partMods = Array.isArray(rep.partial_blocked_modules) ? rep.partial_blocked_modules : [];
+            const safetyBanner = (defMods.length > 0 || partMods.length > 0)
+                ? `<div class="para-segment-card" style="border-color:var(--amber); margin-bottom:12px;">
+                        <strong>⚠️ Gemini 안전 필터(400) 분할/대기 거치 안내</strong>
+                        <div class="metric-sub" style="margin-top:4px;">
+                            ${defMods.length > 0 ? `전체 반분할 실패로 대기에 보류된 모듈: <b>${defMods.map(escapeHtml).join(', ')}</b>` : ''}
+                            ${partMods.length > 0 ? ` · 일부 문단만 판정 후 나머지 보류: <b>${partMods.map(escapeHtml).join(', ')}</b>` : ''}
+                        </div>
+                   </div>`
+                : '';
 
             const rubyPidChips = rubies.map(r => `
-                <button type="button" class="btn btn-xs ${r.has_concatenated_in_db ? 'btn-amber' : 'btn-primary'}"
+                <button type="button" class="btn btn-xs ${r.has_concatenated_in_db ? 'btn-amber' : 'btn-primary'}" style="line-height:1.85; padding:4px 9px;"
                     onclick="copyTextSafe('${escapeHtml(r.pid)}', 'PID ${escapeHtml(r.pid)}')">
-                    PID: ${escapeHtml(r.pid)} (${r.rubies.map(x => `${escapeHtml(x.base)}(${escapeHtml(x.rt)})`).join(', ')})
+                    PID: ${escapeHtml(r.pid)} (${r.rubies.map(x => `<ruby class="novel-ruby">${escapeHtml(x.base)}<rt>${escapeHtml(x.rt)}</rt></ruby>`).join(', ')})
                 </button>
             `).join('');
 
             box.innerHTML = `
+                ${safetyBanner}
                 <div class="telemetry-grid" style="margin-bottom:14px;">
                     <div class="metric-card">
                         <div class="metric-label"><span>1. 원문 내장 삽화 찾기</span><span class="pill ${cap.can_find_illustrations ? 'pill-emerald' : 'pill-rose'}">${cap.can_find_illustrations ? '가능' : '불가'}</span></div>
@@ -3526,10 +5111,10 @@
                         </div>
                         <div style="display:flex; gap:6px; flex-wrap:wrap;">${rubyPidChips || '<span class="metric-sub">이 회차 본문에 루비 표현이 없습니다.</span>'}</div>
                         ${rubies.slice(0, 8).map(r => `
-                            <div class="box-jp jp-text" style="padding:8px 12px;">
+                            <div class="box-jp jp-text" style="padding:10px 12px; line-height:2.05;">
                                 <span class="pill pill-cyan mono">${escapeHtml(r.pid)}</span>
-                                ${escapeHtml(r.clean_original_with_parens)}
-                                ${r.db_translated ? `<div class="kr-text" style="font-size:13px; color:var(--text-sub); margin-top:4px;">번역: ${escapeHtml(r.db_translated)}</div>` : ''}
+                                ${renderOriginalWithRubyMeta(r.clean_original_with_ruby || r.ruby_marked_original || r.clean_original_with_parens || r.plain_original || '', r.rubies || [])}
+                                ${r.db_translated ? `<div class="kr-text" style="font-size:13px; color:var(--text-sub); margin-top:4px; line-height:1.95;">번역: ${renderNovelRubyHtml(r.db_translated)}</div>` : ''}
                             </div>
                         `).join('')}
                     </div>
@@ -3552,7 +5137,7 @@
                             <strong>🔍 기타 원문 DOM 진단 (강세점 PID · 원문 개정 Diff · 네이티브 머리말/후기)</strong>
                         </div>
                         <div class="kr-text" style="font-size:13px;">
-                            <div>• <b>강세점(傍点) PID:</b> ${emph.map(e => `${escapeHtml(e.pid)}(${escapeHtml((e.emphasized_texts || []).join(','))})`).join(', ') || '없음'}</div>
+                            <div>• <b>강세점(傍点) PID:</b> ${emph.length ? emph.map(e => `<span class="pill pill-purple mono">${escapeHtml(e.pid)}</span> ${(e.emphasized_texts || []).map(t => `<span class="jp-text" style="line-height:1.9;">${renderNovelRubyHtml(_toCharBoutenMarkup(t))}</span>`).join(', ')}`).join(' · ') : '없음'}</div>
                             <div>• <b>작가 원문 개정 Diff:</b> 변경/추가/삭제 총 ${rev.changed_count || 0}건</div>
                             <div>• <b>네이티브 DOM 영역:</b> 머리말 [${(dom.preface_pids || []).join(', ') || '없음'}] / 후기 [${(dom.afterword_pids || []).join(', ') || '없음'}]</div>
                         </div>
@@ -4028,12 +5613,30 @@
             } else if ((e.key === 'r' || e.key === 'R') && activeItem) {
                 e.preventDefault();
                 resetDraftText(activeItem.id, containerKey);
+            } else if ((e.key === '[' || e.key === ']') && activeItem) {
+                const delta = e.key === ']' ? 1 : -1;
+                if (activeItem.module_key === 'semantic_audit') {
+                    e.preventDefault();
+                    const cur = semanticSegIdxMap.get(activeItem.id) ?? 0;
+                    setSemanticSegIndex(activeItem.id, cur + delta);
+                } else if (activeItem.module_key === 'web_page_audit') {
+                    e.preventDefault();
+                    const cur = webPageSegIdxMap.get(activeItem.id) ?? 0;
+                    setWebPageSegIndex(activeItem.id, cur + delta);
+                }
             }
         });
 
         document.addEventListener('DOMContentLoaded', () => {
             setUiTheme(localStorage.getItem('decisions_ui_theme') || 'light');
             refreshAll({ skipEvals: false });
+
+            // 모바일/백그라운드 변경사항을 경량 /status로 실시간 동기화 (무거운 /overview 스캔 미호출)
+            setInterval(() => {
+                if (!isApplyingNow && !pollTimer) {
+                    refreshStatusOnly();
+                }
+            }, 10000);
 
             const statsModal = document.getElementById('decisionStatsModal');
             if (statsModal) statsModal.addEventListener('click', (e) => { if (e.target === statsModal) closeDecisionStatsModal(); });

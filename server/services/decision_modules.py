@@ -29,15 +29,32 @@ from server.models import (
 from server.quota import get_decision_quota_summary
 from server.rule_classifier import is_pure_punctuation_only
 from server.routers.db_editor import check_rule_missing_status, load_character_rules, save_character_rules
-from server.routers.separators import DEFAULT_GLOBAL_SEPARATORS
+from server.services.separator_service import (
+    DEFAULT_GLOBAL_SEPARATORS,
+    apply_separators_retroactively,
+    compute_effective_separators,
+    notify_separators_updated,
+    undo_separator_retroactive_batch,
+)
 from server.services.decision_client import (
     DecisionApiError,
     call_decisions_api,
+    run_with_one_half_split,
 )
 from server.services.decision_web_inspector import (
+    ATTACHED_PAREN_TOKEN_RE as _ATTACHED_PAREN_TOKEN_RE,
+    BOUTEN_TOKEN_RE as _BOUTEN_TOKEN_RE,
+    PIPE_RUBY_TOKEN_RE as _PIPE_RUBY_TOKEN_RE,
+    UNPIPED_ANGLE_TOKEN_RE as _UNPIPED_ANGLE_TOKEN_RE,
     WEB_MODULE_SPECS,
     download_and_store_web_illustration,
+    get_all_web_books_with_meta,
     run_web_module_step,
+    suggest_ruby_paren_rewrite as _suggest_ruby_paren_rewrite,
+)
+from server.services.hdtrans_service import (
+    is_hdtrans_available,
+    translate_paragraphs as hdtrans_translate_paragraphs,
 )
 from server.services.illustration_service import delete_stored_file, normalize_after_pid, store_illustration_image
 from server.services.reviewed_service import reviewed_service
@@ -84,6 +101,15 @@ MODULE_SPECS: Dict[str, Dict[str, Any]] = {
         "items_per_call": 1,
         "est_tokens_per_call": 11500,
     },
+    "ruby_paren_audit": {
+        "module_key": "ruby_paren_audit",
+        "point_badge": "괄호·루비",
+        "title": "전 번역문 일반 괄호 vs 루비 괄호 구분",
+        "description": "기존 레거시 번역문 전체의 `단어(내용)`·`단어《내용》`을 스캔해 일반 부연 괄호와 루비 괄호(`｜단어《루비》`)를 구분·정규화합니다.",
+        "impact_weight": 80.0,
+        "items_per_call": 30,
+        "est_tokens_per_call": 5800,
+    },
     "reretranslate_routing": {
         "module_key": "reretranslate_routing",
         "point_badge": "2번+",
@@ -127,11 +153,36 @@ ALL_MODULE_SPECS: Dict[str, Dict[str, Any]] = {**MODULE_SPECS, **WEB_MODULE_SPEC
 # 빠른 상태 조회용 경량 TTL 캐시 (폴링 부하 방지)
 _NORMAL_EP_CACHE: Dict[str, Any] = {"ts": 0.0, "count": 0}
 _CHAR_CAND_CACHE: Dict[str, Any] = {"ts": 0.0, "count": 0}
+_RUBY_PAREN_CACHE: Dict[str, Any] = {"ts": 0.0, "count": 0}
+_HEAVY_CACHE_TTL_SEC: float = 300.0
 
 
-def invalidate_overview_cache() -> None:
-    _NORMAL_EP_CACHE["ts"] = 0.0
-    _CHAR_CAND_CACHE["ts"] = 0.0
+def _has_ruby_paren_candidate(original: Optional[str], translated: Optional[str]) -> bool:
+    """방점 `(・)` 및 이미 명시된 `｜...《...》`를 제외한 뒤, 구분 판정이 필요한 괄호/화살괄호 부착 토큰이 있는지 검사."""
+    for txt in (translated or "", original or ""):
+        if not txt:
+            continue
+        if "(" not in txt and "（" not in txt and "《" not in txt:
+            continue
+        cleaned = _BOUTEN_TOKEN_RE.sub("", _PIPE_RUBY_TOKEN_RE.sub("", txt))
+        if _ATTACHED_PAREN_TOKEN_RE.search(cleaned) or _UNPIPED_ANGLE_TOKEN_RE.search(cleaned):
+            return True
+    return False
+
+
+def invalidate_overview_cache(include_heavy_scans: bool = False) -> None:
+    """개별 반영/무시 시 160만 행 풀스캔 캐시는 유지하고, 명시적 초기화(reset) 시에만 비웁니다."""
+    if include_heavy_scans:
+        _NORMAL_EP_CACHE["ts"] = 0.0
+        _CHAR_CAND_CACHE["ts"] = 0.0
+        _RUBY_PAREN_CACHE["ts"] = 0.0
+
+
+def adjust_ruby_paren_cache(delta: int) -> None:
+    """풀스캔 캐시를 유지한 채 루비·괄호 대기 건수만 증감 보정합니다."""
+    if float(_RUBY_PAREN_CACHE.get("ts") or 0.0) > 0.0:
+        cur = int(_RUBY_PAREN_CACHE.get("count") or 0)
+        _RUBY_PAREN_CACHE["count"] = max(0, cur + int(delta))
 
 
 def _get_censored_folders(db: Session) -> Set[str]:
@@ -225,17 +276,27 @@ def _get_normal_books(db: Session) -> List[str]:
 
 def _count_normal_episodes(db: Session, normal_books: List[str]) -> int:
     now = time.monotonic()
-    if (now - _NORMAL_EP_CACHE["ts"]) < 60.0 and _NORMAL_EP_CACHE["ts"] > 0:
+    if (now - _NORMAL_EP_CACHE["ts"]) < _HEAVY_CACHE_TTL_SEC and _NORMAL_EP_CACHE["ts"] > 0:
         return int(_NORMAL_EP_CACHE["count"])
 
-    total = 0
-    for book in normal_books:
-        total += int(
-            db.query(func.count(func.distinct(Translation.url)))
-            .filter(Translation.folderName == book, Translation.url.isnot(None))
-            .scalar()
-            or 0
+    normal_set = set(normal_books or [])
+    if not normal_set:
+        _NORMAL_EP_CACHE["ts"] = now
+        _NORMAL_EP_CACHE["count"] = 0
+        return 0
+
+    rows = (
+        db.query(Translation.folderName, func.count(func.distinct(Translation.url)))
+        .filter(
+            Translation.folderName.isnot(None),
+            Translation.folderName != "",
+            Translation.folderName != "미분류",
+            Translation.url.isnot(None),
         )
+        .group_by(Translation.folderName)
+        .all()
+    )
+    total = sum(int(cnt or 0) for fname, cnt in rows if fname in normal_set)
     _NORMAL_EP_CACHE["ts"] = now
     _NORMAL_EP_CACHE["count"] = total
     return total
@@ -243,7 +304,7 @@ def _count_normal_episodes(db: Session, normal_books: List[str]) -> int:
 
 def _count_character_candidates(db: Session, normal_books_set: Set[str]) -> int:
     now = time.monotonic()
-    if (now - _CHAR_CAND_CACHE["ts"]) < 60.0 and _CHAR_CAND_CACHE["ts"] > 0:
+    if (now - _CHAR_CAND_CACHE["ts"]) < _HEAVY_CACHE_TTL_SEC and _CHAR_CAND_CACHE["ts"] > 0:
         return int(_CHAR_CAND_CACHE["count"])
 
     all_rules = load_character_rules()
@@ -290,6 +351,86 @@ def _count_character_candidates(db: Session, normal_books_set: Set[str]) -> int:
     return count
 
 
+def _count_ruby_paren_candidates(db: Session, excluded_folders: Set[str]) -> int:
+    """전 번역문(검열 서재 제외) 중 일반 괄호 vs 루비 괄호 구분 스캔 대기 문장 수를 집계합니다(300s TTL)."""
+    now = time.monotonic()
+    if (now - _RUBY_PAREN_CACHE["ts"]) < _HEAVY_CACHE_TTL_SEC and _RUBY_PAREN_CACHE["ts"] > 0:
+        return int(_RUBY_PAREN_CACHE["count"])
+
+    evaluated_ids = _get_evaluated_id_set(db, "ruby_paren_audit", "rp:")
+    q = db.query(Translation.id, Translation.original, Translation.translated).filter(
+        Translation.translated.isnot(None),
+        Translation.translated != "",
+        or_(
+            Translation.translated.like("%(%"),
+            Translation.translated.like("%（%"),
+            Translation.translated.like("%《%"),
+            Translation.original.like("%(%"),
+            Translation.original.like("%（%"),
+            Translation.original.like("%《%"),
+        ),
+    )
+    if excluded_folders:
+        q = q.filter(
+            or_(
+                Translation.folderName.is_(None),
+                Translation.folderName.notin_(excluded_folders),
+            )
+        )
+    cnt = 0
+    for tid, orig, trans in q.yield_per(2000):
+        if tid in evaluated_ids:
+            continue
+        if _has_ruby_paren_candidate(orig, trans):
+            cnt += 1
+    _RUBY_PAREN_CACHE["ts"] = now
+    _RUBY_PAREN_CACHE["count"] = cnt
+    return cnt
+
+
+def _fetch_ruby_paren_batch(
+    db: Session,
+    *,
+    excluded_folders: Set[str],
+    excluded_ids: Set[int],
+    limit: int = 30,
+    target_url: Optional[str] = None,
+) -> List[Translation]:
+    """전 번역문(또는 특정 회차 URL)에서 일반 괄호·루비 구분 검수 대상 문단을 추출합니다."""
+    q = db.query(Translation).filter(
+        Translation.translated.isnot(None),
+        Translation.translated != "",
+        or_(
+            Translation.translated.like("%(%"),
+            Translation.translated.like("%（%"),
+            Translation.translated.like("%《%"),
+            Translation.original.like("%(%"),
+            Translation.original.like("%（%"),
+            Translation.original.like("%《%"),
+        ),
+    )
+    if target_url:
+        q = q.filter(Translation.url == target_url)
+    elif excluded_folders:
+        q = q.filter(
+            or_(
+                Translation.folderName.is_(None),
+                Translation.folderName.notin_(excluded_folders),
+            )
+        )
+    out: List[Translation] = []
+    # 최신 회차부터 역순으로(또는 특정 회차는 ID 오름차순으로) 탐색
+    ordered_q = q.order_by(Translation.id.asc() if target_url else Translation.id.desc())
+    for row in ordered_q.yield_per(500):
+        if row.id in excluded_ids:
+            continue
+        if _has_ruby_paren_candidate(row.original, row.translated):
+            out.append(row)
+            if len(out) >= limit:
+                break
+    return out
+
+
 def is_low_confidence_clean(
     module_key: str,
     verdict: str,
@@ -331,10 +472,116 @@ def get_low_conf_clean_counts_by_module(db: Session) -> Dict[str, int]:
     return counts
 
 
+def generate_hdtrans_drafts_for_texts(texts: List[str]) -> List[str]:
+    """로컬 tools/hdtrans(hdtrans.exe)를 이용해 일본어 원문 목록의 한국어 검수 초안을 일괄 생성합니다."""
+    if not texts:
+        return []
+    if not is_hdtrans_available():
+        return ["" for _ in texts]
+    try:
+        translated = hdtrans_translate_paragraphs([str(t or "") for t in texts])
+        out: List[str] = []
+        for idx in range(len(texts)):
+            raw = translated[idx] if idx < len(translated) else ""
+            cleaned = (strip_html_hallucinations(raw or "") or "").strip()
+            out.append(cleaned)
+        return out
+    except Exception as exc:
+        logger.warning(f"[Decisions/hdTrans] 검수 초안 생성 실패 (폴백 유지): {exc}")
+        return ["" for _ in texts]
+
+
+def ensure_hdtrans_drafts_for_evaluations(
+    db: Session,
+    eval_ids: List[int],
+    *,
+    force: bool = False,
+) -> Dict[str, Any]:
+    """지정된 DecisionEvaluation 항목들에 대해 tools/hdtrans 검수 초안을 일괄 생성·저장합니다."""
+    avail = is_hdtrans_available()
+    clean_ids: List[int] = []
+    for eid in eval_ids or []:
+        try:
+            iv = int(eid)
+            if iv > 0 and iv not in clean_ids:
+                clean_ids.append(iv)
+        except Exception:
+            continue
+    clean_ids = clean_ids[:30]
+    if not clean_ids:
+        return {"available": avail, "drafts": {}, "generated_count": 0}
+
+    rows = (
+        db.query(DecisionEvaluation)
+        .filter(DecisionEvaluation.id.in_(clean_ids))
+        .all()
+    )
+    row_by_id = {r.id: r for r in rows}
+
+    drafts: Dict[str, str] = {}
+    need_rows: List[Tuple[DecisionEvaluation, Dict[str, Any], str]] = []
+    for eid in clean_ids:
+        ev = row_by_id.get(eid)
+        if not ev:
+            continue
+        try:
+            payload = json.loads(ev.payload_json or "{}")
+        except Exception:
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+
+        existing_draft = str(payload.get("hdtrans_draft") or "").strip()
+        if existing_draft and not force:
+            drafts[str(ev.id)] = existing_draft
+            continue
+
+        orig = str(
+            payload.get("original_text")
+            or payload.get("original")
+            or payload.get("plain_original")
+            or payload.get("clean_original_with_parens")
+            or ""
+        ).strip()
+        if orig:
+            need_rows.append((ev, payload, orig))
+        else:
+            drafts[str(ev.id)] = ""
+
+    generated_count = 0
+    if need_rows and avail:
+        translated_list = generate_hdtrans_drafts_for_texts([orig for _, _, orig in need_rows])
+        now_ts = int(time.time())
+        for (ev, payload, _), hd_text in zip(need_rows, translated_list, strict=False):
+            drafts[str(ev.id)] = hd_text
+            if hd_text:
+                payload["hdtrans_draft"] = hd_text
+                payload["hdtrans_draft_at"] = now_ts
+                _save_eval_payload(ev, payload)
+                generated_count += 1
+        if generated_count > 0:
+            db.commit()
+    else:
+        for ev, _, _ in need_rows:
+            drafts[str(ev.id)] = ""
+
+    return {
+        "available": avail,
+        "drafts": drafts,
+        "generated_count": generated_count,
+    }
+
+
 def get_web_modules_status(db: Session) -> List[Dict[str, Any]]:
-    """원문 웹페이지 방문 진단 신규 모듈 상태 목록을 반환합니다."""
-    normal_books = _get_normal_books(db)
-    total_normal_eps = _count_normal_episodes(db, normal_books)
+    """
+    원문 웹페이지 방문 특화 모듈 상태 목록을 반환합니다.
+    (예외적으로 검열 서재 `ManualTranslationNovel` 작품까지 모두 포함해 작품/회차 수를 집계합니다.)
+    """
+    all_web_books, censored_set = get_all_web_books_with_meta(db)
+    total_web_books = len(all_web_books)
+    total_web_eps = sum(b["episode_count"] for b in all_web_books)
+    book_ep_map = {b["folder_name"]: b["episode_count"] for b in all_web_books}
+
     ready_rows = (
         db.query(DecisionEvaluation.module_key, func.count(DecisionEvaluation.id))
         .filter(DecisionEvaluation.applied == 0, DecisionEvaluation.module_key.in_(list(WEB_MODULE_SPECS.keys())))
@@ -343,20 +590,50 @@ def get_web_modules_status(db: Session) -> List[Dict[str, Any]]:
     )
     ready_map = {k: int(v or 0) for k, v in ready_rows}
 
+    done_rows = (
+        db.query(DecisionEvaluation.module_key, func.count(func.distinct(DecisionEvaluation.target_url)))
+        .filter(
+            DecisionEvaluation.module_key.in_(list(WEB_MODULE_SPECS.keys())),
+            DecisionEvaluation.target_url.isnot(None),
+        )
+        .group_by(DecisionEvaluation.module_key)
+        .all()
+    )
+    done_map = {k: int(v or 0) for k, v in done_rows}
+
+    done_by_mod_book = (
+        db.query(
+            DecisionEvaluation.module_key,
+            DecisionEvaluation.folder_name,
+            func.count(func.distinct(DecisionEvaluation.target_url)),
+        )
+        .filter(
+            DecisionEvaluation.module_key.in_(list(WEB_MODULE_SPECS.keys())),
+            DecisionEvaluation.folder_name.isnot(None),
+            DecisionEvaluation.target_url.isnot(None),
+        )
+        .group_by(DecisionEvaluation.module_key, DecisionEvaluation.folder_name)
+        .all()
+    )
+    completed_books_by_mod: Dict[str, int] = {k: 0 for k in WEB_MODULE_SPECS}
+    for mkey, fname, cnt in done_by_mod_book:
+        tot_ep = book_ep_map.get(fname, 0)
+        if tot_ep > 0 and int(cnt or 0) >= tot_ep:
+            completed_books_by_mod[mkey] = completed_books_by_mod.get(mkey, 0) + 1
+
     out: List[Dict[str, Any]] = []
     for idx, (mkey, spec) in enumerate(WEB_MODULE_SPECS.items(), start=1):
-        done_urls = int(
-            db.query(func.count(func.distinct(DecisionEvaluation.target_url)))
-            .filter(DecisionEvaluation.module_key == mkey, DecisionEvaluation.target_url.isnot(None))
-            .scalar()
-            or 0
-        )
-        pending = max(0, total_normal_eps - done_urls)
+        done_urls = done_map.get(mkey, 0)
+        pending = max(0, total_web_eps - done_urls)
+        pending_books = max(0, total_web_books - completed_books_by_mod.get(mkey, 0))
         out.append({
             **spec,
             "rank": idx,
             "pending_count": pending,
-            "est_calls_needed": pending,
+            "pending_books": pending_books,
+            "total_books": total_web_books,
+            "censored_books_count": len(censored_set),
+            "est_calls_needed": 0 if mkey == "web_page_audit" else pending,
             "ready_to_apply_count": ready_map.get(mkey, 0),
             "recheck_pending_count": 0,
             "efficiency_score": round(spec["impact_weight"] + min(10.0, math.log10(pending + 1) * 2.5), 1) if pending > 0 else 0.0,
@@ -440,10 +717,14 @@ def get_ranked_modules_status(db: Session) -> List[Dict[str, Any]]:
     total_illusts = int(db.query(func.count(NovelIllustration.id)).scalar() or 0)
     illust_pending = max(0, total_illusts - illust_evaluated)
 
+    # 8. ruby_paren_audit 대기 문장 수 (전 번역문 대상)
+    ruby_paren_pending = _count_ruby_paren_candidates(db, excluded_folders)
+
     pending_map = {
         "ai_review_triage": triage_pending,
         "separator_detect": sep_pending,
         "semantic_audit": audit_pending,
+        "ruby_paren_audit": ruby_paren_pending,
         "reretranslate_routing": reret_pending,
         "character_disambig": char_pending,
         "book_tagging": tag_pending,
@@ -823,12 +1104,14 @@ def apply_evaluation_record(
             .filter(NovelSeparatorSetting.novel_title == folder_name)
             .first()
         )
-        payload["_undo_snapshot"] = {
+        undo_snap: Dict[str, Any] = {
             "kind": "separator_detect",
             "folder_name": folder_name,
             "existed": bool(setting_row),
             "prev_separators": setting_row.separators if setting_row else None,
             "prev_updated_at": setting_row.updated_at if setting_row else None,
+            "excluded_batch_id": None,
+            "excluded_count": 0,
         }
         existing_seps: List[str] = []
         if setting_row:
@@ -837,6 +1120,7 @@ def apply_evaluation_record(
             except Exception:
                 existing_seps = []
         merged = list(dict.fromkeys(existing_seps + valid_seps))
+        use_defaults_flag = bool(setting_row.use_defaults) if setting_row else True
         if setting_row:
             setting_row.separators = json.dumps(merged, ensure_ascii=False)
             setting_row.updated_at = now_ts
@@ -849,11 +1133,29 @@ def apply_evaluation_record(
                     updated_at=now_ts,
                 )
             )
+
+        effective_seps = compute_effective_separators(merged, use_defaults_flag)
+        retro = apply_separators_retroactively(
+            db,
+            folder_name,
+            effective_seps,
+            reason_tag="decision_separator_apply",
+        )
+        undo_snap["excluded_batch_id"] = retro["batch_id"]
+        undo_snap["excluded_count"] = retro["excluded_count"]
+        payload["_undo_snapshot"] = undo_snap
         payload["detected_separators"] = valid_seps
+        payload["retro_excluded_count"] = retro["excluded_count"]
+        payload["retro_episodes_affected"] = retro["episodes_affected"]
         ev.verdict = "detected"
         ev.applied = 1
         ev.updated_at = now_ts
         _save_eval_payload(ev, payload)
+        if retro["excluded_count"] > 0:
+            return (
+                True,
+                f"구분선 {len(valid_seps)}개 등록 + 기존 {retro['episodes_affected']}화 {retro['excluded_count']}문단 자동 제외 완료",
+            )
         return True, f"구분선 {len(valid_seps)}개 등록 완료"
 
     if ev.module_key == "book_tagging":
@@ -1059,7 +1361,14 @@ def apply_evaluation_record(
             return False, f"검수완료 잠금 회차 보호({trans.url})"
 
         edited_text = ov.get("edited_translated")
-        apply_clean_orig = bool(ov.get("apply_clean_original", payload.get("has_concatenated_in_db")))
+        if edited_text is None and ev.verdict != "standard_furigana":
+            fresh_sugg = _suggest_ruby_paren_rewrite(trans.translated or "", "legacy_paren_to_ruby")
+            edited_text = (
+                fresh_sugg
+                if fresh_sugg != (trans.translated or "")
+                else payload.get("suggested_translated")
+            )
+        apply_clean_orig = bool(ov.get("apply_clean_original", True))
 
         payload["_undo_snapshot"] = {
             "kind": "web_ruby_audit",
@@ -1077,16 +1386,78 @@ def apply_evaluation_record(
             trans.updated_at = now_ts
             payload["db_translated"] = final_txt
             changed_parts.append("번역문 수정")
-        if apply_clean_orig and payload.get("clean_original_with_parens"):
-            trans.original = str(payload["clean_original_with_parens"])
+        clean_orig_src = (
+            payload.get("clean_original_with_parens")
+            if ov.get("use_paren_format")
+            else (payload.get("ruby_marked_original") or payload.get("clean_original_with_parens"))
+        )
+        if apply_clean_orig and clean_orig_src:
+            trans.original = str(clean_orig_src)
             trans.updated_at = now_ts
             payload["db_original"] = trans.original
-            changed_parts.append("원문 루비(괄호) 정제")
+            changed_parts.append("원문 루비 정제(｜단어《루비》)")
 
         ev.applied = 1
         ev.updated_at = now_ts
         _save_eval_payload(ev, payload)
         return True, f"원문 루비 검수 반영 완료 ({', '.join(changed_parts) or '확인'})"
+
+    if ev.module_key == "ruby_paren_audit":
+        tid = payload.get("translation_id")
+        if not tid and ev.entity_key.startswith("rp:"):
+            raw_tid = ev.entity_key.split(":", 1)[1]
+            if raw_tid.isdigit():
+                tid = int(raw_tid)
+        trans = db.query(Translation).filter(Translation.id == tid).first() if tid else None
+        if not trans:
+            payload["_undo_snapshot"] = {"kind": "clean_ack"}
+            ev.applied = 1
+            ev.updated_at = now_ts
+            _save_eval_payload(ev, payload)
+            return True, "괄호·루비 판정 확인 완료 (매칭 DB 단락 없음)"
+
+        if reviewed_service.is_chapter_reviewed(trans.url, trans.folderName) and not ov.get("force_if_reviewed"):
+            return False, f"검수완료 잠금 회차 보호({trans.url})"
+
+        eff_verdict = (ov.get("verdict") or ev.verdict or "normal_paren_keep").strip()
+        if eff_verdict == "normal_paren_keep" and ov.get("edited_translated") is None:
+            payload["_undo_snapshot"] = {"kind": "clean_ack"}
+            ev.applied = 1
+            ev.updated_at = now_ts
+            _save_eval_payload(ev, payload)
+            return True, "일반 괄호 보존 확인 완료"
+
+        raw_new = ov.get("edited_translated")
+        if raw_new is None:
+            fresh_sugg = _suggest_ruby_paren_rewrite(trans.translated or "", eff_verdict)
+            raw_new = (
+                fresh_sugg
+                if fresh_sugg != (trans.translated or "")
+                else payload.get("suggested_translated")
+            )
+        final_txt = (strip_html_hallucinations(str(raw_new or "")) or "").strip()
+        if not final_txt:
+            return False, "수정할 번역문이 비어 있어 반영할 수 없습니다"
+
+        payload["_undo_snapshot"] = {
+            "kind": "ruby_paren_audit",
+            "translation_id": trans.id,
+            "prev_ev_verdict": ev.verdict,
+            "prev_translated": trans.translated,
+            "prev_timestamp": trans.timestamp,
+            "prev_updated_at": trans.updated_at,
+        }
+        trans.translated = final_txt
+        trans.timestamp = now_ts
+        trans.updated_at = now_ts
+        payload["suggested_translated"] = final_txt
+        payload["translated"] = final_txt
+        ev.verdict = eff_verdict
+        ev.applied = 1
+        ev.updated_at = now_ts
+        _save_eval_payload(ev, payload)
+        invalidate_overview_cache()
+        return True, f"괄호·루비 분리 반영 완료 ({eff_verdict})"
 
     if ev.module_key == "web_illustration_scan":
         book_name = (ev.folder_name or "미분류").strip()
@@ -1141,6 +1512,65 @@ def apply_evaluation_record(
         return True, f"원문 웹 삽화를 본문({rec_pid})에 등록 완료"
 
     if ev.module_key == "web_page_audit":
+        edited_paras = ov.get("edited_paragraphs") if isinstance(ov.get("edited_paragraphs"), dict) else {}
+        sync_origs = ov.get("sync_web_originals") if isinstance(ov.get("sync_web_originals"), dict) else {}
+        prev_translations: Dict[str, Dict[str, Any]] = {}
+        updated_cnt = 0
+
+        target_tids: Set[int] = set()
+        for k in list(edited_paras.keys()) + list(sync_origs.keys()):
+            if str(k).isdigit():
+                target_tids.add(int(k))
+
+        if target_tids and ev.target_url and reviewed_service.is_chapter_reviewed(ev.target_url, ev.folder_name) and not ov.get("force_if_reviewed"):
+            return False, f"검수완료 잠금 회차 보호({ev.target_url})"
+
+        for tid_val in sorted(target_tids):
+            trans = db.query(Translation).filter(Translation.id == tid_val).first()
+            if not trans:
+                continue
+            new_t_raw = edited_paras.get(str(tid_val))
+            if new_t_raw is None:
+                new_t_raw = edited_paras.get(tid_val)
+            new_o_raw = sync_origs.get(str(tid_val))
+            if new_o_raw is None:
+                new_o_raw = sync_origs.get(tid_val)
+
+            changed_this = False
+            snap_entry = {
+                "original": trans.original,
+                "translated": trans.translated,
+                "timestamp": trans.timestamp,
+                "updated_at": trans.updated_at,
+            }
+            if new_t_raw is not None:
+                cleaned_t = (strip_html_hallucinations(str(new_t_raw)) or "").strip()
+                if cleaned_t and cleaned_t != (trans.translated or ""):
+                    trans.translated = cleaned_t
+                    trans.timestamp = now_ts
+                    trans.updated_at = now_ts
+                    changed_this = True
+            if new_o_raw is not None:
+                cleaned_o = str(new_o_raw).strip()
+                if cleaned_o and cleaned_o != (trans.original or ""):
+                    trans.original = cleaned_o
+                    trans.updated_at = now_ts
+                    changed_this = True
+            if changed_this:
+                prev_translations[str(trans.id)] = snap_entry
+                updated_cnt += 1
+
+        if prev_translations:
+            payload["_undo_snapshot"] = {
+                "kind": "web_page_audit_edits",
+                "prev_translations": prev_translations,
+            }
+            payload["applied_edits_count"] = updated_cnt
+            ev.applied = 1
+            ev.updated_at = now_ts
+            _save_eval_payload(ev, payload)
+            return True, f"원문 웹 진단 수정사항 {updated_cnt}개 문단 DB 반영 완료"
+
         payload["_undo_snapshot"] = {"kind": "clean_ack"}
         ev.applied = 1
         ev.updated_at = now_ts
@@ -1246,6 +1676,9 @@ def undo_evaluation_record(db: Session, ev: DecisionEvaluation) -> Tuple[bool, s
                     row.updated_at = snap.get("prev_updated_at")
             elif row:
                 db.delete(row)
+        excluded_batch_id = snap.get("excluded_batch_id")
+        if excluded_batch_id:
+            undo_separator_retroactive_batch(db, excluded_batch_id)
 
     elif kind == "book_tagging":
         folder_name = snap.get("folder_name")
@@ -1312,12 +1745,33 @@ def undo_evaluation_record(db: Session, ev: DecisionEvaluation) -> Tuple[bool, s
                 trans.timestamp = snap["prev_timestamp"]
             trans.updated_at = snap.get("prev_updated_at")
 
+    elif kind == "ruby_paren_audit":
+        trans = db.query(Translation).filter(Translation.id == snap.get("translation_id")).first()
+        if trans:
+            trans.translated = snap.get("prev_translated")
+            if snap.get("prev_timestamp") is not None:
+                trans.timestamp = snap["prev_timestamp"]
+            trans.updated_at = snap.get("prev_updated_at")
+        if snap.get("prev_ev_verdict"):
+            ev.verdict = snap["prev_ev_verdict"]
+
     elif kind == "web_illustration_scan":
         illu_id = snap.get("created_illustration_id")
         if illu_id:
             db.query(NovelIllustration).filter(NovelIllustration.id == illu_id).delete(synchronize_session=False)
         if snap.get("file_rel_path"):
             delete_stored_file(snap["file_rel_path"])
+
+    elif kind == "web_page_audit_edits":
+        for tid_str, prev_tr in (snap.get("prev_translations") or {}).items():
+            trans = db.query(Translation).filter(Translation.id == int(tid_str)).first()
+            if trans:
+                if prev_tr.get("original") is not None:
+                    trans.original = prev_tr["original"]
+                trans.translated = prev_tr.get("translated")
+                if prev_tr.get("timestamp") is not None:
+                    trans.timestamp = prev_tr["timestamp"]
+                trans.updated_at = prev_tr.get("updated_at")
 
     ev.applied = 0
     ev.updated_at = now_ts
@@ -1330,47 +1784,8 @@ def undo_evaluation_record(db: Session, ev: DecisionEvaluation) -> Tuple[bool, s
 # 각 모듈별 단일 배치 스텝 실행기 (1 Step = 1 API Call, TPM/RPD 안전 관리)
 # ---------------------------------------------------------------------------
 
-def _run_with_one_half_split(
-    items: List[Any],
-    try_fn: Callable[[List[Any]], Any],
-    stop_check: Optional[Callable[[], bool]] = None,
-) -> Dict[str, Any]:
-    """
-    단 1회만 반씩 쪼개기(One-Time Safety Split)를 수행합니다.
-    - 1차 호출에서 안전/정책 차단(prohibited_content/SAFETY) 발생 시 len(items) >= 2면 딱 1번만 반으로 쪼개 실행합니다.
-    - 반쪽이 실패하더라도 절대 추가 분할하지 않고 실패 결과를 반환해 원본 대기열에 다시 거치하고 다음 묶음으로 넘어가게 합니다.
-    """
-    if not items:
-        return {"calls": 0, "outcomes": []}
-
-    def _attempt(sub: List[Any]) -> Tuple[bool, Any, Optional[str]]:
-        if stop_check and stop_check():
-            raise DecisionApiError("사용자에 의해 작업이 취소되었습니다.", status_code=499)
-        try:
-            return True, try_fn(sub), None
-        except DecisionApiError as err:
-            if not err.is_safety_blocked:
-                raise
-            return False, None, str(err)
-
-    ok, res, err = _attempt(items)
-    if ok:
-        return {"calls": 1, "outcomes": [(True, items, res, None)]}
-
-    if len(items) <= 1:
-        return {"calls": 1, "outcomes": [(False, items, None, err)]}
-
-    mid = len(items) // 2
-    left, right = items[:mid], items[mid:]
-    l_ok, l_res, l_err = _attempt(left)
-    r_ok, r_res, r_err = _attempt(right)
-    return {
-        "calls": 3,
-        "outcomes": [
-            (l_ok, left, l_res, l_err),
-            (r_ok, right, r_res, r_err),
-        ],
-    }
+# 공통 1회 반분할 실행기는 decision_client.run_with_one_half_split 재사용
+_run_with_one_half_split = run_with_one_half_split
 
 
 def _execute_batch_with_single_safety_split(
@@ -1465,6 +1880,13 @@ def _step_ai_review_triage(
     if not rows:
         return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "deferred": 0, "exhausted": True}
 
+    # 로컬 tools/hdtrans 엔진으로 배치 원문 검수 초안을 1회 호출로 사전 생성 (API 쿼터 0 소모)
+    hd_draft_by_qid: Dict[int, str] = {}
+    hd_drafts_list = generate_hdtrans_drafts_for_texts([q_item.original_text or "" for q_item, _, _ in rows])
+    for (q_item, _, _), hd_txt in zip(rows, hd_drafts_list, strict=False):
+        if hd_txt:
+            hd_draft_by_qid[q_item.id] = hd_txt
+
     def _run_chunk(sub_rows):
         lines = [
             "다음 일본어 라이트노벨 문단의 [원문], [기존번역], [AI번역]을 비교해 AI번역의 품질을 판정하세요.",
@@ -1476,10 +1898,15 @@ def _step_ai_review_triage(
 
         for q_item, folder_name, url in sub_rows:
             qkey = f"q_{q_item.id}"
+            hd_draft = hd_draft_by_qid.get(q_item.id, "")
+            old_txt = (q_item.old_translated_text or "").strip()
+            ai_txt = (q_item.ai_translated_text or "").strip()
+            candidate_txt = ai_txt if (ai_txt and ai_txt != old_txt) else (hd_draft or ai_txt)
+            draft_note = f" | hdTrans초안: {hd_draft[:220]}" if (hd_draft and hd_draft != candidate_txt) else ""
             lines.append(
                 f"[ID:{q_item.id}] 원문: {(q_item.original_text or '')[:300]} | "
-                f"기존: {(q_item.old_translated_text or '')[:220]} | "
-                f"AI번역: {(q_item.ai_translated_text or '')[:300]}"
+                f"기존: {old_txt[:220]} | "
+                f"AI번역: {candidate_txt[:300]}{draft_note}"
             )
             questions[qkey] = {
                 "type": "choice",
@@ -1513,6 +1940,15 @@ def _step_ai_review_triage(
             conf = float(ans.get("confidence") or 0.0)
             if verdict in ("approve_ai", "reject_reretranslate"):
                 hits += 1
+            hd_draft = hd_draft_by_qid.get(q_item.id, "")
+            old_txt = (q_item.old_translated_text or "").strip()
+            ai_txt = (q_item.ai_translated_text or "").strip()
+            # AI 검수 큐에 신규 번역 초안이 없거나 기존 번역과 동일한 경우 hdTrans 초안을 검수 초안으로 채움
+            eff_ai_txt = q_item.ai_translated_text
+            if hd_draft and (not ai_txt or ai_txt == old_txt):
+                eff_ai_txt = hd_draft
+                if not q_item.ai_translated_text or q_item.ai_translated_text.strip() == old_txt:
+                    q_item.ai_translated_text = hd_draft
             ev = _upsert_evaluation(
                 db,
                 module_key="ai_review_triage",
@@ -1528,7 +1964,8 @@ def _step_ai_review_triage(
                     "translation_id": q_item.translation_id,
                     "original_text": q_item.original_text,
                     "old_translated_text": q_item.old_translated_text,
-                    "ai_translated_text": q_item.ai_translated_text,
+                    "ai_translated_text": eff_ai_txt,
+                    "hdtrans_draft": hd_draft,
                     "probabilities": ans.get("probabilities") or {},
                 },
             )
@@ -1607,6 +2044,8 @@ def _step_separator_detect(
                     "key": f"T{ep_idx}_{idx}",
                     "text": txt,
                     "is_top": True,
+                    "ep_idx": ep_idx,
+                    "ep_url": ep_url,
                 })
         for idx, p in enumerate(bot_slice, start=1):
             txt = (p.original or "").strip()
@@ -1616,6 +2055,8 @@ def _step_separator_detect(
                     "key": f"B{ep_idx}_{idx}",
                     "text": txt,
                     "is_top": False,
+                    "ep_idx": ep_idx,
+                    "ep_url": ep_url,
                 })
 
     if not ep_urls or not para_fragments:
@@ -1634,11 +2075,11 @@ def _step_separator_detect(
         db.commit()
         return {"calls": 0, "items": 1, "hits": 0, "applied": 0, "deferred": 0, "exhausted": False}
 
-    def _call_sep_chunk(sub_frags: List[Dict[str, Any]]) -> Tuple[List[str], List[float], Any, Any]:
+    def _call_sep_chunk(sub_frags: List[Dict[str, Any]]) -> Tuple[List[str], List[float], Any, Any, List[Dict[str, Any]]]:
         slice_lines: List[str] = [f"소설 '{target_book}'의 대표 회차 상단·하단 문단입니다. 본문과 작가 머리말/후기를 구분하는 경계 문단을 찾으세요."]
         top_criteria: Dict[str, str] = {"NONE": "머리말 구분선 없음"}
         bot_criteria: Dict[str, str] = {"NONE": "후기 구분선 없음"}
-        key_to_text: Dict[str, str] = {}
+        key_to_meta: Dict[str, Dict[str, Any]] = {}
         last_section: Optional[str] = None
 
         for frag in sub_frags:
@@ -1651,11 +2092,19 @@ def _step_separator_detect(
             if frag["is_top"]:
                 if len(txt) <= 45 and len(top_criteria) < 40:
                     top_criteria[k] = txt[:45]
-                    key_to_text[k] = txt
+                    key_to_meta[k] = {
+                        "text": txt,
+                        "ep_idx": frag.get("ep_idx"),
+                        "ep_url": frag.get("ep_url"),
+                    }
             else:
                 if len(txt) <= 45 and len(bot_criteria) < 60:
                     bot_criteria[k] = txt[:45]
-                    key_to_text[k] = txt
+                    key_to_meta[k] = {
+                        "text": txt,
+                        "ep_idx": frag.get("ep_idx"),
+                        "ep_url": frag.get("ep_url"),
+                    }
 
         questions: Dict[str, Dict[str, Any]] = {
             "has_preface": {
@@ -1697,12 +2146,23 @@ def _step_separator_detect(
         answers = res.get("answers") or {}
         part_detected: List[str] = []
         part_confs: List[float] = []
-        for qname in ("preface_sep", "afterword_sep"):
+        part_matches: List[Dict[str, Any]] = []
+        for qname, role in (("preface_sep", "preface"), ("afterword_sep", "afterword")):
             a = answers.get(qname) or {}
             chosen = a.get("choice")
             c_val = float(a.get("confidence") or 0.0)
-            if chosen and chosen != "NONE" and chosen in key_to_text:
-                sep_txt = key_to_text[chosen].strip()
+            if chosen and chosen != "NONE" and chosen in key_to_meta:
+                meta = key_to_meta[chosen]
+                sep_txt = str(meta.get("text") or "").strip()
+                if sep_txt:
+                    part_matches.append({
+                        "role": role,
+                        "key": chosen,
+                        "separator": sep_txt,
+                        "ep_idx": meta.get("ep_idx"),
+                        "ep_url": meta.get("ep_url"),
+                        "confidence": round(c_val, 4),
+                    })
                 if sep_txt and sep_txt not in DEFAULT_GLOBAL_SEPARATORS and sep_txt not in part_detected:
                     part_detected.append(sep_txt)
                     part_confs.append(c_val)
@@ -1710,7 +2170,7 @@ def _step_separator_detect(
         aft_prob = (answers.get("has_afterword") or {}).get("noul")
         if not part_confs:
             part_confs.append(float((answers.get("has_afterword") or {}).get("confidence") or 0.8))
-        return part_detected, part_confs, pref_prob, aft_prob
+        return part_detected, part_confs, pref_prob, aft_prob, part_matches
 
     def _defer_book(err_msg: str):
         skip_set.add(f"book:{target_book}")
@@ -1724,7 +2184,11 @@ def _step_separator_detect(
     confs: List[float] = []
     has_pref_vals: List[float] = []
     has_aft_vals: List[float] = []
-    for part_det, part_confs, pref_p, aft_p in split_out["results"]:
+    matched_samples: List[Dict[str, Any]] = []
+    seen_match_keys: Set[Tuple[Any, Any, Any]] = set()
+    preface_urls: List[str] = []
+    afterword_urls: List[str] = []
+    for part_det, part_confs, pref_p, aft_p, part_matches in split_out["results"]:
         for sep_txt in part_det:
             if sep_txt not in detected:
                 detected.append(sep_txt)
@@ -1733,7 +2197,22 @@ def _step_separator_detect(
             has_pref_vals.append(float(pref_p))
         if aft_p is not None:
             has_aft_vals.append(float(aft_p))
+        for m in part_matches:
+            mk_tuple = (m.get("role"), m.get("ep_url"), m.get("separator"))
+            if mk_tuple not in seen_match_keys:
+                seen_match_keys.add(mk_tuple)
+                matched_samples.append(m)
+            m_url = m.get("ep_url")
+            if m.get("role") == "preface" and m_url and m_url not in preface_urls:
+                preface_urls.append(m_url)
+            elif m.get("role") == "afterword" and m_url and m_url not in afterword_urls:
+                afterword_urls.append(m_url)
 
+    resolved_target_url = (
+        (preface_urls[0] if preface_urls else None)
+        or (afterword_urls[0] if afterword_urls else None)
+        or ep_urls[0]
+    )
     verdict = "detected" if detected else "none_detected"
     best_conf = max(confs) if confs else 0.8
     ev = _upsert_evaluation(
@@ -1741,7 +2220,7 @@ def _step_separator_detect(
         module_key="separator_detect",
         entity_key=f"book:{target_book}",
         folder_name=target_book,
-        target_url=ep_urls[0],
+        target_url=resolved_target_url,
         verdict=verdict,
         confidence=best_conf,
         score=None,
@@ -1751,6 +2230,9 @@ def _step_separator_detect(
             "has_preface_prob": max(has_pref_vals) if has_pref_vals else None,
             "has_afterword_prob": max(has_aft_vals) if has_aft_vals else None,
             "sample_urls": ep_urls,
+            "preface_url": preface_urls[0] if preface_urls else None,
+            "afterword_url": afterword_urls[0] if afterword_urls else None,
+            "matched_samples": matched_samples,
             "partial_safety_skipped": split_out["had_partial_block"],
         },
     )
@@ -1761,50 +2243,23 @@ def _step_separator_detect(
             applied_cnt = 1
 
     db.commit()
+    if applied_cnt > 0:
+        notify_separators_updated(target_book)
     return {"calls": split_out["calls"], "items": 1, "hits": len(detected), "applied": applied_cnt, "deferred": 0, "exhausted": False}
 
 
-def _step_semantic_audit(
+def audit_single_episode_semantic(
     db: Session,
     *,
+    ep_url: str,
+    folder_name: Optional[str],
+    ep_title: Optional[str],
     auto_apply: bool = False,
     stop_check: Optional[Callable[[], bool]] = None,
     skip_keys: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
+    """단일 회차(`ep_url`)의 의미 오역·누락·환각 여부를 Decisions API로 감사하고 결과를 저장합니다."""
     skip_set = skip_keys if skip_keys is not None else set()
-    normal_books = _get_normal_books(db)
-    audited_urls = {
-        ek[3:]
-        for (ek,) in db.query(DecisionEvaluation.entity_key)
-        .filter(DecisionEvaluation.module_key == "semantic_audit")
-        .all()
-        if ek and ek.startswith("ep:")
-    }
-    target: Optional[Tuple[str, str, Optional[str]]] = None
-    for book in normal_books:
-        ep_rows = (
-            db.query(Translation.url, Translation.title)
-            .filter(
-                Translation.folderName == book,
-                Translation.url.isnot(None),
-                Translation.translated.isnot(None),
-                Translation.translated != "",
-            )
-            .group_by(Translation.url)
-            .order_by(func.max(Translation.id).desc())
-            .all()
-        )
-        for ep_url, ep_title in ep_rows:
-            if ep_url and ep_url not in audited_urls and f"ep:{ep_url}" not in skip_set:
-                target = (ep_url, book, ep_title)
-                break
-        if target:
-            break
-
-    if not target:
-        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "deferred": 0, "exhausted": True}
-
-    ep_url, folder_name, ep_title = target
     paras = (
         db.query(Translation)
         .filter(
@@ -1837,7 +2292,7 @@ def _step_semantic_audit(
         invalidate_overview_cache()
         return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "deferred": 0, "exhausted": False}
 
-    def _call_audit_chunk(sub_paras: List[Translation]) -> Tuple[List[Dict[str, Any]], float, int]:
+    def _call_audit_chunk(sub_paras: List[Translation]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], float, int]:
         lines = [
             f"일본어 웹소설 '{folder_name}' ({ep_title or ep_url}) 문단별 원문↔한국어 번역문 대조 목록입니다.",
             "",
@@ -1939,6 +2394,189 @@ def _step_semantic_audit(
     db.commit()
     invalidate_overview_cache()
     return {"calls": split_out["calls"], "items": total_checked, "hits": len(flagged), "applied": applied_cnt, "deferred": 0, "exhausted": False}
+
+
+def _step_semantic_audit(
+    db: Session,
+    *,
+    auto_apply: bool = False,
+    stop_check: Optional[Callable[[], bool]] = None,
+    skip_keys: Optional[Set[str]] = None,
+) -> Dict[str, Any]:
+    skip_set = skip_keys if skip_keys is not None else set()
+    normal_books = _get_normal_books(db)
+    audited_urls = {
+        ek[3:]
+        for (ek,) in db.query(DecisionEvaluation.entity_key)
+        .filter(DecisionEvaluation.module_key == "semantic_audit")
+        .all()
+        if ek and ek.startswith("ep:")
+    }
+    target: Optional[Tuple[str, str, Optional[str]]] = None
+    for book in normal_books:
+        ep_rows = (
+            db.query(Translation.url, Translation.title)
+            .filter(
+                Translation.folderName == book,
+                Translation.url.isnot(None),
+                Translation.translated.isnot(None),
+                Translation.translated != "",
+            )
+            .group_by(Translation.url)
+            .order_by(func.max(Translation.id).desc())
+            .all()
+        )
+        for ep_url, ep_title in ep_rows:
+            if ep_url and ep_url not in audited_urls and f"ep:{ep_url}" not in skip_set:
+                target = (ep_url, book, ep_title)
+                break
+        if target:
+            break
+
+    if not target:
+        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "deferred": 0, "exhausted": True}
+
+    ep_url, folder_name, ep_title = target
+    return audit_single_episode_semantic(
+        db,
+        ep_url=ep_url,
+        folder_name=folder_name,
+        ep_title=ep_title,
+        auto_apply=auto_apply,
+        stop_check=stop_check,
+        skip_keys=skip_set,
+    )
+
+
+def audit_ruby_paren_rows(
+    db: Session,
+    rows: List[Translation],
+    *,
+    auto_apply: bool = False,
+    stop_check: Optional[Callable[[], bool]] = None,
+    skip_keys: Optional[Set[str]] = None,
+) -> Dict[str, Any]:
+    """주어진 Translation 행 묶음에 대해 일반 괄호 vs 루비 괄호 구분 판정을 수행합니다."""
+    skip_set = skip_keys if skip_keys is not None else set()
+    if not rows:
+        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "deferred": 0, "exhausted": False}
+
+    def _run_chunk(sub_rows: List[Translation]) -> Dict[str, Any]:
+        lines = [
+            "다음 일본어 원문과 한국어 번역문에 포함된 `단어(내용)` 또는 `단어《내용》` 표기가 루비용 괄호인지 일반 부연·강조 괄호인지 구분하세요.",
+            "- 일반 설명·속마음·주석 괄호(`그녀(소꿉친구)` 등)는 normal_paren_keep으로 유지합니다.",
+            "- 번역문 소괄호에 들어간 고유명사 독음·이명·별칭·외래어 루비(`빙탄환(아이스 불릿)`)는 legacy_paren_to_ruby(`｜단어《루비》`) 대상입니다.",
+            "- 앞 단어에 붙여 쓴 일반 이중화살괄호 강조·칭호(`성녀에게서《비밀》`)는 angle_not_ruby_fix로 공백 분리 대상입니다.",
+            "",
+        ]
+        questions: Dict[str, Dict[str, Any]] = {}
+        meta: Dict[str, Translation] = {}
+        for tr in sub_rows:
+            qk = f"rp_{tr.id}"
+            lines.append(
+                f"[#{tr.id} {tr.folderName or '미분류'}] 원문: {(tr.original or '')[:240]} => 번역: {(tr.translated or '')[:260]}"
+            )
+            questions[qk] = {
+                "type": "choice",
+                "instructions": f"#{tr.id} 번역문 내 괄호/화살괄호 유형 판정",
+                "criteria": {
+                    "legacy_paren_to_ruby": "번역문의 단어(내용)가 후리가나·이명·독음 루비이므로 ｜단어《루비》로 분리 필요",
+                    "angle_not_ruby_fix": "번역문의 단어《내용》이 루비가 아닌 일반 강조·칭호 괄호이므로 공백 분리 필요",
+                    "ruby_add_pipe": "번역문의 단어《루비》가 진짜 루비이며 ｜단어《루비》로 명확화 필요",
+                    "normal_paren_keep": "일반 설명·속마음·주석 괄호이거나 이미 올바른 루비(｜단어《루비》)이므로 유지",
+                },
+            }
+            meta[qk] = tr
+
+        res = call_decisions_api(
+            "\n".join(lines),
+            questions,
+            module_key="ruby_paren_audit",
+            target_label=f"괄호·루비 구분 {len(sub_rows)}건 (#{sub_rows[0].id}~#{sub_rows[-1].id})",
+            items_processed=len(sub_rows),
+            hits_counter=lambda ans: sum(
+                1
+                for v in ans.values()
+                if isinstance(v, dict)
+                and v.get("choice") in ("legacy_paren_to_ruby", "angle_not_ruby_fix", "ruby_add_pipe")
+            ),
+            stop_check=stop_check,
+        )
+        answers = res.get("answers") or {}
+        applied_cnt = 0
+        hits = 0
+        for qk, tr in meta.items():
+            ans = answers.get(qk) or {}
+            verdict = str(ans.get("choice") or "normal_paren_keep")
+            conf = float(ans.get("confidence") or 0.0)
+            suggested = _suggest_ruby_paren_rewrite(tr.translated or "", verdict)
+            needs_change = verdict != "normal_paren_keep" and suggested != (tr.translated or "")
+            if needs_change:
+                hits += 1
+            ev = _upsert_evaluation(
+                db,
+                module_key="ruby_paren_audit",
+                entity_key=f"rp:{tr.id}",
+                folder_name=tr.folderName,
+                target_url=tr.url,
+                verdict=verdict if (needs_change or verdict == "normal_paren_keep") else "normal_paren_keep",
+                confidence=conf,
+                score=None,
+                applied=0 if needs_change else 1,
+                payload={
+                    "translation_id": tr.id,
+                    "pid": tr.pid,
+                    "episode_title": tr.title,
+                    "original": tr.original,
+                    "translated": tr.translated,
+                    "suggested_translated": suggested,
+                    "probabilities": ans.get("probabilities") or {},
+                },
+            )
+            if auto_apply and needs_change and conf >= 0.90:
+                ok, _ = apply_evaluation_record(db, ev)
+                if ok:
+                    applied_cnt += 1
+
+        db.commit()
+        adjust_ruby_paren_cache(-len(sub_rows))
+        return {"calls": 1, "items": len(sub_rows), "hits": hits, "applied": applied_cnt, "exhausted": False}
+
+    def _defer_rows(failed_rows: List[Translation], err_msg: str):
+        for tr in failed_rows:
+            skip_set.add(f"rp:{tr.id}")
+        logger.info(
+            f"[DecisionSplit] ruby_paren_audit {len(failed_rows)}건 차단으로 대기 거치 및 다음 묶음 이동 ({err_msg[:120]})"
+        )
+
+    return _execute_batch_with_single_safety_split(rows, _run_chunk, _defer_rows, stop_check)
+
+
+def _step_ruby_paren_audit(
+    db: Session,
+    *,
+    auto_apply: bool = False,
+    stop_check: Optional[Callable[[], bool]] = None,
+    skip_keys: Optional[Set[str]] = None,
+) -> Dict[str, Any]:
+    skip_set = skip_keys if skip_keys is not None else set()
+    excluded_folders = _get_excluded_decision_folders(db)
+    excluded_ids = _get_evaluated_id_set(db, "ruby_paren_audit", "rp:") | _extract_prefixed_ids(skip_set, "rp:")
+    rows = _fetch_ruby_paren_batch(
+        db,
+        excluded_folders=excluded_folders,
+        excluded_ids=excluded_ids,
+        limit=30,
+    )
+    if not rows:
+        return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "deferred": 0, "exhausted": True}
+    return audit_ruby_paren_rows(
+        db,
+        rows,
+        auto_apply=auto_apply,
+        stop_check=stop_check,
+        skip_keys=skip_set,
+    )
 
 
 def _step_reretranslate_routing(
@@ -2694,6 +3332,7 @@ STEP_RUNNERS = {
     "ai_review_triage": _step_ai_review_triage,
     "separator_detect": _step_separator_detect,
     "semantic_audit": _step_semantic_audit,
+    "ruby_paren_audit": _step_ruby_paren_audit,
     "reretranslate_routing": _step_reretranslate_routing,
     "character_disambig": _step_character_disambig,
     "book_tagging": _step_book_tagging,
@@ -2702,6 +3341,43 @@ STEP_RUNNERS = {
     "web_illustration_scan": _step_web_illustration_scan,
     "web_page_audit": _step_web_page_audit,
 }
+
+
+def reset_module_evaluations(
+    db: Session,
+    module_key: str,
+    *,
+    undo_applied: bool = True,
+) -> Dict[str, Any]:
+    """
+    지정된 모듈의 기존 판정 결과(`DecisionEvaluation`)를 안전하게 초기화합니다.
+    - `undo_applied=True`이면 DB 반영 완료(`applied=1`) 레코드를 먼저 `_undo_snapshot` 기준으로 원복합니다.
+    - 원복 후 해당 모듈의 평가 레코드를 삭제하여 전 번역문/대상을 다시 스캔할 수 있게 합니다.
+    """
+    if module_key not in ALL_MODULE_SPECS:
+        raise ValueError(f"지원하지 않는 모듈입니다: {module_key}")
+
+    rows = (
+        db.query(DecisionEvaluation)
+        .filter(DecisionEvaluation.module_key == module_key)
+        .order_by(DecisionEvaluation.id.desc())
+        .all()
+    )
+    undone_count = 0
+    for ev in rows:
+        if undo_applied and ev.applied == 1:
+            ok, _ = undo_evaluation_record(db, ev)
+            if ok:
+                undone_count += 1
+        db.delete(ev)
+
+    db.commit()
+    invalidate_overview_cache(include_heavy_scans=True)
+    return {
+        "module_key": module_key,
+        "deleted_count": len(rows),
+        "undone_count": undone_count,
+    }
 
 
 def _check_sweep_quota_stop(
