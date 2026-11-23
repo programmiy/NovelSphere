@@ -72,16 +72,20 @@ STANDARD_NOVEL_TAGS = [
     "던전/헌터", "추리/미스터리", "SF/메카", "코미디", "드라마",
 ]
 
+AI_REVIEW_TRIAGE_BATCH_SIZE = 10
+SEMANTIC_AUDIT_CHUNK_SIZE = 40
+RUBY_PAREN_AUDIT_BATCH_SIZE = 15
+
 # 모듈별 메타데이터 (1~4번 매핑 + ROI 기본 가중치)
 MODULE_SPECS: Dict[str, Dict[str, Any]] = {
     "ai_review_triage": {
         "module_key": "ai_review_triage",
         "point_badge": "2번 핵심",
         "title": "AI 검수 대기열 자동 판정",
-        "description": "ai_review_queue 미검수 항목을 30건씩 묶어 승인/직접확인/재번역 거절 확률을 채점합니다.",
+        "description": "ai_review_queue 미검수 항목을 10건씩 묶어 승인/직접확인/재번역 거절 확률을 채점합니다.",
         "impact_weight": 95.0,
-        "items_per_call": 30,
-        "est_tokens_per_call": 6000,
+        "items_per_call": 10,
+        "est_tokens_per_call": 1800,
     },
     "separator_detect": {
         "module_key": "separator_detect",
@@ -96,10 +100,10 @@ MODULE_SPECS: Dict[str, Dict[str, Any]] = {
         "module_key": "semantic_audit",
         "point_badge": "2번+",
         "title": "회차 의미 오역·누락 전수 감사",
-        "description": "룰베이스가 못 잡는 문맥 이탈·의미 누락·환각을 회차 단위 1호출로 스캔해 검수 큐에 적재합니다.",
+        "description": "룰베이스가 못 잡는 문맥 이탈·의미 누락·환각을 40문단 청크 단위로 스캔해 검수 큐에 적재합니다.",
         "impact_weight": 85.0,
         "items_per_call": 1,
-        "est_tokens_per_call": 11500,
+        "est_tokens_per_call": 4500,
     },
     "ruby_paren_audit": {
         "module_key": "ruby_paren_audit",
@@ -107,8 +111,8 @@ MODULE_SPECS: Dict[str, Dict[str, Any]] = {
         "title": "전 번역문 일반 괄호 vs 루비 괄호 구분",
         "description": "기존 레거시 번역문 전체의 `단어(내용)`·`단어《내용》`을 스캔해 일반 부연 괄호와 루비 괄호(`｜단어《루비》`)를 구분·정규화합니다.",
         "impact_weight": 80.0,
-        "items_per_call": 30,
-        "est_tokens_per_call": 5800,
+        "items_per_call": 15,
+        "est_tokens_per_call": 1500,
     },
     "reretranslate_routing": {
         "module_key": "reretranslate_routing",
@@ -117,7 +121,7 @@ MODULE_SPECS: Dict[str, Dict[str, Any]] = {
         "description": "거절된 문장을 단순 글자 수 대신 구문 난이도 기반으로 gemini-3.5~3.8-flash 모델에 배정합니다.",
         "impact_weight": 75.0,
         "items_per_call": 40,
-        "est_tokens_per_call": 5200,
+        "est_tokens_per_call": 2600,
     },
     "character_disambig": {
         "module_key": "character_disambig",
@@ -126,7 +130,7 @@ MODULE_SPECS: Dict[str, Dict[str, Any]] = {
         "description": "인명 교정 스캔 후보 중 실제 인물명과 일반 명사 오탐을 판별합니다.",
         "impact_weight": 55.0,
         "items_per_call": 35,
-        "est_tokens_per_call": 4800,
+        "est_tokens_per_call": 2500,
     },
     "book_tagging": {
         "module_key": "book_tagging",
@@ -135,7 +139,7 @@ MODULE_SPECS: Dict[str, Dict[str, Any]] = {
         "description": "작품 줄거리 및 도입부를 분석해 표준 장르/소재 태그를 자동 추천·부여합니다.",
         "impact_weight": 50.0,
         "items_per_call": 1,
-        "est_tokens_per_call": 4200,
+        "est_tokens_per_call": 2600,
     },
     "illustration_match": {
         "module_key": "illustration_match",
@@ -393,7 +397,7 @@ def _fetch_ruby_paren_batch(
     *,
     excluded_folders: Set[str],
     excluded_ids: Set[int],
-    limit: int = 30,
+    limit: int = RUBY_PAREN_AUDIT_BATCH_SIZE,
     target_url: Optional[str] = None,
 ) -> List[Translation]:
     """전 번역문(또는 특정 회차 URL)에서 일반 괄호·루비 구분 검수 대상 문단을 추출합니다."""
@@ -1875,7 +1879,7 @@ def _step_ai_review_triage(
         status="pending_review",
         excluded_folders=excluded_folders,
         excluded_ids=excluded_ids,
-        limit=30,
+        limit=AI_REVIEW_TRIAGE_BATCH_SIZE,
     )
     if not rows:
         return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "deferred": 0, "exhausted": True}
@@ -1889,8 +1893,8 @@ def _step_ai_review_triage(
 
     def _run_chunk(sub_rows):
         lines = [
-            "다음 일본어 라이트노벨 문단의 [원문], [기존번역], [AI번역]을 비교해 AI번역의 품질을 판정하세요.",
-            "판정 기준: approve_ai(원문 의미·어조 보존 및 자연스러운 한국어), needs_human(애매함/고유명사 확인 필요), reject_reretranslate(오역/누락/번역투 불량).",
+            "다음 일본어 라이트노벨 문단의 [원문], [기존], [AI번역]을 비교해 AI번역의 품질을 판정하세요.",
+            "판정 기준: approve_ai(원문 의미·뉘앙스·어조 정상 승인), needs_human(애매함·고유명사 수동 확인), reject_reretranslate(오역·누락·번역투 불량으로 재번역).",
             "",
         ]
         questions: Dict[str, Dict[str, Any]] = {}
@@ -1901,20 +1905,20 @@ def _step_ai_review_triage(
             hd_draft = hd_draft_by_qid.get(q_item.id, "")
             old_txt = (q_item.old_translated_text or "").strip()
             ai_txt = (q_item.ai_translated_text or "").strip()
-            candidate_txt = ai_txt if (ai_txt and ai_txt != old_txt) else (hd_draft or ai_txt)
-            draft_note = f" | hdTrans초안: {hd_draft[:220]}" if (hd_draft and hd_draft != candidate_txt) else ""
+            has_distinct_ai = bool(ai_txt and ai_txt != old_txt)
+            candidate_txt = ai_txt if has_distinct_ai else (hd_draft or ai_txt)
             lines.append(
                 f"[ID:{q_item.id}] 원문: {(q_item.original_text or '')[:300]} | "
                 f"기존: {old_txt[:220]} | "
-                f"AI번역: {candidate_txt[:300]}{draft_note}"
+                f"AI번역: {candidate_txt[:300]}"
             )
             questions[qkey] = {
                 "type": "choice",
-                "instructions": f"ID:{q_item.id}의 AI번역 판정",
+                "instructions": f"ID:{q_item.id} 판정",
                 "criteria": {
-                    "approve_ai": "원문 의미·뉘앙스 정상 번역",
-                    "needs_human": "애매하여 수동 확인 필요",
-                    "reject_reretranslate": "오역·누락·부자연스러워 재번역 필요",
+                    "approve_ai": "정상 승인",
+                    "needs_human": "수동 확인",
+                    "reject_reretranslate": "오역·재번역",
                 },
             }
             meta_by_qkey[qkey] = (q_item, folder_name, url)
@@ -2295,6 +2299,7 @@ def audit_single_episode_semantic(
     def _call_audit_chunk(sub_paras: List[Translation]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], float, int]:
         lines = [
             f"일본어 웹소설 '{folder_name}' ({ep_title or ep_url}) 문단별 원문↔한국어 번역문 대조 목록입니다.",
+            "각 문단에 원문 대비 심각한 오역·누락·환각·번역거절 오류가 있으면 예, 정상이면 아니오로 답하세요.",
             "",
         ]
         questions: Dict[str, Dict[str, Any]] = {}
@@ -2304,7 +2309,7 @@ def audit_single_episode_semantic(
             lines.append(f"[#{p.id}] {(p.original or '')[:260]} => {(p.translated or '')[:260]}")
             questions[qkey] = {
                 "type": "noul",
-                "instructions": f"#{p.id}: 원문 대비 심각한 오역·누락·환각·거절 오류입니까?",
+                "instructions": f"#{p.id}: 오역·누락?",
             }
             by_qkey[qkey] = p
 
@@ -2349,15 +2354,42 @@ def audit_single_episode_semantic(
         skip_set.add(f"ep:{ep_url}")
         logger.info(f"[DecisionSplit] semantic_audit '{ep_url}' 차단으로 대기 거치 및 다음 회차 이동 ({err_msg[:120]})")
 
-    split_out = _execute_context_with_single_safety_split(auditable, _call_audit_chunk, _defer_ep, stop_check)
-    if split_out["deferred"]:
-        return {"calls": split_out["calls"], "items": 0, "hits": 0, "applied": 0, "deferred": 1, "exhausted": False}
+    chunks = [
+        auditable[i : i + SEMANTIC_AUDIT_CHUNK_SIZE]
+        for i in range(0, len(auditable), SEMANTIC_AUDIT_CHUNK_SIZE)
+    ]
+    total_calls = 0
+    ok_results: List[Tuple[List[Dict[str, Any]], List[Dict[str, Any]], float, int]] = []
+    had_any_partial_block = False
+    last_chunk_err = "safety_blocked"
+
+    for chunk in chunks:
+        chunk_err_holder: List[str] = []
+        split_out = _execute_context_with_single_safety_split(
+            chunk,
+            _call_audit_chunk,
+            lambda msg, _h=chunk_err_holder: _h.append(msg),
+            stop_check,
+        )
+        total_calls += int(split_out["calls"])
+        if split_out["deferred"]:
+            had_any_partial_block = True
+            if chunk_err_holder:
+                last_chunk_err = chunk_err_holder[-1]
+        else:
+            ok_results.extend(split_out["results"])
+            if split_out["had_partial_block"]:
+                had_any_partial_block = True
+
+    if not ok_results:
+        _defer_ep(last_chunk_err)
+        return {"calls": total_calls, "items": 0, "hits": 0, "applied": 0, "deferred": 1, "exhausted": False}
 
     flagged: List[Dict[str, Any]] = []
     near_miss_candidates: List[Dict[str, Any]] = []
     max_prob = 0.0
     total_checked = 0
-    for part_flagged, part_near, part_max, part_len in split_out["results"]:
+    for part_flagged, part_near, part_max, part_len in ok_results:
         flagged.extend(part_flagged)
         near_miss_candidates.extend(part_near)
         max_prob = max(max_prob, part_max)
@@ -2382,7 +2414,7 @@ def audit_single_episode_semantic(
             "flagged": flagged,
             "near_miss_candidates": near_miss_candidates[:15],
             "max_prob": round(max_prob, 4),
-            "partial_safety_skipped": split_out["had_partial_block"],
+            "partial_safety_skipped": had_any_partial_block,
         },
     )
     applied_cnt = 0
@@ -2393,7 +2425,7 @@ def audit_single_episode_semantic(
 
     db.commit()
     invalidate_overview_cache()
-    return {"calls": split_out["calls"], "items": total_checked, "hits": len(flagged), "applied": applied_cnt, "deferred": 0, "exhausted": False}
+    return {"calls": total_calls, "items": total_checked, "hits": len(flagged), "applied": applied_cnt, "deferred": 0, "exhausted": False}
 
 
 def _step_semantic_audit(
@@ -2464,9 +2496,10 @@ def audit_ruby_paren_rows(
     def _run_chunk(sub_rows: List[Translation]) -> Dict[str, Any]:
         lines = [
             "다음 일본어 원문과 한국어 번역문에 포함된 `단어(내용)` 또는 `단어《내용》` 표기가 루비용 괄호인지 일반 부연·강조 괄호인지 구분하세요.",
-            "- 일반 설명·속마음·주석 괄호(`그녀(소꿉친구)` 등)는 normal_paren_keep으로 유지합니다.",
+            "- 일반 설명·속마음·주석 괄호(`그녀(소꿉친구)` 등) 또는 이미 ｜로 표시된 루비는 normal_paren_keep으로 유지합니다.",
             "- 번역문 소괄호에 들어간 고유명사 독음·이명·별칭·외래어 루비(`빙탄환(아이스 불릿)`)는 legacy_paren_to_ruby(`｜단어《루비》`) 대상입니다.",
             "- 앞 단어에 붙여 쓴 일반 이중화살괄호 강조·칭호(`성녀에게서《비밀》`)는 angle_not_ruby_fix로 공백 분리 대상입니다.",
+            "- ｜가 빠진 진짜 루비 `단어《루비》`는 ruby_add_pipe 대상입니다.",
             "",
         ]
         questions: Dict[str, Dict[str, Any]] = {}
@@ -2478,12 +2511,12 @@ def audit_ruby_paren_rows(
             )
             questions[qk] = {
                 "type": "choice",
-                "instructions": f"#{tr.id} 번역문 내 괄호/화살괄호 유형 판정",
+                "instructions": f"#{tr.id} 괄호 유형",
                 "criteria": {
-                    "legacy_paren_to_ruby": "번역문의 단어(내용)가 후리가나·이명·독음 루비이므로 ｜단어《루비》로 분리 필요",
-                    "angle_not_ruby_fix": "번역문의 단어《내용》이 루비가 아닌 일반 강조·칭호 괄호이므로 공백 분리 필요",
-                    "ruby_add_pipe": "번역문의 단어《루비》가 진짜 루비이며 ｜단어《루비》로 명확화 필요",
-                    "normal_paren_keep": "일반 설명·속마음·주석 괄호이거나 이미 올바른 루비(｜단어《루비》)이므로 유지",
+                    "legacy_paren_to_ruby": "루비 소괄호->｜단어《루비》",
+                    "angle_not_ruby_fix": "일반 화살괄호 공백 분리",
+                    "ruby_add_pipe": "루비 화살괄호 ｜ 추가",
+                    "normal_paren_keep": "일반 괄호·정상 루비 유지",
                 },
             }
             meta[qk] = tr
@@ -2566,7 +2599,7 @@ def _step_ruby_paren_audit(
         db,
         excluded_folders=excluded_folders,
         excluded_ids=excluded_ids,
-        limit=30,
+        limit=RUBY_PAREN_AUDIT_BATCH_SIZE,
     )
     if not rows:
         return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "deferred": 0, "exhausted": True}
@@ -2600,7 +2633,11 @@ def _step_reretranslate_routing(
         return {"calls": 0, "items": 0, "hits": 0, "applied": 0, "deferred": 0, "exhausted": True}
 
     def _run_chunk(sub_rows):
-        lines = ["거절된 일본어 문장을 재번역할 때 필요한 모델 등급을 난이도 기준으로 선택하세요.", ""]
+        lines = [
+            "거절된 일본어 문장을 재번역할 때 필요한 모델 등급을 난이도 기준으로 선택하세요.",
+            "기준: gemini-3.5-flash(단순 짧은 문장), gemini-3.6-flash(일반 서술·대화), gemini-3.7-flash(감정·구어체·복문), gemini-3.8-flash(고난도 은유·소형가나·고유명사 밀집).",
+            "",
+        ]
         questions: Dict[str, Dict[str, Any]] = {}
         meta: Dict[str, Tuple[AiReviewQueue, Optional[str], Optional[str]]] = {}
         for q_item, folder_name, url in sub_rows:
@@ -2608,12 +2645,12 @@ def _step_reretranslate_routing(
             lines.append(f"[ID:{q_item.id}] {(q_item.original_text or '')[:300]}")
             questions[qkey] = {
                 "type": "choice",
-                "instructions": f"ID:{q_item.id} 재번역 난이도 적합 모델",
+                "instructions": f"ID:{q_item.id} 모델",
                 "criteria": {
-                    "gemini-3.5-flash": "짧고 단순한 문장",
-                    "gemini-3.6-flash": "무난한 일반 서술·대화",
-                    "gemini-3.7-flash": "감정·구어체·복문 포함",
-                    "gemini-3.8-flash": "고난도 은유·소형가나·고유명사 밀집",
+                    "gemini-3.5-flash": "단순 문장",
+                    "gemini-3.6-flash": "일반 서술·대화",
+                    "gemini-3.7-flash": "감정·구어·복문",
+                    "gemini-3.8-flash": "고난도 은유·고유명사",
                 },
             }
             meta[qkey] = (q_item, folder_name, url)
@@ -2739,7 +2776,7 @@ def _step_character_disambig(
             )
             questions[qkey] = {
                 "type": "noul",
-                "instructions": f"{qkey}: 원문의 '{c['source']}'는 실제 인명/고유명사입니까?",
+                "instructions": f"{qkey}: '{c['source']}' 실제 인명?",
             }
             by_qkey[qkey] = c
 
@@ -2850,11 +2887,14 @@ def _step_book_tagging(
         questions = {
             f"tag_{i}": {
                 "type": "noul",
-                "instructions": f"이 작품의 핵심 장르 또는 주요 소재로 '{tname}' 태그가 적합합니까?",
+                "instructions": f"'{tname}' 태그 적합?",
             }
             for i, tname in enumerate(candidate_tags)
         }
-        payload_lines = [f"작품명: {target_book}"] + sub_blocks
+        payload_lines = [
+            f"작품명: {target_book}",
+            "핵심 장르·주요 소재로 적합한 태그만 예로 답하세요.",
+        ] + sub_blocks
         res = call_decisions_api(
             "\n".join(payload_lines)[:5000],
             questions,
@@ -3167,7 +3207,7 @@ def run_low_conf_clean_recheck_step(
                 lines.append(f"[#{p.id}] {(p.original or '')[:280]} => {(p.translated or '')[:280]}")
                 questions[qk] = {
                     "type": "noul",
-                    "instructions": f"#{p.id}: 원문 대비 오역·누락·뉘앙스 왜곡 오류가 있습니까?",
+                    "instructions": f"#{p.id}: 오역·누락·왜곡?",
                 }
                 by_qkey[qk] = p
             res = call_decisions_api(

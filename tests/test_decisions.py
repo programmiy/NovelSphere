@@ -57,7 +57,7 @@ def _clear_decision_tables():
                     "일반소설A", "A_차단책", "B_정상책", "루비소설", "실시간테스트소설", "일반성인소설",
                     "가_일반작품", "나_검열작품", "다_신규추가작품", "의외걸레", "자_일반작품",
                     "음침남이었던 나의 청춘 리벤지 ~천사 그자체 그녀와 함께하는 Re라이프~",
-                    "웹페이지편집소설", "하드트랜스소설",
+                    "웹페이지편집소설", "하드트랜스소설", "청크감사소설", "웹루비청크소설",
                 ]
             )
         ).delete(synchronize_session=False)
@@ -618,14 +618,14 @@ def test_one_time_safety_split_and_defer_on_both_failed_triage(monkeypatch):
             assert db.query(DecisionEvaluation).filter(DecisionEvaluation.entity_key == f"queue:{qid}").first() is None
             assert db.query(AiReviewQueue).filter(AiReviewQueue.id == qid).first().status == "pending_review"
 
-    # Part B: 30-item batch where BOTH halves are blocked + 2 clean items in next batch ->
-    # sweep splits ONCE (3 calls), leaves 30 in pending_review, advances to next batch (1 call) -> total 4 calls!
+    # Part B: 10-item batch where BOTH halves are blocked + 2 clean items in next batch ->
+    # sweep splits ONCE (3 calls), leaves 10 in pending_review, advances to next batch (1 call) -> total 4 calls!
     _clear_decision_tables()
     with sdb.SessionLocal() as db:
         first_batch_ids = []
         second_batch_ids = []
-        for idx in range(32):
-            is_toxic = idx in (3, 22)  # index 3 in left half (0..14), index 22 in right half (15..29)
+        for idx in range(12):
+            is_toxic = idx in (2, 7)  # index 2 in left half (0..4), index 7 in right half (5..9)
             orig = f"SENSITIVE_TRIGGER_TEXT_{idx}" if is_toxic else f"clean_sentence_{idx}"
             tr = Translation(
                 url="https://novel18.syosetu.com/n4913gc/2/",
@@ -651,7 +651,7 @@ def test_one_time_safety_split_and_defer_on_both_failed_triage(monkeypatch):
             )
             db.add(qi)
             db.flush()
-            if idx < 30:
+            if idx < 10:
                 first_batch_ids.append(qi.id)
             else:
                 second_batch_ids.append(qi.id)
@@ -660,19 +660,19 @@ def test_one_time_safety_split_and_defer_on_both_failed_triage(monkeypatch):
     sweep = dm.run_decisions_sweep_bg(module_key="ai_review_triage", max_calls=20, reserve_rpd=0, auto_apply=True)
     # 3 calls for first batch (1 initial + 1 left + 1 right, NO recursive split) + 1 call for next batch = 4!
     assert sweep["calls_made"] == 4
-    assert sweep["total_deferred"] == 30
+    assert sweep["total_deferred"] == 10
     assert sweep["total_applied"] == 2
     assert sweep["stop_reason"] == "all_queues_empty"
 
     with sdb.SessionLocal() as db:
-        # First 30 remain pending_review with zero DecisionEvaluation rows (returned to queue)
+        # First 10 remain pending_review with zero DecisionEvaluation rows (returned to queue)
         assert db.query(DecisionEvaluation).count() == 2
         for qid in first_batch_ids:
             assert db.query(AiReviewQueue).filter(AiReviewQueue.id == qid).first().status == "pending_review"
         for qid in second_batch_ids:
             assert db.query(AiReviewQueue).filter(AiReviewQueue.id == qid).first().status == "approved"
         ranked_after = dm.get_ranked_modules_status(db)
-        assert next(m for m in ranked_after if m["module_key"] == "ai_review_triage")["pending_count"] == 30
+        assert next(m for m in ranked_after if m["module_key"] == "ai_review_triage")["pending_count"] == 10
 
 
 def test_all_other_decision_modules_one_time_split_and_defer_to_next(monkeypatch, tmp_path):
@@ -2925,6 +2925,181 @@ def test_web_traversal_alphabetical_censored_exception_last_book_and_new_queue(m
     assert set_res["success"] is True
     assert set_res["web_traversal"]["last_book"] == "가_일반작품"
     assert set_res["web_traversal"]["next_book"] == "나_검열작품"
+
+
+def test_token_compression_chunking_and_rate_limiter_reconciliation(monkeypatch):
+    from server.services import decision_web_inspector as dwi
+
+    Base.metadata.create_all(bind=sdb.engine)
+    _clear_decision_tables()
+    now = int(time.time())
+    monkeypatch.setattr("server.services.decision_client.settings.gemini_api_key", "test-key-123")
+
+    # 1) DecisionRateLimiter max_tpm=47500 & reconcile_tokens for 200 OK and HTTP 400
+    default_limiter = DecisionRateLimiter()
+    assert default_limiter.max_tpm == 47500
+
+    custom_limiter = DecisionRateLimiter(max_rpm=100, max_tpm=50000)
+
+    def fake_post_reconcile(url, json=None, headers=None, timeout=60):
+        inp = str((json or {}).get("input") or "")
+        if "BLOCK_400_TRIGGER" in inp:
+            return _FakeResp(
+                400,
+                {"error": {"message": "Input blocked: policy prohibited_content", "code": "prohibited_content"}},
+            )
+        qs = (json or {}).get("questions") or {}
+        answers = {k: {"type": "noul", "noul": 0.1, "confidence": 0.9} for k in qs}
+        return _FakeResp(200, {"answers": answers, "usage": {"promptTokenCount": 420, "candidatesTokenCount": 0}})
+
+    monkeypatch.setattr(
+        "server.services.decision_client.get_decision_session",
+        lambda: SimpleNamespace(post=fake_post_reconcile),
+    )
+
+    # First call: 200 OK reconciles estimated tokens down/exact to actual promptTokenCount=420
+    big_text = "あ" * 2000
+    call_decisions_api(
+        big_text,
+        {"q1": {"type": "noul", "instructions": "오역?"}},
+        module_key="semantic_audit",
+        rate_limiter=custom_limiter,
+    )
+    usage_after_ok = custom_limiter.current_window_usage()
+    assert usage_after_ok["rpm"] == 1
+    assert usage_after_ok["tpm"] == 420
+
+    # Second call: HTTP 400 safety block reconciles reservation to capped small penalty (<= 500)
+    try:
+        call_decisions_api(
+            "BLOCK_400_TRIGGER " + ("あ" * 2000),
+            {"q1": {"type": "noul", "instructions": "오역?"}},
+            module_key="semantic_audit",
+            rate_limiter=custom_limiter,
+        )
+        assert False, "Expected DecisionApiError"
+    except dm.DecisionApiError as exc:
+        assert exc.is_safety_blocked is True
+
+    usage_after_400 = custom_limiter.current_window_usage()
+    assert usage_after_400["rpm"] == 2
+    assert usage_after_400["tpm"] == 420 + 500
+
+    # 2) semantic_audit 45-paragraph chunking (40 + 5): chunk 1 (0..39) blocked on both halves, chunk 2 (40..44) succeeds
+    monkeypatch.setattr(
+        "server.services.decision_client._DEFAULT_RATE_LIMITER",
+        DecisionRateLimiter(max_rpm=1000, max_tpm=1000000),
+    )
+    ep_sem_url = "https://kakuyomu.jp/works/chunk_sem/episodes/1"
+    with sdb.SessionLocal() as db:
+        for i in range(45):
+            # Poison indices 5 (in left half 0..19) and 25 (in right half 20..39) of chunk 1
+            orig = f"SEM_BLOCK_TRIGGER_{i}" if i in (5, 25) else f"正常な本文段落_{i}"
+            db.add(
+                Translation(
+                    url=ep_sem_url,
+                    pid=f"L{i+1}",
+                    original=orig,
+                    translated=f"정상 본문 문단 {i}",
+                    timestamp=now,
+                    updated_at=now,
+                    folderName="청크감사소설",
+                    title="청크 1화",
+                )
+            )
+        db.commit()
+
+    def fake_post_sem_chunk(url, json=None, headers=None, timeout=60):
+        inp = str((json or {}).get("input") or "")
+        if "SEM_BLOCK_TRIGGER_" in inp:
+            return _FakeResp(
+                400,
+                {"error": {"message": "Input blocked: policy prohibited_content", "code": "prohibited_content"}},
+            )
+        qs = (json or {}).get("questions") or {}
+        answers = {k: {"type": "noul", "noul": 0.12, "confidence": 0.91} for k in qs}
+        return _FakeResp(200, {"answers": answers, "usage": {"promptTokenCount": 300, "candidatesTokenCount": 0}})
+
+    monkeypatch.setattr(
+        "server.services.decision_client.get_decision_session",
+        lambda: SimpleNamespace(post=fake_post_sem_chunk),
+    )
+
+    with sdb.SessionLocal() as db:
+        sem_res = dm.audit_single_episode_semantic(
+            db,
+            ep_url=ep_sem_url,
+            folder_name="청크감사소설",
+            ep_title="청크 1화",
+            auto_apply=False,
+        )
+        # chunk 1: 3 calls (full + left + right blocked), chunk 2: 1 call (5 items clean) => 4 calls
+        assert sem_res["calls"] == 4
+        assert sem_res["items"] == 5
+        assert sem_res["deferred"] == 0
+        ev_sem = (
+            db.query(DecisionEvaluation)
+            .filter(DecisionEvaluation.module_key == "semantic_audit", DecisionEvaluation.target_url == ep_sem_url)
+            .first()
+        )
+        assert ev_sem is not None
+        p_sem = json.loads(ev_sem.payload_json)
+        assert p_sem["checked_count"] == 5
+        assert p_sem["partial_safety_skipped"] is True
+
+    # 3) web_ruby_audit 15-paragraph chunking (12 + 3): chunk 1 (0..11) blocked on both halves, chunk 2 (12..14) succeeds
+    ep_ruby_url = "https://ncode.syosetu.com/n7777ck/1/"
+    p_tags = []
+    for i in range(15):
+        if i in (2, 8):  # left (0..5) and right (6..11) of first 12-item chunk
+            p_tags.append(f'<p id="L{i+1}">RUBY_BLOCK_TRIGGER <ruby>魔術<rt>まじゅつ</rt></ruby> {i}</p>')
+        else:
+            p_tags.append(f'<p id="L{i+1}"><ruby>剣<rt>けん</rt></ruby>の閃光 {i}</p>')
+    ruby_html = f'<div class="p-novel__text js-novel-text">{"".join(p_tags)}</div>'
+
+    def fake_post_ruby_chunk(url, json=None, headers=None, timeout=60):
+        inp = str((json or {}).get("input") or "")
+        if "RUBY_BLOCK_TRIGGER" in inp:
+            return _FakeResp(
+                400,
+                {"error": {"message": "Input blocked: policy prohibited_content", "code": "prohibited_content"}},
+            )
+        qs = (json or {}).get("questions") or {}
+        answers = {}
+        for k, spec in qs.items():
+            if spec.get("type") == "choice":
+                answers[k] = {"type": "choice", "choice": "double_meaning", "confidence": 0.93}
+            else:
+                answers[k] = {"type": "noul", "noul": 0.88, "confidence": 0.92}
+        return _FakeResp(200, {"answers": answers, "usage": {"promptTokenCount": 250, "candidatesTokenCount": 0}})
+
+    monkeypatch.setattr(
+        "server.services.decision_client.get_decision_session",
+        lambda: SimpleNamespace(post=fake_post_ruby_chunk),
+    )
+
+    with sdb.SessionLocal() as db:
+        rep_ruby = dwi.inspect_original_episode_web(
+            db,
+            url=ep_ruby_url,
+            folder_name="웹루비청크소설",
+            html_override=ruby_html,
+            run_decision_api=True,
+            auto_save_eval=True,
+            target_modules={"web_ruby_audit"},
+        )
+        # chunk 1: 3 calls (12 blocked), chunk 2: 1 call (3 ok) => 4 calls
+        assert rep_ruby["decisions_api_used"] == 4
+        assert rep_ruby["deferred_modules"] == []
+        assert "web_ruby_audit" in rep_ruby["partial_blocked_modules"]
+        assert len(rep_ruby["created_evaluations"]) == 3
+        saved_pids = {
+            json.loads(ev.payload_json).get("pid")
+            for ev in db.query(DecisionEvaluation)
+            .filter(DecisionEvaluation.module_key == "web_ruby_audit", DecisionEvaluation.target_url == ep_ruby_url)
+            .all()
+        }
+        assert saved_pids == {"L13", "L14", "L15"}
 
 
 

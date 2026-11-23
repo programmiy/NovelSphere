@@ -10,7 +10,7 @@ import json
 import logging
 import threading
 import time
-from typing import Any, Callable, Deque, Dict, Optional, Tuple
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 import requests
 
 import server.database as sdb
@@ -64,12 +64,12 @@ def recycle_decision_session() -> None:
 
 
 def estimate_text_tokens(text: str) -> int:
-    """일본어/한국어/영문 혼합 텍스트의 입력 토큰 수를 보수적으로 추정합니다."""
+    """일본어/한국어/영문 혼합 텍스트의 입력 토큰 수를 추정합니다."""
     if not text:
         return 0
     non_ascii = sum(1 for ch in text if ord(ch) > 127)
     ascii_cnt = len(text) - non_ascii
-    return int(non_ascii * 1.25 + ascii_cnt * 0.35) + 4
+    return int(non_ascii * 1.05 + ascii_cnt * 0.30) + 4
 
 
 def estimate_request_tokens(input_data: Any, questions: Dict[str, Any]) -> int:
@@ -100,48 +100,71 @@ def estimate_request_tokens(input_data: Any, questions: Dict[str, Any]) -> int:
 
 
 class DecisionRateLimiter:
-    """60초 슬라이딩 윈도우 기반 RPM(180/200) & TPM(42,000/50,000) 브리더."""
+    """60초 슬라이딩 윈도우 기반 RPM(180/200) & TPM(47,500/50,000) 브리더."""
 
-    def __init__(self, max_rpm: int = 180, max_tpm: int = 42000, window_seconds: float = 60.0):
+    def __init__(self, max_rpm: int = 180, max_tpm: int = 47500, window_seconds: float = 60.0):
         self.max_rpm = max_rpm
         self.max_tpm = max_tpm
         self.window_seconds = window_seconds
         self._lock = threading.Lock()
-        self._events: Deque[Tuple[float, int]] = deque()
+        self._events: Deque[Tuple[int, float, int]] = deque()
+        self._next_event_id: int = 1
 
     def _prune(self, now: float) -> None:
         cutoff = now - self.window_seconds
-        while self._events and self._events[0][0] <= cutoff:
+        while self._events and self._events[0][1] <= cutoff:
             self._events.popleft()
 
     def wait_for_budget(
         self,
         est_tokens: int,
         stop_check: Optional[Callable[[], bool]] = None,
-    ) -> None:
-        """예산이 확보될 때까지 대기하며, 취소 콜백 발생 시 즉시 중단합니다."""
+    ) -> int:
+        """예산이 확보될 때까지 대기하고 이벤트 ID를 반환합니다(취소 시 0 반환)."""
         while True:
             if stop_check and stop_check():
-                return
+                return 0
             wait_sec = 0.0
             with self._lock:
                 now = time.monotonic()
                 self._prune(now)
                 cur_rpm = len(self._events)
-                cur_tpm = sum(tok for _, tok in self._events)
+                cur_tpm = sum(tok for _, _, tok in self._events)
 
                 rpm_ok = cur_rpm < self.max_rpm
                 tpm_ok = (cur_tpm + est_tokens <= self.max_tpm) or cur_rpm == 0
                 if rpm_ok and tpm_ok:
-                    self._events.append((now, est_tokens))
-                    return
+                    event_id = self._next_event_id
+                    self._next_event_id += 1
+                    self._events.append((event_id, now, est_tokens))
+                    return event_id
 
                 if self._events:
-                    oldest_ts = self._events[0][0]
+                    oldest_ts = self._events[0][1]
                     wait_sec = max(0.25, min((oldest_ts + self.window_seconds) - now + 0.1, 5.0))
                 else:
                     wait_sec = 0.5
             time.sleep(wait_sec)
+
+    def reconcile_tokens(self, event_id: Optional[int], actual_tokens: int) -> None:
+        """API 응답의 실측 토큰 수로 슬라이딩 윈도우 내 예약 토큰을 즉시 보정합니다."""
+        if not event_id:
+            return
+        normalized = max(0, int(actual_tokens))
+        with self._lock:
+            for idx, (ev_id, ev_ts, _) in enumerate(self._events):
+                if ev_id == event_id:
+                    self._events[idx] = (ev_id, ev_ts, normalized)
+                    break
+
+    def current_window_usage(self) -> Dict[str, int]:
+        """현재 60초 슬라이딩 윈도우의 RPM/TPM 사용량을 반환합니다."""
+        with self._lock:
+            self._prune(time.monotonic())
+            return {
+                "rpm": len(self._events),
+                "tpm": sum(tok for _, _, tok in self._events),
+            }
 
 
 _DEFAULT_RATE_LIMITER = DecisionRateLimiter()
@@ -249,8 +272,9 @@ def call_decisions_api(
         if stop_check and stop_check():
             raise DecisionApiError("사용자에 의해 작업이 취소되었습니다.", status_code=499)
 
-        limiter.wait_for_budget(est_tokens, stop_check=stop_check)
+        event_id = limiter.wait_for_budget(est_tokens, stop_check=stop_check)
         if stop_check and stop_check():
+            limiter.reconcile_tokens(event_id, 0)
             raise DecisionApiError("사용자에 의해 작업이 취소되었습니다.", status_code=499)
 
         started = time.perf_counter()
@@ -287,6 +311,7 @@ def call_decisions_api(
                 raise last_err
 
             if status_code >= 400:
+                limiter.reconcile_tokens(event_id, min(est_tokens // 4, 500))
                 err_msg = f"HTTP {status_code}: {resp.text[:300]}"
                 lower_txt = resp.text.lower()
                 is_safety = any(
@@ -308,6 +333,7 @@ def call_decisions_api(
 
             resp_json = resp.json()
             prompt_tokens = _extract_prompt_tokens(resp_json, est_tokens)
+            limiter.reconcile_tokens(event_id, prompt_tokens)
             block_reason = _detect_decision_safety_block(resp_json, len(questions))
             if block_reason:
                 record_decision_call(
@@ -354,6 +380,7 @@ def call_decisions_api(
         except DecisionApiError:
             raise
         except requests.exceptions.RequestException as exc:
+            limiter.reconcile_tokens(event_id, 0)
             latency_ms = int((time.perf_counter() - started) * 1000)
             recycle_decision_session()
             err_msg = f"네트워크 오류: {exc}"
@@ -375,3 +402,47 @@ def call_decisions_api(
             raise last_err from exc
 
     raise last_err or DecisionApiError("Decisions API 호출에 실패했습니다.", status_code=500)
+
+
+def run_with_one_half_split(
+    items: List[Any],
+    try_fn: Callable[[List[Any]], Any],
+    stop_check: Optional[Callable[[], bool]] = None,
+) -> Dict[str, Any]:
+    """
+    배치/문맥에서 Gemini 정책 차단(HTTP 400 prohibited_content / SAFETY) 발생 시
+    단 1회만 반씩 쪼개기(One-Time Safety Split)를 수행합니다.
+    - 1차 호출에서 안전/정책 차단 발생 시 len(items) >= 2면 딱 1번만 반으로 쪼개 실행합니다.
+    - 반쪽이 실패하더라도 절대 추가 분할하지 않고 실패 결과를 반환해 원본 대기에 거치하고 다음 대상으로 넘깁니다.
+    """
+    if not items:
+        return {"calls": 0, "outcomes": []}
+
+    def _attempt(sub: List[Any]) -> Tuple[bool, Any, Optional[str]]:
+        if stop_check and stop_check():
+            raise DecisionApiError("사용자에 의해 작업이 취소되었습니다.", status_code=499)
+        try:
+            return True, try_fn(sub), None
+        except DecisionApiError as err:
+            if not err.is_safety_blocked:
+                raise
+            return False, None, str(err)
+
+    ok, res, err = _attempt(items)
+    if ok:
+        return {"calls": 1, "outcomes": [(True, items, res, None)]}
+
+    if len(items) <= 1:
+        return {"calls": 1, "outcomes": [(False, items, None, err)]}
+
+    mid = len(items) // 2
+    left, right = items[:mid], items[mid:]
+    l_ok, l_res, l_err = _attempt(left)
+    r_ok, r_res, r_err = _attempt(right)
+    return {
+        "calls": 3,
+        "outcomes": [
+            (l_ok, left, l_res, l_err),
+            (r_ok, right, r_res, r_err),
+        ],
+    }

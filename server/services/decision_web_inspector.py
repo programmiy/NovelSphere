@@ -44,6 +44,8 @@ from server.services.task_manager import task_manager
 
 logger = logging.getLogger(__name__)
 
+WEB_RUBY_CHUNK_SIZE = 12
+
 WEB_MODULE_SPECS: Dict[str, Dict[str, Any]] = {
     "web_ruby_audit": {
         "module_key": "web_ruby_audit",
@@ -52,7 +54,7 @@ WEB_MODULE_SPECS: Dict[str, Dict[str, Any]] = {
         "description": "원문 회차 페이지에 방문해 <ruby> 루비 표현과 해당 PID를 찾고 이중의미·고유명사 번역 누락을 판정합니다.",
         "impact_weight": 68.0,
         "items_per_call": 1,
-        "est_tokens_per_call": 3600,
+        "est_tokens_per_call": 1600,
     },
     "web_illustration_scan": {
         "module_key": "web_illustration_scan",
@@ -876,9 +878,9 @@ def inspect_original_episode_web(
     illus = parsed["illustrations_found"]
     extras = parsed["extra_diagnostics"]
 
-    # Decisions API 호출: 1) 루비 표현 판정 (400 안전 차단 시 1회 반분할 후 미통과 시 대기 거치)
+    # Decisions API 호출: 1) 루비 표현 판정 (12 PID 청크 + 400 안전 차단 시 1회 반분할 후 미통과 시 대기 거치)
     if auto_save_eval and ruby_paras and "web_ruby_audit" in active_modules:
-        ruby_batch = ruby_paras[:35]
+        ruby_batch = ruby_paras[:36]
         indexed_ruby = list(enumerate(ruby_batch))
         ok_ruby_map: Dict[int, Tuple[Dict[str, Any], Dict[str, Any]]] = {}
         partial_ruby_blocked = False
@@ -890,7 +892,8 @@ def inspect_original_episode_web(
             ) -> Dict[int, Tuple[Dict[str, Any], Dict[str, Any]]]:
                 lines = [
                     f"일본어 웹소설 '{target_folder or '미상'}' ({ep_title}) 본문에서 원문 <ruby> 태그가 포함된 문단들입니다.",
-                    "각 문단의 루비가 '이중의미/연출(double_meaning)', '고유명사 독음(proper_noun)', '일반 한자 후리가나(standard_furigana)' 중 무엇인지와 한국어 번역 보완 필요성을 판정하세요.",
+                    "루비 유형 기준: double_meaning(작가의 중의적 연출·별명·이명 루비, 번역문에 ｜단어《루비》 병기 필수), proper_noun(인물·지명·스킬 등 고유명사 독음), standard_furigana(일반 일본어 단순 후리가나).",
+                    "수정(fix) 기준: 루비 의미 누락·병합 오역 또는 일반 괄호()와의 혼용 때문에 번역문 수정이 필요하면 예, 아니면 아니오.",
                     "",
                 ]
                 questions: Dict[str, Dict[str, Any]] = {}
@@ -903,16 +906,16 @@ def inspect_original_episode_web(
                     )
                     questions[f"cat_{local_idx}"] = {
                         "type": "choice",
-                        "instructions": f"{rp['pid']} 문단의 루비 유형 분류",
+                        "instructions": f"{rp['pid']} 루비 유형",
                         "criteria": {
-                            "double_meaning": "작가의 중의적 연출/별명/이명 루비 (번역문에 ｜단어《루비》 병기 필수)",
-                            "proper_noun": "등장인물·지명·스킬명 등 고유명사 독음",
-                            "standard_furigana": "일반 일본어 단어의 단순 읽기 보조(후리가나)",
+                            "double_meaning": "중의적 연출·이명 루비",
+                            "proper_noun": "고유명사 독음",
+                            "standard_furigana": "일반 한자 후리가나",
                         },
                     }
                     questions[f"fix_{local_idx}"] = {
                         "type": "noul",
-                        "instructions": f"{rp['pid']} 문단은 루비 의미 누락·병합 오역 또는 일반 괄호()와의 혼용 때문에 수정이 필요합니까?",
+                        "instructions": f"{rp['pid']} 루비 번역 수정 필요?",
                     }
                     local_map[local_idx] = orig_idx
 
@@ -938,17 +941,22 @@ def inspect_original_episode_web(
                     )
                 return out_ans
 
-            split_ruby = run_with_one_half_split(indexed_ruby, _call_ruby_sub_batch, stop_check=stop_check)
-            calls_used += int(split_ruby["calls"])
             blocked_ruby: List[Tuple[int, Dict[str, Any]]] = []
             last_ruby_err: Optional[str] = None
-            for ok, sub_items, sub_res, err_msg in split_ruby["outcomes"]:
-                if ok and isinstance(sub_res, dict):
-                    ok_ruby_map.update(sub_res)
-                else:
-                    blocked_ruby.extend(sub_items)
-                    if err_msg:
-                        last_ruby_err = err_msg
+            ruby_chunks = [
+                indexed_ruby[i : i + WEB_RUBY_CHUNK_SIZE]
+                for i in range(0, len(indexed_ruby), WEB_RUBY_CHUNK_SIZE)
+            ]
+            for ruby_chunk in ruby_chunks:
+                split_ruby = run_with_one_half_split(ruby_chunk, _call_ruby_sub_batch, stop_check=stop_check)
+                calls_used += int(split_ruby["calls"])
+                for ok, sub_items, sub_res, err_msg in split_ruby["outcomes"]:
+                    if ok and isinstance(sub_res, dict):
+                        ok_ruby_map.update(sub_res)
+                    else:
+                        blocked_ruby.extend(sub_items)
+                        if err_msg:
+                            last_ruby_err = err_msg
 
             if blocked_ruby and not ok_ruby_map:
                 deferred_modules.append("web_ruby_audit")
