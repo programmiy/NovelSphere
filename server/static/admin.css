@@ -2107,7 +2107,7 @@ body.dark-mode .translated-cell-container {
 .original-text {
     font-family: var(--font-mono) !important;
     font-size: 13.5px;
-    line-height: 1.7;
+    line-height: 1.95;
     color: #cbd5e1;
     user-select: text !important;
     -webkit-user-select: text !important;
@@ -2156,7 +2156,7 @@ body.dark-mode .translated-cell-container {
 .translated-text {
     font-family: var(--font-mono) !important;
     font-size: 13.5px;
-    line-height: 1.7;
+    line-height: 1.95;
     color: #f0f6fc;
     word-break: break-word;
     white-space: pre-wrap;
@@ -5040,4 +5040,42 @@ body:not(.dark-mode) .novel-match-lamp {
     color: var(--text-muted);
     font-size: 11.5px;
     font-weight: 700;
+}
+
+/* Publisher-style Top Ruby & Bouten Rendering */
+.novel-ruby {
+    ruby-position: over;
+    ruby-align: center;
+    line-height: inherit;
+    font-style: normal;
+}
+
+.novel-ruby rp,
+.novel-bouten rp {
+    display: none;
+}
+
+.novel-ruby rt {
+    font-family: 'Pretendard', 'Noto Sans KR', 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif;
+    font-size: max(0.68em, 11.5px);
+    font-weight: 600;
+    font-style: normal;
+    line-height: 1.15;
+    color: #38bdf8;
+    opacity: 1;
+    letter-spacing: 0.02em;
+    padding: 0 1px 1px;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.novel-bouten {
+    font-style: normal;
+    text-emphasis: filled dot;
+    -webkit-text-emphasis: filled dot;
+    text-emphasis-position: over;
+    -webkit-text-emphasis-position: over;
 }

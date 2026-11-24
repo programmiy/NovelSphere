@@ -490,7 +490,7 @@ body.scroll-mode .nav-arrow {
     font-size: 0.84em;
     color: var(--text-muted);
     margin-bottom: 0.5rem;
-    line-height: 1.5;
+    line-height: 2.05;
     font-style: italic;
     border-left: 3px solid var(--border-color);
     padding-left: 12px;
@@ -506,20 +506,34 @@ body.scroll-mode .nav-arrow {
 .novel-ruby {
     ruby-position: over;
     ruby-align: center;
+    line-height: inherit;
+    font-style: normal;
+}
+
+.novel-ruby rp,
+.novel-bouten rp {
+    display: none;
 }
 
 .novel-ruby rt {
-    font-size: 0.52em;
-    font-weight: 500;
-    line-height: 1;
+    font-family: 'Pretendard', 'Noto Sans KR', 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif;
+    font-size: max(0.68em, 11.5px);
+    font-weight: 600;
+    font-style: normal;
+    line-height: 1.15;
     color: var(--text-color);
-    opacity: 0.88;
-    letter-spacing: normal;
+    opacity: 0.98;
+    letter-spacing: 0.02em;
+    padding: 0 1px 1px;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
     user-select: none;
     -webkit-user-select: none;
 }
 
 .novel-bouten {
+    font-style: normal;
     text-emphasis: filled dot;
     -webkit-text-emphasis: filled dot;
     text-emphasis-position: over;

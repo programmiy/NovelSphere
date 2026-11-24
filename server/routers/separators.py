@@ -4,38 +4,25 @@ import logging
 from typing import List, Optional, Dict, Any
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
+import server.database as sdb
 from server.database import get_sqlite_conn
+from server.services.separator_service import (
+    DEFAULT_GLOBAL_SEPARATORS,
+    PRESET_SEPARATORS,
+    apply_separators_retroactively,
+    compute_effective_separators,
+    notify_separators_updated,
+)
 from server.utils import normalize_url
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-# 기본 공통 구분선: 명백한 후기 및 공지 키워드
-DEFAULT_GLOBAL_SEPARATORS = [
-    "＜あとがき＞",
-    "&lt;あとがき&gt;",
-    "【あとがき】",
-    "あとがき",
-    "＜解説＞",
-    "【大事なお知らせ】",
-    "【宣伝】",
-    "お読み頂きありがとうございます！"
-]
-
-# 자주 쓰이는 프리셋 구분선 (소설에 따라 후기이거나 맥락구분선일 수 있는 기호들)
-PRESET_SEPARATORS = [
-    "◎◎◎",
-    "----------",
-    "++",
-    "　☆☆☆☆☆",
-    "――――",
-    "***"
-]
-
 class SeparatorSettingRequest(BaseModel):
     novel_title: str
     separators: List[str]
     use_defaults: Optional[bool] = True
+    apply_retroactively: Optional[bool] = True
 
 def ensure_table_exists(cursor):
     cursor.execute("""
@@ -171,28 +158,41 @@ def save_separator_setting(req: SeparatorSettingRequest):
             (novel_title, json.dumps(cleaned_seps, ensure_ascii=False), use_defaults_int, now_ts)
         )
         conn.commit()
-
-        effective = []
-        if req.use_defaults:
-            effective.extend(DEFAULT_GLOBAL_SEPARATORS)
-        for s in cleaned_seps:
-            if s not in effective:
-                effective.append(s)
-
-        return {
-            "message": f"'{novel_title}' 구분선 설정이 저장되었습니다.",
-            "novel_title": novel_title,
-            "custom_separators": cleaned_seps,
-            "use_defaults": bool(req.use_defaults),
-            "effective_separators": effective,
-            "updated_at": now_ts
-        }
     except Exception as e:
         conn.rollback()
         logger.error(f"Error saving separator setting for {novel_title}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         conn.close()
+
+    effective = compute_effective_separators(cleaned_seps, bool(req.use_defaults))
+    retro = {"episodes_scanned": 0, "episodes_affected": 0, "excluded_count": 0, "batch_id": None}
+    if req.apply_retroactively is not False:
+        with sdb.SessionLocal() as db:
+            retro = apply_separators_retroactively(
+                db,
+                novel_title,
+                effective,
+                reason_tag="api_separator_save",
+            )
+            db.commit()
+
+    notify_separators_updated(novel_title)
+    extra_msg = (
+        f" (기존 {retro['episodes_affected']}화 {retro['excluded_count']}문단 자동 제외)"
+        if retro["excluded_count"] > 0
+        else ""
+    )
+    return {
+        "message": f"'{novel_title}' 구분선 설정이 저장되었습니다.{extra_msg}",
+        "novel_title": novel_title,
+        "custom_separators": cleaned_seps,
+        "use_defaults": bool(req.use_defaults),
+        "effective_separators": effective,
+        "retro_excluded_count": retro["excluded_count"],
+        "retro_episodes_affected": retro["episodes_affected"],
+        "updated_at": now_ts,
+    }
 
 @router.delete(
     "/api/separators",
@@ -208,17 +208,19 @@ def delete_separator_setting(novel_title: str = Query(..., description="소설 �
         ensure_table_exists(cursor)
         cursor.execute("DELETE FROM novel_separator_settings WHERE novel_title = ?", (novel_title,))
         conn.commit()
-        return {
-            "message": f"'{novel_title}' 설정이 삭제되어 기본 설정으로 복원되었습니다.",
-            "novel_title": novel_title,
-            "effective_separators": DEFAULT_GLOBAL_SEPARATORS
-        }
     except Exception as e:
         conn.rollback()
         logger.error(f"Error deleting separator setting for {novel_title}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         conn.close()
+
+    notify_separators_updated(novel_title)
+    return {
+        "message": f"'{novel_title}' 설정이 삭제되어 기본 설정으로 복원되었습니다.",
+        "novel_title": novel_title,
+        "effective_separators": DEFAULT_GLOBAL_SEPARATORS
+    }
 
 @router.get(
     "/api/novel_info",

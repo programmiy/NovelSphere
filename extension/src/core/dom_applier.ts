@@ -2,6 +2,7 @@ import { serverFetch } from './api_client';
 // dom_applier.ts: 웹소설 본문 DOM 번역문 주입, 원문 복원 및 문단 클릭 상호작용 모듈
 import { state } from './state';
 import { PID_REGEX } from './filters';
+import { renderNovelRubyHtml } from './ruby_renderer';
 import { logToSidebar, updateApplyButtonUI, showSidebar } from '../ui/sidebar';
 
 export function getCleanUrl(): string {
@@ -28,7 +29,7 @@ export function applyTranslationsToPage(translations: any[], logNotification = t
           p.dataset.lanovelOriginalHtml = p.innerHTML;
           p.dataset.lanovelOriginalStyle = p.getAttribute('style') || '';
         }
-        p.innerHTML = translatedText;
+        p.innerHTML = renderNovelRubyHtml(translatedText);
         p.classList.add('lanovel-applied-text');
         const appliedStyle = { color: '#E2E8F0', fontFamily: 'TwoCon' };
         Object.assign(p.style, appliedStyle);

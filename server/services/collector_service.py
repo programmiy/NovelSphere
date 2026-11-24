@@ -461,13 +461,81 @@ def _extract_alphapolis_ajax_body(sess: requests.Session, ep_url: str, page_html
     return ajax_resp.text
 
 
+_COLLECTOR_EMPHASIS_DOT_RE = re.compile(r"^[・·•丶﹅、●○◦◉▲△※.\s]+$")
+
+
+def _extract_node_text_with_ruby(node: Any) -> str:
+    """
+    BeautifulSoup 노드에서 `<ruby>`와 방점(`<em class="emphasisDots">`, `<ruby><rt>・</rt></ruby>`)을
+    일반 괄호 `()`와 구분해 `｜단어《루비》` 및 `글(・)`로 추출합니다.
+    """
+    if node is None:
+        return ""
+    rubies = node.find_all("ruby") if hasattr(node, "find_all") else []
+    emphs = (
+        node.select("em.emphasisDots, span.emphasisDots, em[class*='emphasis']")
+        if hasattr(node, "select")
+        else []
+    )
+    if not rubies and not emphs:
+        return node.get_text().strip()
+
+    from bs4 import NavigableString, Tag as BsTag
+
+    clone_root = BeautifulSoup(str(node), "html.parser")
+    for ruby_el in clone_root.find_all("ruby"):
+        rt_parts: List[str] = []
+        base_parts: List[str] = []
+        for child in ruby_el.children:
+            if isinstance(child, NavigableString):
+                base_parts.append(str(child))
+            elif isinstance(child, BsTag):
+                cname = (child.name or "").lower()
+                if cname == "rt":
+                    rt_parts.append(child.get_text())
+                elif cname == "rp":
+                    continue
+                elif cname == "rb":
+                    base_parts.append(child.get_text())
+                else:
+                    for sub_rt in child.find_all("rt"):
+                        rt_parts.append(sub_rt.get_text())
+                        sub_rt.decompose()
+                    for sub_rp in child.find_all("rp"):
+                        sub_rp.decompose()
+                    base_parts.append(child.get_text())
+
+        base_str = "".join(base_parts).strip()
+        rt_str = "".join(rt_parts).strip()
+        if not base_str and not rt_str:
+            continue
+        if rt_str and _COLLECTOR_EMPHASIS_DOT_RE.match(rt_str):
+            if base_str:
+                ruby_el.replace_with("".join(ch if ch.isspace() else f"{ch}(・)" for ch in base_str))
+            else:
+                ruby_el.replace_with("")
+        elif base_str and rt_str:
+            ruby_el.replace_with(f"｜{base_str}《{rt_str}》")
+        else:
+            ruby_el.replace_with(base_str or rt_str)
+
+    for em_el in clone_root.select("em.emphasisDots, span.emphasisDots, em[class*='emphasis']"):
+        txt = em_el.get_text().strip()
+        if txt:
+            em_el.replace_with("".join(ch if ch.isspace() else f"{ch}(・)" for ch in txt))
+        else:
+            em_el.decompose()
+
+    return clone_root.get_text().strip()
+
+
 def _split_br_html_to_paragraphs(raw_html: str) -> List[Dict[str, str]]:
     """<br> 기준 HTML 본문을 L1, L2... 문단으로 안전 분할 (루비/인라인 태그 분리 방지)"""
     chunks = re.split(r'<br\s*/?>', raw_html, flags=re.IGNORECASE)
     paragraphs: List[Dict[str, str]] = []
     idx = 1
     for chunk in chunks:
-        text = BeautifulSoup(chunk, 'html.parser').get_text().strip()
+        text = _extract_node_text_with_ruby(BeautifulSoup(chunk, 'html.parser'))
         if not text:
             continue
         paragraphs.append({
@@ -506,7 +574,7 @@ def fetch_episode_paragraphs(
                     if len(ajax_ps) > 1:
                         paragraphs = []
                         for i, el in enumerate(ajax_ps, 1):
-                            txt = el.get_text().strip()
+                            txt = _extract_node_text_with_ruby(el)
                             if not txt:
                                 continue
                             paragraphs.append({"pid": str(el.get('id') or f"L{i}"), "text": txt})
@@ -552,8 +620,8 @@ def fetch_episode_paragraphs(
 
     pid_counter = 1
     for el in p_elements:
-        # Ruby 태그 내부 텍스트 정리 (루비 발음 주석 포함 순수 텍스트)
-        text = el.get_text().strip()
+        # Ruby 태그 내부 텍스트 정리 (<ruby> -> ｜단어《루비》 분리 보존)
+        text = _extract_node_text_with_ruby(el)
         if not text:
             continue
         pid = el.get('id') or f"p{pid_counter}"

@@ -2,6 +2,80 @@
 
 export const JAPANESE_REGEX = /[\u3040-\u309f\u30a0-\u30fa\u30fd-\u30ff\u4e00-\u9faf\u3400-\u4dbf]/;
 export const PID_REGEX = /^[a-zA-Z][a-zA-Z0-9]*$/;
+const EMPHASIS_DOT_ONLY_RE = /^[・·•丶﹅、●○◦◉▲△※.\s]+$/;
+
+function toCharBoutenMarkup(text: string): string {
+  return Array.from(text)
+    .map((ch) => (/\s/.test(ch) ? ch : `${ch}(・)`))
+    .join('');
+}
+
+/**
+ * HTML 문자열에서 `<ruby>` 루비 태그, 방점 태그(`<em class="emphasisDots">`), 일반 괄호를 명확히 구분해 텍스트를 추출합니다.
+ * - `<ruby><rb>漢字</rb><rp>(</rp><rt>かんじ</rt><rp>)</rp></ruby>` -> `｜漢字《かんじ》`
+ * - `<ruby>漢<rt>・</rt></ruby>` / `<em class="emphasisDots">...</em>` 방점 -> `漢(・)`
+ * - 기존 일반 괄호 `(설명)`, `（주석）`은 괄호 그대로 보존하여 루비 괄호와 원천 분리합니다.
+ */
+export function extractRubyMarkedTextFromHtml(rawHtml: string): string {
+  if (!rawHtml) return '';
+  const withEmphasis = String(rawHtml).replace(
+    /<(em|span)\b[^>]*class=["'][^"']*(?:emphasisDots|emphasis)[^"']*["'][^>]*>([\s\S]*?)<\/\1>/gi,
+    (_full, _tag: string, inner: string) => {
+      const plain = inner.replace(/<[^>]*>/g, '').trim();
+      return plain ? toCharBoutenMarkup(plain) : '';
+    }
+  );
+  const withRuby = withEmphasis.replace(
+    /<ruby\b[^>]*>([\s\S]*?)<\/ruby>/gi,
+    (_full, inner: string) => {
+      const noRp = inner.replace(/<rp\b[^>]*>[\s\S]*?<\/rp>/gi, '');
+      const rtMatches = [...noRp.matchAll(/<rt\b[^>]*>([\s\S]*?)<\/rt>/gi)];
+      const rtText = rtMatches
+        .map((m) => String(m[1] || '').replace(/<[^>]*>/g, ''))
+        .join('')
+        .trim();
+      const baseText = noRp
+        .replace(/<rt\b[^>]*>[\s\S]*?<\/rt>/gi, '')
+        .replace(/<[^>]*>/g, '')
+        .trim();
+
+      if (!baseText && !rtText) return '';
+      if (rtText && EMPHASIS_DOT_ONLY_RE.test(rtText)) {
+        return baseText ? toCharBoutenMarkup(baseText) : '';
+      }
+      if (baseText && rtText) {
+        return `｜${baseText}《${rtText}》`;
+      }
+      return baseText || rtText;
+    }
+  );
+  return withRuby
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<[^>]*>/g, '')
+    .trim();
+}
+
+/**
+ * 문단 DOM 요소에서 `<ruby>` 루비 표기를 분리 보존한 원문 텍스트를 추출합니다.
+ * 이미 번역문이 페이지에 덮어씌워진 경우에도 `dataset.lanovelOriginalHtml`에서 원문을 우선 복원합니다.
+ */
+export function extractParagraphTextWithRuby(p: HTMLElement | null | undefined): string {
+  if (!p) return '';
+  const sourceHtml = p.dataset?.lanovelOriginalHtml || p.innerHTML || '';
+  return extractRubyMarkedTextFromHtml(sourceHtml);
+}
+
+/**
+ * 일반 괄호 호환 비교용: `｜단어《루비》` 표기를 평문 `단어(루비)` 또는 `단어`로 변환한 후보 텍스트를 생성합니다.
+ */
+export function stripRubyPipeSyntax(text: string): { withParens: string; baseOnly: string } {
+  if (!text || (!text.includes('｜') && !text.includes('《'))) {
+    return { withParens: text, baseOnly: text };
+  }
+  const withParens = text.replace(/[|｜]([^《\n]+)《([^》\n]+)》/g, '$1($2)');
+  const baseOnly = text.replace(/[|｜]([^《\n]+)《([^》\n]+)》/g, '$1');
+  return { withParens, baseOnly };
+}
 
 /**
  * 웹소설 본문 문단이 번역 대상인지 판별합니다.

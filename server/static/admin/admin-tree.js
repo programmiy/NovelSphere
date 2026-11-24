@@ -3,10 +3,110 @@
  * 3-Level hierarchy (Folder -> Episode -> Paragraph) rendering, Sortable, and table interactions.
  */
 
-import { state, dom, escapeHtml, showToast, showCyberLoader, hideCyberLoader, getQuotaWindowStartMs, getCurrentDataSource, findTranslationById } from './admin-state.js';
-import { handleTranslatedFocus } from './admin-dock.js';
+import { state, dom, escapeHtml, showToast, showCyberLoader, hideCyberLoader, getQuotaWindowStartMs, getCurrentDataSource, findTranslationById } from './admin-state.js?v=5.7';
+import { handleTranslatedFocus } from './admin-dock.js?v=5.7';
 
 let sortableInstances = [];
+
+const _BOUTEN_PURE_RE = /^\s*[・·•丶﹅][・·•丶﹅\s]*$/;
+
+function _splitGroupedBoutenBase(base, dotCount) {
+    const chars = Array.from(base);
+    if (chars.length <= dotCount || (/[가-힣]/.test(base) && chars.length <= dotCount + 1)) {
+        return { prefix: '', emph: base };
+    }
+    return {
+        prefix: chars.slice(0, chars.length - dotCount).join(''),
+        emph: chars.slice(chars.length - dotCount).join(''),
+    };
+}
+
+function _isLikelyNonRubyAnglePrefix(base) {
+    if (!base) return true;
+    const clean = String(base).trim();
+    if (!clean) return true;
+    if (/^(?:【[^【】]+】|\[[^\[\]]+\]|『[^『』]+』)$/.test(clean)) {
+        return clean.length > 32;
+    }
+    if (clean.length > 16) return true;
+    return /(?:에서의|에게서|으로부터|로부터|한테서|까지도|까지는|부터는|이라고|이라는|라며|라고)$/.test(clean);
+}
+
+export function renderNovelRubyHtml(text) {
+    if (text === null || text === undefined) return '';
+    const str = String(text);
+    if (!str) return '';
+    if (!/[・·•丶﹅《（(<]/.test(str)) {
+        return escapeHtml(str);
+    }
+
+    const combinedRegex = /((?:[^\s(（]\s*[（(][・·•丶﹅][）)]\s*)+)|(?:((?:【[^|｜《》【】\r\n]{1,20}】|\[[^|｜《》\[\]\r\n]{1,20}\]|『[^|｜《》『』\r\n]{1,20}』|[가-힣a-zA-Z0-9_\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ・·]{1,20}))([（(][・·•丶﹅]{2,20}[）)]))|(?:[|｜]((?:【[^|｜《》【】\r\n]{1,40}?】?|\[[^|｜《》\[\]\r\n]{1,40}?\]?|『[^|｜《》『』\r\n]{1,40}?』?|「[^|｜《》「」\r\n]{1,40}?」?|[〈＜<][^|｜《》〈〉＜＞<>\r\n]{1,40}?[〉＞>]?|[（(][^|｜《》（）()\r\n]{1,40}?[）)]?|[^|｜《》\[\]【】「」『』()\r\n]{1,40}?))[ \t]*《([^《》\r\n]+)》)|(?:((?:【[^|｜《》【】\r\n]{1,30}】|\[[^|｜《》\[\]\r\n]{1,30}\]|『[^|｜《》『』\r\n]{1,30}』|(?:[가-힣]{1,10}의[ \t]+)?[가-힣a-zA-Z0-9_\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ]+(?:[・·][가-힣a-zA-Z0-9_\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ]+)*))《([^《》\r\n]+)》)|(?:((?:【[\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ\u3040-\u309F\u30A0-\u30FFー・]{1,20}】|『[\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ\u3040-\u309F\u30A0-\u30FFー・]{1,20}』|[\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ]{1,10}(?:[の・][\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ]{1,10})*))([（(])([\u3040-\u309F\u30A0-\u30FFー・]{1,24})([）)]))|(?:<ruby[^>]*>\s*(?:<rb[^>]*>)?([^<]+?)(?:<\/rb>)?\s*(?:<rp[^>]*>[^<]*<\/rp>\s*)?<rt[^>]*>([^<]+?)<\/rt>\s*(?:<rp[^>]*>[^<]*<\/rp>\s*)?<\/ruby>)/gi;
+    const boutenCharRegex = /([^\s(（])\s*([（(][・·•丶﹅][）)])(\s*)/g;
+
+    let result = '';
+    let lastIndex = 0;
+    let match;
+
+    while ((match = combinedRegex.exec(str)) !== null) {
+        if (match.index > lastIndex) {
+            result += escapeHtml(str.substring(lastIndex, match.index));
+        }
+
+        if (match[1]) {
+            const boutenBlock = match[1];
+            let bMatch;
+            boutenCharRegex.lastIndex = 0;
+            while ((bMatch = boutenCharRegex.exec(boutenBlock)) !== null) {
+                const char = bMatch[1];
+                const parenDot = bMatch[2];
+                const trailingSpace = bMatch[3] || '';
+                result += `<span class="novel-bouten">${escapeHtml(char)}<rp>${escapeHtml(parenDot)}</rp></span>${escapeHtml(trailingSpace)}`;
+            }
+        } else if (match[2] && match[3]) {
+            const dotCount = Array.from(match[3]).length - 2;
+            const { prefix, emph } = _splitGroupedBoutenBase(match[2], dotCount);
+            result += `${escapeHtml(prefix)}<span class="novel-bouten">${escapeHtml(emph)}<rp>${escapeHtml(match[3])}</rp></span>`;
+        } else if (match[4] && match[5]) {
+            const base = match[4].trim();
+            const rt = match[5].trim();
+            if (_BOUTEN_PURE_RE.test(match[5])) {
+                result += `<span class="novel-bouten"><rp>｜</rp>${escapeHtml(base)}<rp>《${escapeHtml(rt)}》</rp></span>`;
+            } else {
+                result += `<ruby class="novel-ruby"><rp>｜</rp>${escapeHtml(base)}<rp>《</rp><rt>${escapeHtml(rt)}</rt><rp>》</rp></ruby>`;
+            }
+        } else if (match[6] && match[7]) {
+            if (_BOUTEN_PURE_RE.test(match[7])) {
+                result += `<span class="novel-bouten">${escapeHtml(match[6])}<rp>《${escapeHtml(match[7])}》</rp></span>`;
+            } else if (_isLikelyNonRubyAnglePrefix(match[6])) {
+                result += escapeHtml(match[0]);
+            } else {
+                result += `<ruby class="novel-ruby">${escapeHtml(match[6])}<rp>《</rp><rt>${escapeHtml(match[7])}</rt><rp>》</rp></ruby>`;
+            }
+        } else if (match[8] && match[10]) {
+            if (!/[\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ]/.test(match[8]) || !/[\u3040-\u309F\u30A0-\u30FF]/.test(match[10])) {
+                result += escapeHtml(match[0]);
+            } else {
+                result += `<ruby class="novel-ruby">${escapeHtml(match[8])}<rp>${escapeHtml(match[9])}</rp><rt>${escapeHtml(match[10])}</rt><rp>${escapeHtml(match[11])}</rp></ruby>`;
+            }
+        } else if (match[12] && match[13]) {
+            const base = match[12].trim();
+            const rt = match[13].trim();
+            if (_BOUTEN_PURE_RE.test(match[13])) {
+                result += `<span class="novel-bouten"><rp>｜</rp>${escapeHtml(base)}<rp>《${escapeHtml(rt)}》</rp></span>`;
+            } else {
+                result += `<ruby class="novel-ruby"><rp>｜</rp>${escapeHtml(base)}<rp>《</rp><rt>${escapeHtml(rt)}</rt><rp>》</rp></ruby>`;
+            }
+        }
+
+        lastIndex = combinedRegex.lastIndex;
+    }
+
+    if (lastIndex < str.length) {
+        result += escapeHtml(str.substring(lastIndex));
+    }
+
+    return result;
+}
 
 // Listen for stats update events
 window.addEventListener('lanovel:update-stats', () => {
@@ -26,22 +126,23 @@ async function loadAndRenderGrouped() {
     updateBulkActionPanel();
 
     try {
-        // Fetch all data from the server
-        const [translationsRes, foldersRes] = await Promise.all([
-            fetch(`/translations_by_folder?t=${Date.now()}`),
+        // 3-Tier 지연 로딩: 전체 160만+ 문장 JSON 대신 ~2~3MB 폴더·회차 요약 트리만 즉시 로드
+        const [summaryRes, foldersRes] = await Promise.all([
+            fetch(`/api/admin/tree_summary?t=${Date.now()}`),
             fetch(`/folders?t=${Date.now()}`)
         ]);
 
-        if (!translationsRes.ok) throw new Error(`Server error (translations): ${translationsRes.statusText}`);
+        if (!summaryRes.ok) throw new Error(`Server error (tree_summary): ${summaryRes.statusText}`);
         if (!foldersRes.ok) throw new Error(`Server error (folders): ${foldersRes.statusText}`);
         
-        const responseData = await translationsRes.json();
-        state.allFolders = await foldersRes.json(); // Assign to global state.allFolders
+        const summaryData = await summaryRes.json();
+        state.allFolders = await foldersRes.json();
 
-        // Populate the set of applied URLs from the server response
-        state.appliedUrlsSet = new Set(responseData._applied_urls || []);
-        delete responseData._applied_urls; // Clean up the metadata key
-        state.groupedTranslations = responseData; // Assign clean data to global
+        state.appliedUrlsSet = new Set(summaryData._applied_urls || []);
+        state.groupedTranslations = summaryData.folders || {};
+        state.treeStats = summaryData.stats || null;
+        state.searchGroupedTranslations = null;
+        state.loadedFolders = new Set();
 
         // Load auto-start setting
         const autoStartRes = await fetch('/api/settings/autostart');
@@ -57,15 +158,20 @@ async function loadAndRenderGrouped() {
 
         // Load quota & status summary for accurate daily stats (4 PM/5 PM reset)
         try {
-            const summaryRes = await fetch('/api/notifications/summary');
-            if (summaryRes.ok) {
-                state.latestQuotaSummary = await summaryRes.json();
+            const summaryNotifRes = await fetch('/api/notifications/summary');
+            if (summaryNotifRes.ok) {
+                state.latestQuotaSummary = await summaryNotifRes.json();
             }
         } catch (e) {
             console.warn("Quota summary fetch failed:", e);
         }
 
-        renderGroupedHistory(state.groupedTranslations); // Pass data to render
+        const selectedFolder = dom.folderFilterDropdown ? dom.folderFilterDropdown.value : '';
+        if (state.currentSearch) {
+            await searchGroupedTranslationsOnServer(state.currentSearch, selectedFolder);
+        } else {
+            renderGroupedHistory(state.groupedTranslations, selectedFolder);
+        }
         populateFolderDropdowns(state.allFolders);
         updateStatistics(state.groupedTranslations);
         window.dispatchEvent(new CustomEvent('lanovel:check-unclassified'));
@@ -87,29 +193,40 @@ function updateStatistics(groupedData) {
     let todayEpisodes = 0;
     let totalLength = 0;
     let totalEpisodes = 0;
-    const folders = Object.keys(groupedData || {});
-    const totalBooks = folders.length;
+    let totalBooks = 0;
     
     const quotaWindowStartMs = getQuotaWindowStartMs(state.latestQuotaSummary);
 
-    for (const folderName in groupedData) {
-        const urlGroups = groupedData[folderName]; // This is an array of urlGroup objects
-        if (Array.isArray(urlGroups)) {
-            totalEpisodes += urlGroups.length;
-            for (const urlGroup of urlGroups) {
-                const items = urlGroup.items || [];
-                let hasTodayItem = false;
-                for (const item of items) {
-                    totalCount++;
-                    totalLength += item.translated ? item.translated.length : 0;
-                    
-                    if ((item.timestamp * 1000) >= quotaWindowStartMs) {
-                        todayCount++;
-                        hasTodayItem = true;
+    if (!state.isFindingEmpty && !state.isCleanupQueue && state.treeStats) {
+        totalBooks = Number(state.treeStats.total_books || 0);
+        totalEpisodes = Number(state.treeStats.total_episodes || 0);
+        totalCount = Number(state.treeStats.total_count || 0);
+        totalLength = Number(state.treeStats.total_length || 0);
+    } else {
+        const folders = Object.keys(groupedData || {});
+        totalBooks = folders.length;
+        for (const folderName in groupedData) {
+            const urlGroups = groupedData[folderName];
+            if (Array.isArray(urlGroups)) {
+                totalEpisodes += urlGroups.length;
+                for (const urlGroup of urlGroups) {
+                    if (Array.isArray(urlGroup.items)) {
+                        const items = urlGroup.items;
+                        let hasTodayItem = false;
+                        for (const item of items) {
+                            totalCount++;
+                            totalLength += item.translated ? item.translated.length : 0;
+                            if ((item.timestamp * 1000) >= quotaWindowStartMs) {
+                                todayCount++;
+                                hasTodayItem = true;
+                            }
+                        }
+                        if (hasTodayItem) {
+                            todayEpisodes++;
+                        }
+                    } else {
+                        totalCount += Number(urlGroup.item_count || 0);
                     }
-                }
-                if (hasTodayItem) {
-                    todayEpisodes++;
                 }
             }
         }
@@ -266,25 +383,34 @@ function renderGroupedHistory(dataToRender, selectedFolder = '') {
 
         for (const urlGroup of urlGroups) {
             const url = urlGroup.url;
-            const translations = urlGroup.items || [];
+            let matchCount = 0;
+            let title = urlGroup.title || url;
 
-            const filteredTranslations = translations.filter(t => {
-                const matchesSearch = !state.currentSearch ||
-                    (t.original && t.original.toLowerCase().includes(state.currentSearch)) ||
-                    (t.translated && t.translated.toLowerCase().includes(state.currentSearch));
-                if (!matchesSearch) return false;
+            if (Array.isArray(urlGroup.items)) {
+                const translations = urlGroup.items;
+                const filteredTranslations = translations.filter(t => {
+                    const matchesSearch = !state.currentSearch ||
+                        (t.original && t.original.toLowerCase().includes(state.currentSearch)) ||
+                        (t.translated && t.translated.toLowerCase().includes(state.currentSearch));
+                    if (!matchesSearch) return false;
 
-                if (state.isFindingEmpty && state.currentAbnormalFilter !== 'all') {
-                    return t.category === state.currentAbnormalFilter;
+                    if (state.isFindingEmpty && state.currentAbnormalFilter !== 'all') {
+                        return t.category === state.currentAbnormalFilter;
+                    }
+                    return true;
+                });
+                matchCount = filteredTranslations.length;
+                if (matchCount > 0 && filteredTranslations[0]?.title) {
+                    title = filteredTranslations[0].title;
                 }
-                return true;
-            });
+            } else {
+                matchCount = Number(urlGroup.item_count || 0);
+            }
 
-            if (filteredTranslations.length === 0) continue;
+            if (matchCount === 0) continue;
 
             validEpisodeCount++;
-            totalTranslationsInFolder += filteredTranslations.length;
-            const title = filteredTranslations[0]?.title || url;
+            totalTranslationsInFolder += matchCount;
             const isApplied = state.appliedUrlsSet.has(url.split('#')[0].replace(/\/$/, ''));
 
             // [성능 최적화 1순위: 검색 시에도 회차 내부 테이블은 지연 로딩(Lazy Loading) 유지]
@@ -301,7 +427,7 @@ function renderGroupedHistory(dataToRender, selectedFolder = '') {
                         <span class="list-group-toggle ${isUrlGroupCollapsed ? 'collapsed' : ''} material-icons">${isUrlGroupCollapsed ? 'chevron_right' : 'expand_more'}</span>
                         <div class="list-group-title-container">
                             <h3 class="list-group-title">${escapeHtml(title)}</h3>
-                            <span class="episode-count-badge ${state.currentSearch ? 'search-match' : ''}">${filteredTranslations.length}개 단락${state.currentSearch ? ' 일치' : ''}</span>
+                            <span class="episode-count-badge ${state.currentSearch ? 'search-match' : ''}">${matchCount}개 단락${state.currentSearch ? ' 일치' : ''}</span>
                         </div>
                         <div class="list-group-actions">
                             <a href="${url}" target="lanovel_novel_reader" class="btn btn-outline btn-sm ext-link-btn" title="소설 원본 웹페이지 열기">🔗 원본 ↗</a>
@@ -572,16 +698,123 @@ function jumpToMatchingNovel(targetIndex = 0) {
     }
 }
 
-function renderUrlGroupContent(listGroupEl) {
+async function ensureEpisodeItemsLoaded(folderName, url, urlGroup = null) {
+    if (urlGroup && Array.isArray(urlGroup.items)) {
+        return urlGroup.items;
+    }
+    const baseGroups = (state.groupedTranslations && state.groupedTranslations[folderName]) || [];
+    const baseMatch = baseGroups.find(g => g.url === url);
+    if (baseMatch && Array.isArray(baseMatch.items)) {
+        if (urlGroup) urlGroup.items = baseMatch.items;
+        return baseMatch.items;
+    }
+
+    const params = new URLSearchParams({ url, t: String(Date.now()) });
+    if (folderName) params.set('folder', folderName);
+    const res = await fetch(`/api/admin/episode_items?${params.toString()}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const items = Array.isArray(data.items) ? data.items : [];
+    if (urlGroup) urlGroup.items = items;
+    if (baseMatch) baseMatch.items = items;
+    return items;
+}
+
+async function ensureFolderLoaded(folderName) {
+    if (!folderName) return;
+    const baseGroups = (state.groupedTranslations && state.groupedTranslations[folderName]) || [];
+    const allLoaded = baseGroups.length > 0 && baseGroups.every(g => Array.isArray(g.items));
+    if (state.loadedFolders && state.loadedFolders.has(folderName) && allLoaded) {
+        return;
+    }
+
+    const res = await fetch(`/translations_by_folder?folder=${encodeURIComponent(folderName)}&t=${Date.now()}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const fetchedGroups = Array.isArray(data[folderName]) ? data[folderName] : [];
+    const itemsByUrl = new Map(fetchedGroups.map(g => [g.url, g.items || []]));
+
+    if (Array.isArray(state.groupedTranslations[folderName])) {
+        state.groupedTranslations[folderName].forEach(g => {
+            if (itemsByUrl.has(g.url)) g.items = itemsByUrl.get(g.url);
+            else if (!Array.isArray(g.items)) g.items = [];
+        });
+    } else {
+        state.groupedTranslations[folderName] = fetchedGroups;
+    }
+
+    if (state.searchGroupedTranslations && Array.isArray(state.searchGroupedTranslations[folderName])) {
+        state.searchGroupedTranslations[folderName].forEach(g => {
+            if (itemsByUrl.has(g.url)) g.items = itemsByUrl.get(g.url);
+            else if (!Array.isArray(g.items)) g.items = [];
+        });
+    }
+
+    if (state.loadedFolders) state.loadedFolders.add(folderName);
+}
+
+async function searchGroupedTranslationsOnServer(query, selectedFolder = '') {
+    const cleanQ = (query || '').trim();
+    if (!cleanQ) {
+        state.searchGroupedTranslations = null;
+        renderGroupedHistory(state.groupedTranslations, selectedFolder);
+        return;
+    }
+
+    const params = new URLSearchParams({ search: cleanQ, t: String(Date.now()) });
+    if (selectedFolder && selectedFolder !== '__all__') {
+        params.set('folder', selectedFolder);
+    }
+
+    try {
+        const res = await fetch(`/api/admin/tree_summary?${params.toString()}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const matchedFolders = data.folders || {};
+
+        // 이미 로드된 회차 items가 있으면 즉시 연결
+        for (const fn in matchedFolders) {
+            const baseList = (state.groupedTranslations && state.groupedTranslations[fn]) || [];
+            const baseMap = new Map(baseList.filter(g => Array.isArray(g.items)).map(g => [g.url, g.items]));
+            for (const ug of matchedFolders[fn]) {
+                if (baseMap.has(ug.url)) {
+                    ug.items = baseMap.get(ug.url);
+                }
+            }
+        }
+        state.searchGroupedTranslations = matchedFolders;
+        renderGroupedHistory(state.searchGroupedTranslations, selectedFolder);
+    } catch (err) {
+        console.error('Server search failed:', err);
+        showToast(`검색 실패: ${err.message}`, 'error');
+    }
+}
+
+async function renderUrlGroupContent(listGroupEl) {
     const contentEl = listGroupEl.querySelector('.list-group-content');
     if (!contentEl || contentEl.querySelector('.history-table')) return; // Already rendered
+    if (contentEl.dataset.loading === '1') return;
 
     const url = listGroupEl.dataset.url;
     const folderName = listGroupEl.dataset.folderName;
-    const currentDataSource = state.isFindingEmpty ? state.rawAbnormalData : (state.isCleanupQueue ? state.rawCleanupData : state.groupedTranslations);
+    const currentDataSource = getCurrentDataSource();
     const urlGroups = (currentDataSource && currentDataSource[folderName]) || [];
     const urlGroup = urlGroups.find(g => g.url === url);
     if (!urlGroup) return;
+
+    if (!Array.isArray(urlGroup.items)) {
+        contentEl.dataset.loading = '1';
+        contentEl.innerHTML = `<div style="padding: 14px 18px; color: var(--text-muted, #888); font-size: 13px;">⏳ 단락 불러오는 중...</div>`;
+        try {
+            await ensureEpisodeItemsLoaded(folderName, url, urlGroup);
+        } catch (err) {
+            console.error('Failed to load episode items:', err);
+            contentEl.innerHTML = `<div style="padding: 14px 18px; color: #ef4444; font-size: 13px;">⚠️ 단락 로딩 실패: ${escapeHtml(err.message)}</div>`;
+            delete contentEl.dataset.loading;
+            return;
+        }
+        delete contentEl.dataset.loading;
+    }
 
     let items = (urlGroup.items || []).slice();
     if (state.currentSearch) {
@@ -658,7 +891,7 @@ function renderItem(t, groupUrl = '') {
             </td>
             <td class="item-original-cell">
                 <div class="original-cell-container">
-                    <div class="text-content original-text" title="클릭 또는 드래그하여 원문을 복사할 수 있습니다.">${escapeHtml(t.original)}</div>
+                    <div class="text-content original-text" title="클릭 또는 드래그하여 원문을 복사할 수 있습니다.">${renderNovelRubyHtml(t.original)}</div>
                     <div class="original-actions" style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
                         <button class="btn btn-sm btn-copy-orig copy-orig-btn" title="원문 일본어 복사" data-original="${escapeHtml(t.original)}">
                             📋 원문 복사
@@ -675,7 +908,7 @@ function renderItem(t, groupUrl = '') {
                 <div class="translated-cell-container">
                     ${badgeHtml}
                     ${keywordChipsHtml}
-                    <div class="text-content translated-text" contenteditable="true" data-id="${t.id}" data-folder="${escapeHtml(t.folderName || '')}" data-keywords="${escapeHtml(kwList)}" data-original="${escapeHtml(t.original)}">${escapeHtml(t.translated)}</div>
+                    <div class="text-content translated-text" contenteditable="true" data-id="${t.id}" data-folder="${escapeHtml(t.folderName || '')}" data-keywords="${escapeHtml(kwList)}" data-original="${escapeHtml(t.original)}">${renderNovelRubyHtml(t.translated)}</div>
                     <div class="translated-actions">
                         <span class="edit-status-hint">✏️ 수정 가능</span>
                         <button class="btn btn-sm btn-save-inline save-item-btn" title="번역 수정 내용 저장">
@@ -746,7 +979,7 @@ async function createFolder() {
     }
 }
 
-function handleCheckboxChange(e) {
+async function handleCheckboxChange(e) {
     const target = e.target;
     if (!target.matches('input[type="checkbox"]')) return;
 
@@ -756,11 +989,29 @@ function handleCheckboxChange(e) {
         const folderGroup = target.closest('.history-folder-group');
         if (!folderGroup) return;
 
-        const folderTitleEl = folderGroup.querySelector('.folder-group-title');
-        const folderName = folderTitleEl ? folderTitleEl.textContent.split(' (')[0].trim() : '';
-        const urlGroups = currentData[folderName] || [];
+        const folderName = folderGroup.dataset.folderName || folderGroup.querySelector('.folder-group-title')?.textContent?.split(' (')[0]?.trim() || '';
+        let urlGroups = currentData[folderName] || [];
+        if (!state.isFindingEmpty && !state.isCleanupQueue && urlGroups.some(ug => !Array.isArray(ug.items))) {
+            target.disabled = true;
+            try {
+                await ensureFolderLoaded(folderName);
+                urlGroups = getCurrentDataSource()[folderName] || [];
+            } catch (err) {
+                console.error('Folder load failed for select-all:', err);
+                showToast('폴더 단락 불러오기 실패', 'error');
+                target.checked = !target.checked;
+                target.disabled = false;
+                return;
+            }
+            target.disabled = false;
+        }
         for (const ug of urlGroups) {
             for (const item of ug.items || []) {
+                if (state.currentSearch) {
+                    const m = (item.original && item.original.toLowerCase().includes(state.currentSearch)) ||
+                        (item.translated && item.translated.toLowerCase().includes(state.currentSearch));
+                    if (!m) continue;
+                }
                 if (target.checked) {
                     state.selectedIds.add(item.id);
                 } else {
@@ -787,7 +1038,25 @@ function handleCheckboxChange(e) {
         const urlGroups = currentData[folderName] || [];
         const foundGroup = urlGroups.find(g => g.url === url);
         if (foundGroup) {
+            if (!Array.isArray(foundGroup.items)) {
+                target.disabled = true;
+                try {
+                    await ensureEpisodeItemsLoaded(folderName, url, foundGroup);
+                } catch (err) {
+                    console.error('Episode load failed for select-all:', err);
+                    showToast('회차 단락 불러오기 실패', 'error');
+                    target.checked = !target.checked;
+                    target.disabled = false;
+                    return;
+                }
+                target.disabled = false;
+            }
             for (const item of foundGroup.items || []) {
+                if (state.currentSearch) {
+                    const m = (item.original && item.original.toLowerCase().includes(state.currentSearch)) ||
+                        (item.translated && item.translated.toLowerCase().includes(state.currentSearch));
+                    if (!m) continue;
+                }
                 if (target.checked) {
                     state.selectedIds.add(item.id);
                 } else {
@@ -895,13 +1164,13 @@ async function handleHistoryClick(e) {
         const isExpanding = contentEl.classList.contains('collapsed');
 
         if (isExpanding) {
-            renderUrlGroupContent(listGroupEl);
             contentEl.classList.remove('collapsed');
             const icon = urlHeader.querySelector('.list-group-toggle');
             if (icon) {
                 icon.classList.remove('collapsed');
                 icon.textContent = 'expand_more';
             }
+            await renderUrlGroupContent(listGroupEl);
         } else {
             contentEl.classList.add('collapsed');
             const icon = urlHeader.querySelector('.list-group-toggle');
@@ -1019,7 +1288,7 @@ async function handleHistoryClick(e) {
                 const data = await response.json();
                 if (data.translations && data.translations.length > 0) {
                     const newTranslated = data.translations[0].translated;
-                    translatedCell.textContent = newTranslated;
+                    translatedCell.innerHTML = renderNovelRubyHtml(newTranslated);
 
                     // DB 저장
                     const updatedItemPayload = {
@@ -1111,23 +1380,39 @@ async function handleHistoryClick(e) {
         // Toggle all episodes button in this folder
         const toggleAllBtn = target.closest('.toggle-all-episodes-btn');
         if (toggleAllBtn) {
+            const folderGroup = folderHeader.closest('.history-folder-group');
+            const folderName = folderGroup?.dataset?.folderName || '';
             const folderContent = folderHeader.nextElementSibling;
             if (folderContent.classList.contains('collapsed')) {
                 folderContent.classList.remove('collapsed');
                 folderHeader.querySelector('.folder-group-toggle')?.classList.remove('collapsed');
             }
             const isExpandingAll = toggleAllBtn.textContent.includes('펼치기');
+            if (isExpandingAll && !state.isFindingEmpty && !state.isCleanupQueue && folderName) {
+                toggleAllBtn.disabled = true;
+                toggleAllBtn.textContent = '⏳ 불러오는 중...';
+                try {
+                    await ensureFolderLoaded(folderName);
+                } catch (err) {
+                    console.error('Failed to load folder for expand all:', err);
+                    showToast('폴더 단락 로딩 실패', 'error');
+                    toggleAllBtn.disabled = false;
+                    toggleAllBtn.textContent = '모든 회차 펼치기';
+                    return;
+                }
+                toggleAllBtn.disabled = false;
+            }
             const listGroups = folderContent.querySelectorAll('.list-group');
-            listGroups.forEach(lg => {
+            for (const lg of listGroups) {
                 const content = lg.querySelector('.list-group-content');
                 const toggle = lg.querySelector('.list-group-toggle');
                 if (isExpandingAll) {
-                    renderUrlGroupContent(lg);
                     content?.classList.remove('collapsed');
                     if (toggle) {
                         toggle.classList.remove('collapsed');
                         toggle.textContent = 'expand_more';
                     }
+                    await renderUrlGroupContent(lg);
                 } else {
                     content?.classList.add('collapsed');
                     if (toggle) {
@@ -1135,7 +1420,7 @@ async function handleHistoryClick(e) {
                         toggle.textContent = 'chevron_right';
                     }
                 }
-            });
+            }
             toggleAllBtn.textContent = isExpandingAll ? '모든 회차 접기' : '모든 회차 펼치기';
             return;
         }
@@ -1456,5 +1741,8 @@ export {
     renameFolder,
     createFolder,
     updateSearchJumpUI,
-    jumpToMatchingNovel
+    jumpToMatchingNovel,
+    searchGroupedTranslationsOnServer,
+    ensureEpisodeItemsLoaded,
+    ensureFolderLoaded
 };

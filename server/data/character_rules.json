@@ -353,5 +353,143 @@
       ],
       "exceptions": []
     }
+  ],
+  "경험치 딜도의 착정하렘": [
+    {
+      "id": "rule-n9jdrg7",
+      "source": "一宵華の蜜",
+      "target": "한밤의 꽃꿀",
+      "enabled": true,
+      "description": "",
+      "misreadings": [
+        "일소화",
+        "일루화",
+        "한밤의 꽃"
+      ],
+      "exceptions": []
+    },
+    {
+      "id": "rule-ytya238",
+      "source": "ノクターン・ネクター",
+      "target": "녹턴 넥타",
+      "enabled": true,
+      "description": "",
+      "misreadings": [],
+      "exceptions": []
+    },
+    {
+      "id": "rule-u7k4ncg",
+      "source": "一宵華",
+      "target": "한밤",
+      "enabled": true,
+      "description": "",
+      "misreadings": [
+        "일루화"
+      ],
+      "exceptions": []
+    }
+  ],
+  "미친 로리콘 쿠팡맨이 연하싱글맘을 퐁퐁함": [
+    {
+      "id": "rule-j580l9q",
+      "source": "早川黒音",
+      "target": "사가와 쿠로네",
+      "enabled": true,
+      "description": "",
+      "misreadings": [
+        "사카와 쿠로네",
+        "하야카와 쿠로네"
+      ],
+      "exceptions": []
+    },
+    {
+      "id": "rule-i3qoqhj",
+      "source": "早川",
+      "target": "사가와",
+      "enabled": true,
+      "description": "",
+      "misreadings": [
+        "사카와",
+        "하야카와",
+        "하야사카",
+        "하야가와"
+      ],
+      "exceptions": []
+    },
+    {
+      "id": "rule-ar2rswn",
+      "source": "早川和",
+      "target": "사가와 야마토",
+      "enabled": true,
+      "description": "",
+      "misreadings": [
+        "사가와 카즈"
+      ],
+      "exceptions": []
+    }
+  ],
+  "초회복술사의 재시작": [
+    {
+      "id": "rule-d96vk21",
+      "source": "【過剰回復】（エクセシブ・ヒール）",
+      "target": "｜【과잉회복】《엑세시브 힐》",
+      "enabled": true,
+      "description": "",
+      "misreadings": [
+        "[과잉 회복]",
+        "｜과잉 회복",
+        "【에세시브 힐】",
+        "｜【과잉회복】(엑세시브 힐)",
+        "【과잉회복(에세시브 힐)】",
+        "과잉 회복(엑세시브 힐)",
+        "【과잉 회복】(엑세시브 힐)",
+        "【｜과잉회복(엑세시브 힐)】"
+      ],
+      "exceptions": [
+        "【｜과잉 회복",
+        "｜【과잉 회복】",
+        "【｜과잉회복《엑세시브 힐》】"
+      ]
+    },
+    {
+      "id": "rule-wawtcg4",
+      "source": "【付与】（エンチャント）",
+      "target": "｜【부여】《인첸트》",
+      "enabled": true,
+      "description": "",
+      "misreadings": [
+        "부여(인챈트)",
+        "인챈트",
+        "부유(엔채넌트)",
+        "【｜【부여】《인첸트》】",
+        "부여(엔채넌트)",
+        "부여(엔채트)",
+        "부여",
+        "【부여】(인챈트)"
+      ],
+      "exceptions": [
+        "【｜부여(인챈트)】"
+      ]
+    }
+  ],
+  "얀데레마망": [
+    {
+      "id": "rule-qkeeav8",
+      "source": "狂女",
+      "target": "｜미친 여자《얀데레》",
+      "enabled": true,
+      "description": "",
+      "misreadings": [
+        "미친 여자《얀데레》",
+        "광녀《얀데레》",
+        "얀데레",
+        "광녀(얀데레)",
+        "｜광녀《얀데레》"
+      ],
+      "exceptions": [
+        "狂女《おんな》",
+        "美狂女《ヤンデレ》"
+      ]
+    }
   ]
 }

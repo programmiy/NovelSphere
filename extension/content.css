@@ -584,7 +584,7 @@
     font-size: 13px !important;
     color: #495057 !important;
     word-break: break-all !important;
-    line-height: 1.5 !important;
+    line-height: 1.85 !important;
 }
 
 #translation-table .translated-text {
@@ -593,7 +593,7 @@
     outline: none !important;
     width: 100% !important;
     word-break: break-all !important;
-    line-height: 1.5 !important;
+    line-height: 1.85 !important;
     -webkit-user-modify: read-write-plaintext-only !important;
 }
 
@@ -1898,4 +1898,70 @@ tr.lanovel-excluded-row .translated-text {
     background: rgba(245, 158, 11, 0.3) !important;
     border-color: #f59e0b !important;
     transform: scale(1.05) !important;
+}
+
+/* LANOVEL 상단 루비 & 방점 출판 스타일 렌더링 */
+.novel-ruby {
+    ruby-position: over !important;
+    ruby-align: center !important;
+    line-height: inherit !important;
+    font-style: normal !important;
+}
+
+.novel-ruby rp,
+.novel-bouten rp {
+    display: none !important;
+}
+
+.novel-ruby rt {
+    font-family: 'Pretendard', 'Noto Sans KR', 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif !important;
+    font-size: max(0.68em, 11.5px) !important;
+    font-weight: 600 !important;
+    font-style: normal !important;
+    line-height: 1.15 !important;
+    opacity: 0.98 !important;
+    letter-spacing: 0.02em !important;
+    padding: 0 1px 1px !important;
+    -webkit-font-smoothing: antialiased !important;
+    -moz-osx-font-smoothing: grayscale !important;
+    text-rendering: optimizeLegibility !important;
+    user-select: none !important;
+    -webkit-user-select: none !important;
+}
+
+.novel-bouten {
+    font-style: normal !important;
+    text-emphasis: filled dot !important;
+    -webkit-text-emphasis: filled dot !important;
+    text-emphasis-position: over !important;
+    -webkit-text-emphasis-position: over !important;
+}
+
+.sidebar-decision-bar {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 10px !important;
+    padding: 5px 12px !important;
+    background: rgba(15, 23, 42, 0.72) !important;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.16) !important;
+    font-size: 11px !important;
+    color: #cbd5e1 !important;
+}
+
+.decision-opt-label {
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 5px !important;
+    cursor: pointer !important;
+    user-select: none !important;
+}
+
+.decision-opt-label input[type="checkbox"] {
+    accent-color: #38bdf8 !important;
+    cursor: pointer !important;
+}
+
+.decision-opt-label.is-disabled {
+    opacity: 0.45 !important;
 }

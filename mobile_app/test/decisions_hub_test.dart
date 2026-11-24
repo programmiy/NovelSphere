@@ -244,5 +244,102 @@ void main() {
       expect(find.text('DB 반영 (확정)'), findsOneWidget);
       expect(find.textContaining('어색한 번역 교정'), findsOneWidget);
     });
+
+    testWidgets('shows live PC sync banner with backend quota keys and 1-paragraph semantic stepper', (WidgetTester tester) async {
+      final client = MockClient((req) async {
+        final path = req.url.path;
+        if (path.endsWith('/api/decisions/overview')) {
+          return http.Response.bytes(
+            utf8.encode(jsonEncode({
+              'quota': {'remaining_rpd': 8400, 'quota_limit': 10000, 'rpm_current': 3, 'rpm_limit': 180, 'tpm_current': 1200, 'tpm_limit': 42000},
+              'modules': [
+                {'module_key': 'semantic_audit', 'title': '의미 오류 탐지', 'point_badge': 'P2', 'pending_count': 4},
+              ],
+              'web_modules': [],
+              'evaluation_summary': {'semantic_audit': {'pending': 1}},
+              'low_conf_clean_total': 0,
+              'normal_books': ['연동 소설'],
+              'active_task': {
+                'state': 'PROGRESS',
+                'module_key': 'semantic_audit',
+                'module_title': '의미 오류 탐지',
+                'meta': {'percentage': 42, 'current': 42, 'total': 100, 'status': '42/100회차 분석 중'},
+              },
+            })),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        if (path.endsWith('/api/decisions/evaluations')) {
+          return http.Response.bytes(
+            utf8.encode(jsonEncode({
+              'total': 1,
+              'items': [
+                {
+                  'id': 99,
+                  'module_key': 'semantic_audit',
+                  'module_title': '의미 오류 탐지',
+                  'point_badge': 'P2',
+                  'entity_key': 'ep:99',
+                  'folder_name': '연동 소설',
+                  'target_url': 'https://ncode.syosetu.com/n99/1/',
+                  'verdict': 'flagged',
+                  'confidence': 0.91,
+                  'applied': 0,
+                  'can_undo': false,
+                  'has_undo_snapshot': false,
+                  'low_conf_clean': false,
+                  'recheck_count': 0,
+                  'payload': {
+                    'flagged': [
+                      {'translation_id': 1001, 'pid': '10', 'original': '最初の一文', 'translated': '첫 번째 문장', 'prob': 0.91},
+                      {'translation_id': 1002, 'pid': '25', 'original': '次の文段落', 'translated': '두 번째 문단 내용', 'prob': 0.87},
+                    ],
+                  },
+                },
+              ],
+              'facet_counts': {
+                'by_applied': {'0': 1, '1': 0, '-1': 0, 'all': 1},
+                'by_module': {'__all__': 1, 'semantic_audit': 1},
+                'by_confidence': {'all': 1, '0.90': 1, '0.80': 1, '0.70': 1, 'low_70': 0, 'low_clean': 0},
+                'by_folder': [{'folder_name': '연동 소설', 'count': 1}],
+                'folder_total': 1,
+              },
+            })),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response('{}', 200);
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: DecisionsHubScreen(
+            httpClient: client,
+            baseUrlOverride: 'http://localhost:8001',
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+
+      // PC active task banner & RPD quota badge visible on Tab 1 immediately
+      expect(find.text('PC 연동 진행 중'), findsOneWidget);
+      expect(find.textContaining('42% (42/100)'), findsOneWidget);
+      expect(find.text('RPD 8400'), findsOneWidget);
+
+      // 1-paragraph mode shows paragraph 1 initially and hides paragraph 2 until stepped
+      expect(find.text('문단 1 / 2'), findsOneWidget);
+      expect(find.textContaining('첫 번째 문장'), findsWidgets);
+      expect(find.textContaining('두 번째 문단 내용'), findsNothing);
+
+      // Step to paragraph 2
+      await tester.tap(find.byTooltip('다음 문단'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('문단 2 / 2'), findsOneWidget);
+      expect(find.textContaining('두 번째 문단 내용'), findsWidgets);
+    });
   });
 }

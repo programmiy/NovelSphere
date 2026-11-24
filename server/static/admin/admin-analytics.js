@@ -1312,7 +1312,7 @@ function getSafeScale(data) {
  * Deep stats & quality analytics dashboard controller (SVG charts & metrics).
  */
 
-import { state, dom, escapeHtml, showToast } from './admin-state.js';
+import { state, dom, escapeHtml, showToast } from './admin-state.js?v=5.7';
 
 
 let analyticsDataCache = null;

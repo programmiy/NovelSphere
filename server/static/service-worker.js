@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lanovel-cache-v4-__GIT_HASH__';
+const CACHE_NAME = 'lanovel-cache-v8-__GIT_HASH__';
 // App Shell: Core files needed for the app to run offline
 const APP_SHELL_URLS = [
     '/', // Root (library.html or library_mobile.html depending on UA)
@@ -73,8 +73,19 @@ self.addEventListener('fetch', event => {
         return;
     }
 
-    // SSE(text/event-stream) 및 실시간 수집기 스트림은 서비스 워커 캐싱 완전 우회 (직접 네트워크 연결)
-    if (url.pathname.includes('/stream') || url.pathname === '/api/collector/stream') {
+    // SSE(text/event-stream), 실시간 수집기 스트림, 대용량/동적 관리자 API는 서비스 워커 캐싱 완전 우회
+    if (
+        url.pathname.includes('/stream') ||
+        url.pathname === '/api/collector/stream' ||
+        url.pathname.startsWith('/translations_by_folder') ||
+        url.pathname.startsWith('/translations/by_folder') ||
+        url.pathname.startsWith('/translations/abnormal') ||
+        url.pathname.startsWith('/translations/trash') ||
+        url.pathname.startsWith('/translations/cleanup') ||
+        url.pathname.startsWith('/api/admin/') ||
+        url.pathname.startsWith('/api/decisions/') ||
+        url.pathname.startsWith('/cleanup/')
+    ) {
         return;
     }
 

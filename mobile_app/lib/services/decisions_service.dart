@@ -230,6 +230,20 @@ class DecisionsService {
     return _decodeJson(res);
   }
 
+  static Future<Map<String, dynamic>> fetchStatus({
+    http.Client? client,
+    String? baseUrl,
+  }) async {
+    final url = '${_resolveBaseUrl(baseUrl)}/api/decisions/status';
+    final res = client != null
+        ? await client.get(Uri.parse(url), headers: PreferencesService.authHeaders)
+        : await http.get(Uri.parse(url), headers: PreferencesService.authHeaders).timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) {
+      throw Exception('Status HTTP ${res.statusCode}');
+    }
+    return _decodeJson(res);
+  }
+
   static Future<DecisionEvalListResult> fetchEvaluations({
     String moduleKey = '',
     int? applied,
@@ -267,15 +281,19 @@ class DecisionsService {
     int maxCalls = 0,
     int reserveRpd = 30,
     bool autoApply = false,
+    bool stopAtReset = true,
     http.Client? client,
     String? baseUrl,
   }) async {
     final uri = Uri.parse('${_resolveBaseUrl(baseUrl)}/api/decisions/run');
+    final trimmedKey = moduleKey.trim();
+    final normalizedKey = (trimmedKey.isEmpty || trimmedKey == 'auto_sweep') ? null : trimmedKey;
     final body = jsonEncode({
-      'module_key': moduleKey,
-      'max_calls': maxCalls,
+      'module_key': normalizedKey,
+      'max_calls': maxCalls <= 0 ? 0 : maxCalls,
       'reserve_rpd': reserveRpd,
       'auto_apply': autoApply,
+      'stop_at_reset': stopAtReset,
     });
     final res = client != null
         ? await client.post(uri, headers: _jsonHeaders(), body: body)

@@ -10,6 +10,8 @@ import {
   hasJapaneseText,
   checkIsVerbatimOrParaphrased,
   getPendingEmptyItems,
+  extractParagraphTextWithRuby,
+  stripRubyPipeSyntax,
   PID_REGEX,
 } from './filters';
 import {
@@ -24,7 +26,7 @@ import {
   calculateNextCutoffTimestamp,
   checkCutoffTimeReached,
 } from './turbo';
-import { analyzeSeparatorSections, checkSeparatorMatch } from './separators';
+import { analyzeSeparatorSections, checkSeparatorMatch, loadNovelSeparators } from './separators';
 import {
   recordRecentEpisode,
   getRecentEpisodeCount,
@@ -56,7 +58,7 @@ import {
 } from '../ui/hud';
 import { updateReviewCardTranslation } from '../ui/review_panel';
 import { getScraper } from '../scrapers';
-import { onNothingToTranslate, reportNovelFinished, onAbortTurbo } from './queue_session';
+import { onNothingToTranslate, onNonStoryEpisodeSkipped, reportNovelFinished, onAbortTurbo } from './queue_session';
 import {
   MAX_COMMUNICATION_RETRIES,
   createResponseError,
@@ -130,10 +132,26 @@ export async function loadTurboModeState(): Promise<void> {
       'lanovel_turbo_mode',
       'lanovel_turbo_cutoff',
       'lanovel_turbo_target',
+      'lanovel_realtime_decisions',
+      'lanovel_skip_nonstory_episode',
     ]);
     state.isTurboMode = !!stored.lanovel_turbo_mode;
     state.turboCutoffHour = stored.lanovel_turbo_cutoff || null;
     state.turboTargetTimestamp = stored.lanovel_turbo_target || 0;
+    if (typeof stored.lanovel_realtime_decisions === 'boolean') {
+      state.enableRealtimeDecisions = stored.lanovel_realtime_decisions;
+    }
+    if (typeof stored.lanovel_skip_nonstory_episode === 'boolean') {
+      state.enableSkipNonStoryEpisode = stored.lanovel_skip_nonstory_episode;
+    }
+
+    const rtToggle = document.getElementById('sidebar-realtime-decisions-toggle') as HTMLInputElement | null;
+    const skipToggle = document.getElementById('sidebar-skip-nonstory-toggle') as HTMLInputElement | null;
+    if (rtToggle) rtToggle.checked = state.enableRealtimeDecisions;
+    if (skipToggle) {
+      skipToggle.checked = state.enableSkipNonStoryEpisode;
+      skipToggle.disabled = !state.enableRealtimeDecisions;
+    }
 
     if (state.isTurboMode) {
       if (!state.turboTargetTimestamp || Date.now() >= state.turboTargetTimestamp) {
@@ -289,12 +307,49 @@ export async function ensureTranslationsLoaded(): Promise<TranslationRecord[] | 
   return state.translationsLoadedPromise;
 }
 
+function isExcludedByOriginalText(cleanedText: string): boolean {
+  if (!cleanedText) return false;
+  if (state.exclusionSet.has(cleanedText)) return true;
+  if (cleanedText.includes('｜') || cleanedText.includes('《')) {
+    const stripped = stripRubyPipeSyntax(cleanedText);
+    if (state.exclusionSet.has(stripped.withParens) || state.exclusionSet.has(stripped.baseOnly)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function captureLightweightDomSnapshot(): { html: string | null; hasRubyOrImages: boolean } {
+  if (typeof document === 'undefined') return { html: null, hasRubyOrImages: false };
+  const container = document.querySelector<HTMLElement>(
+    '.p-novel__body, #novel_honbun, .widget-episodeBody, #episode_content, #honbun, #novelBoby, #novelBody, .novel-body, .p-novel-episode__text, article, main, .content'
+  );
+  if (!container) return { html: null, hasRubyOrImages: false };
+  const clone = container.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll<HTMLElement>('p[id]').forEach((pEl) => {
+    const origEl = document.getElementById(pEl.id);
+    if (origEl?.dataset?.lanovelOriginalHtml) {
+      pEl.innerHTML = origEl.dataset.lanovelOriginalHtml;
+    }
+  });
+  const hasRuby = !!clone.querySelector('ruby');
+  const hasImages = !!clone.querySelector('img');
+  if (!hasRuby && !hasImages) {
+    return { html: null, hasRubyOrImages: false };
+  }
+  const serialized = clone.outerHTML;
+  return {
+    html: serialized.length <= 350000 ? serialized : null,
+    hasRubyOrImages: true,
+  };
+}
+
 export function hasUntranslatedParagraphs(): boolean {
   const allParagraphs = getTargetParagraphs();
   const validParagraphs: ParagraphItem[] = [];
   allParagraphs.forEach((p) => {
     if (!p || p.id === 'tagCount' || /^(la|lp)\d+$/i.test(p.id)) return;
-    const text = p.innerHTML.replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]*>/g, '').trim();
+    const text = extractParagraphTextWithRuby(p);
     if (text) {
       validParagraphs.push({ element: p, text: text, pid: p.id });
     }
@@ -329,7 +384,7 @@ export function hasUntranslatedParagraphs(): boolean {
       continue;
     }
 
-    if (state.exclusionSet.has(cleanedText)) continue;
+    if (isExcludedByOriginalText(cleanedText)) continue;
 
     if (isTranslatableText(cleanedText, inBracket)) {
       return true;
@@ -419,22 +474,142 @@ export async function translateAllPTags(isRetranslation = false): Promise<void> 
       await ensureTranslationsLoaded();
     }
 
+    if (state.currentNovelTitle) {
+      try {
+        const latestSepConfig = await loadNovelSeparators(state.currentNovelTitle);
+        state.separatorConfig = latestSepConfig;
+        state.activeSeparators = latestSepConfig.effectiveSeparators;
+      } catch (_) {}
+    }
+
     const prepScraper = getScraper();
     if (prepScraper.prepareContent) {
       prepScraper.prepareContent();
     }
 
+    const domSnap = captureLightweightDomSnapshot();
     const allParagraphs = getTargetParagraphs();
     const validParagraphs: ParagraphItem[] = [];
     allParagraphs.forEach((p) => {
       if (!p || p.id === 'tagCount' || /^(la|lp)\d+$/i.test(p.id)) return;
-      const text = p.innerHTML.replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]*>/g, '').trim();
+      const text = extractParagraphTextWithRuby(p);
       if (text) {
         validParagraphs.push({ element: p, text: text, pid: p.id });
       }
     });
 
-    const sepAnalysis = analyzeSeparatorSections(validParagraphs, state.activeSeparators);
+    let sepAnalysis = analyzeSeparatorSections(validParagraphs, state.activeSeparators);
+    const hasPendingToTranslate = validParagraphs.some((item) => {
+      if (
+        sepAnalysis.prefacePids.has(item.pid) ||
+        sepAnalysis.afterwordPids.has(item.pid) ||
+        sepAnalysis.separatorPids.has(item.pid)
+      ) {
+        return false;
+      }
+      const cleaned = item.text.replace(/([あアいイうウえエおオ])\1{2,}/g, '$1ー');
+      const cached = state.translationCache.get(item.pid);
+      if (cached && cached.translated && cached.translated.trim()) return false;
+      if (isExcludedByOriginalText(cleaned)) return false;
+      return isTranslatableText(cleaned, false);
+    });
+
+    const realtimeExcludedPids = new Set<string>();
+    if (!isRetranslation && state.enableRealtimeDecisions && hasPendingToTranslate) {
+      try {
+        const preUrl = getCleanUrl();
+        const epTitleForPre = prepScraper.extractEpisodeTitle() || document.title || '';
+        const preController = new AbortController();
+        const preTimer = setTimeout(() => preController.abort(), 14000);
+        const preResp = await serverFetch('http://127.0.0.1:8001/api/decisions/realtime/precheck', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: preController.signal,
+          body: JSON.stringify({
+            url: preUrl,
+            novel_title: state.currentNovelTitle || '',
+            episode_title: epTitleForPre,
+            paragraphs: validParagraphs.map((v) => ({ pid: v.pid, text: v.text })),
+            has_saved_separators: (state.separatorConfig?.customSeparators?.length || 0) > 0,
+            top_sep_matched: Boolean(sepAnalysis.topSeparator),
+            bottom_sep_matched: Boolean(sepAnalysis.bottomSeparator),
+            enable_separator_detect: true,
+            enable_skip_non_story: !!state.enableSkipNonStoryEpisode,
+            enable_inline_noise_filter: true,
+          }),
+        });
+        clearTimeout(preTimer);
+
+        if (preResp.ok) {
+          const pre = await preResp.json();
+          if (pre.skip_episode) {
+            const pct = Math.round((pre.skip_confidence || 0) * 100);
+            logToSidebar(
+              `⏭️ [AI 사전 판별 B-8] ${pre.skip_reason || '비본문 공지 회차'} (${pct}%) → 500 RPD 사용 없이 건너뜁니다.`
+            );
+            showLanovelHud('비본문 공지 회차 감지 — 번역 스킵 (500 RPD 보호)', '⏭️', 2800);
+            if (onNonStoryEpisodeSkipped(pre.skip_reason || '공지/홍보 회차')) {
+              return;
+            }
+            if (state.isTurboMode) {
+              const nextLink = prepScraper.findNextEpisodeLink();
+              if (nextLink && nextLink.href) {
+                sessionStorage.setItem('lanovel_auto_translate_next', '1');
+                setTimeout(() => {
+                  if (!state.isTranslationCancelled) {
+                    window.location.href = nextLink.href;
+                  }
+                }, 1600);
+              } else {
+                logToSidebar('다음 페이지 버튼을 찾을 수 없습니다. (공지 스킵 후 연속 번역 종료)');
+                reportNovelFinished('마지막 화 (공지 스킵)');
+              }
+            }
+            return;
+          }
+
+          if (Array.isArray(pre.detected_separators) && pre.detected_separators.length > 0) {
+            const newlyAdded: string[] = [];
+            for (const s of pre.detected_separators) {
+              if (s && !state.activeSeparators.includes(s)) {
+                state.activeSeparators.push(s);
+                newlyAdded.push(s);
+              }
+            }
+            if (newlyAdded.length > 0) {
+              if (state.separatorConfig) {
+                state.separatorConfig.customSeparators = [
+                  ...(state.separatorConfig.customSeparators || []),
+                  ...newlyAdded.filter((s) => !state.separatorConfig.customSeparators.includes(s)),
+                ];
+                state.separatorConfig.effectiveSeparators = [...state.activeSeparators];
+              }
+              sepAnalysis = analyzeSeparatorSections(validParagraphs, state.activeSeparators);
+              logToSidebar(`🛡️ [AI 구분선 감지 #1] 새 구분선 자동 저장·적용: ${newlyAdded.join(', ')}`);
+            }
+          }
+
+          if (Array.isArray(pre.preface_pids)) {
+            pre.preface_pids.forEach((pid: string) => sepAnalysis.prefacePids.add(String(pid)));
+          }
+          if (Array.isArray(pre.afterword_pids)) {
+            pre.afterword_pids.forEach((pid: string) => sepAnalysis.afterwordPids.add(String(pid)));
+          }
+          if (Array.isArray(pre.separator_pids)) {
+            pre.separator_pids.forEach((pid: string) => sepAnalysis.separatorPids.add(String(pid)));
+          }
+          if (Array.isArray(pre.excluded_pids) && pre.excluded_pids.length > 0) {
+            pre.excluded_pids.forEach((pid: string) => realtimeExcludedPids.add(String(pid)));
+            logToSidebar(
+              `🧹 [AI 잡문단 제외 B-9] 공지·홍보·링크 ${pre.excluded_pids.length}개 문단을 번역에서 제외합니다.`
+            );
+          }
+        }
+      } catch (preErr) {
+        console.warn('[LANOVEL] 실시간 AI 사전 검수 실패(일반 번역으로 즉시 폴백):', preErr);
+      }
+    }
+
     if (sepAnalysis.topSeparator) {
       logToSidebar(
         `[상단 구분선 감지] '${sepAnalysis.topSeparator.sep}' 이전 잡글 ${sepAnalysis.prefacePids.size}개 문단(구분선 포함)을 번역에서 자동 제외합니다.`
@@ -455,6 +630,7 @@ export async function translateAllPTags(isRetranslation = false): Promise<void> 
       if (sepAnalysis.prefacePids.has(item.pid)) return;
       if (sepAnalysis.afterwordPids.has(item.pid)) return;
       if (sepAnalysis.separatorPids.has(item.pid)) return;
+      if (realtimeExcludedPids.has(item.pid)) return;
 
       const cleanedText = item.text.replace(/([あアいイうウえエおオ])\1{2,}/g, '$1ー');
       const wasInBracket = bracketDepth > 0;
@@ -476,7 +652,7 @@ export async function translateAllPTags(isRetranslation = false): Promise<void> 
         return;
       }
 
-      if (state.exclusionSet.has(cleanedText)) return;
+      if (isExcludedByOriginalText(cleanedText)) return;
 
       if (cleanedText && isTranslatableText(cleanedText, inBracket)) {
         if (isPureMathOrPunctuation(cleanedText)) {
@@ -1033,6 +1209,29 @@ export async function translateAllPTags(isRetranslation = false): Promise<void> 
 
     // 번역 완료 후 다음 화 자동 이동 및 알림 처리
     if (!state.isTranslationCancelled) {
+      const currentUrl = getCleanUrl();
+      const scraper = getScraper();
+      const episodeTitle = scraper.extractEpisodeTitle() || document.title || '';
+
+      // ⚡ #4(오역·누락/괄호 즉시 감사) + #A-5(내장 삽화·루비 즉시 처리): 백그라운드 비동기 실행 (지연 0ms)
+      if (!isRetranslation && !state.isReviewSession && state.enableRealtimeDecisions && textsToTranslate.length > 0) {
+        try {
+          void serverFetch('http://127.0.0.1:8001/api/decisions/realtime/postcheck', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              url: currentUrl,
+              folder_name: state.currentNovelTitle || '',
+              episode_title: episodeTitle,
+              dom_body_html: domSnap.html,
+              has_ruby_or_images: domSnap.hasRubyOrImages,
+              enable_semantic_audit: true,
+              enable_web_ruby_illustration: true,
+            }),
+          }).catch(() => {});
+        } catch (_) {}
+      }
+
       if (
         state.isReviewSession ||
         window.location.hash.includes('lanovel_review') ||
@@ -1041,10 +1240,6 @@ export async function translateAllPTags(isRetranslation = false): Promise<void> 
         logToSidebar('🔔 [알림 센터 검수 모드] 재번역 검수 회차이므로 다음 페이지 자동 넘기기가 비활성화되었습니다.');
         return;
       }
-
-      const currentUrl = getCleanUrl();
-      const scraper = getScraper();
-      const episodeTitle = scraper.extractEpisodeTitle() || document.title || '';
 
       // [10화 단위 번역 진행 알림 (100% 완료 시에만)]
       // 30분 세션 타임아웃, 중복 방지, 이번 연속 번역 및 일일 누적 통계 조회

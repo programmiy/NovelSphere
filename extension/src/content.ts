@@ -6,6 +6,8 @@ import {
   getCleanUrl,
   getTargetParagraphs,
   ensureTranslationsLoaded,
+  fetchTranslationsForUrl,
+  fetchExclusionsForUrl,
   hasUntranslatedParagraphs,
   applyTranslationsToPage,
   setPageApplyStatus,
@@ -27,6 +29,7 @@ import {
   updateTurboModeUI,
   updateTurboBadgeUI,
   updateSidebarWithCancelled,
+  populateSidebar,
   logToSidebar,
 } from './ui/sidebar';
 import { checkAndLoadReviewTargets } from './ui/review_panel';
@@ -358,9 +361,100 @@ async function init(): Promise<void> {
 
     // URL 해시 기반 단락 순간이동 실행
     handleParagraphJumpFromHash();
+
+    // 원격/탭 전환 실시간 구분선 동기화 등록 (새로고침 없이 즉시 반영)
+    state.onRefreshSeparators = async () => {
+      await syncLiveSeparatorsFromServer(true);
+    };
   } catch (error: any) {
     console.error('[LANOVEL] 확장 프로그램 초기화 오류:', error);
   }
+}
+
+let lastLiveSepSyncAt = 0;
+let isSyncingLiveSeparators = false;
+
+async function syncLiveSeparatorsFromServer(forceRefresh = false): Promise<void> {
+  if (isSyncingLiveSeparators || !state.currentNovelTitle) return;
+  const now = Date.now();
+  if (!forceRefresh && now - lastLiveSepSyncAt < 3000) return;
+  isSyncingLiveSeparators = true;
+  lastLiveSepSyncAt = now;
+
+  try {
+    const latestConfig = await loadNovelSeparators(state.currentNovelTitle);
+    const prevKey = JSON.stringify(state.activeSeparators || []);
+    const nextKey = JSON.stringify(latestConfig.effectiveSeparators || []);
+    if (!forceRefresh && prevKey === nextKey) return;
+
+    state.separatorConfig = latestConfig;
+    state.activeSeparators = latestConfig.effectiveSeparators;
+    renderSeparatorSettingsPanel();
+
+    const cleanUrl = getCleanUrl();
+    const [freshTrans, freshExcl] = await Promise.all([
+      fetchTranslationsForUrl(cleanUrl),
+      fetchExclusionsForUrl(cleanUrl),
+    ]);
+    if (freshExcl) {
+      state.exclusionSet = new Set(freshExcl);
+    }
+    if (freshTrans && Array.isArray(freshTrans)) {
+      state.translationsLoadedPromise = Promise.resolve(freshTrans);
+      state.translationCache.clear();
+      const activePidSet = new Set<string>();
+      freshTrans.forEach((t) => {
+        if (t.pid && t.translated && t.translated.trim()) {
+          state.translationCache.set(String(t.pid), t);
+          activePidSet.add(String(t.pid));
+        }
+      });
+
+      document.querySelectorAll<HTMLElement>('p.lanovel-applied-text[id]').forEach((pTag) => {
+        if (!activePidSet.has(pTag.id)) {
+          state.userDeletedTranslationPids.add(pTag.id);
+          if (pTag.dataset.lanovelOriginalHtml) {
+            pTag.innerHTML = pTag.dataset.lanovelOriginalHtml;
+          }
+          pTag.classList.remove('lanovel-applied-text');
+          if (pTag.dataset.lanovelOriginalStyle) {
+            pTag.setAttribute('style', pTag.dataset.lanovelOriginalStyle);
+          } else {
+            pTag.removeAttribute('style');
+          }
+        }
+      });
+
+      document.querySelectorAll<HTMLTableRowElement>('#translation-table-body tr[data-pid]').forEach((row) => {
+        const rpid = row.dataset.pid || '';
+        if (rpid && !activePidSet.has(rpid)) {
+          row.remove();
+        }
+      });
+
+      populateSidebar(freshTrans);
+      await checkAndExcludeSeparatorTranslations(freshTrans);
+      updateApplyButtonUI(state.isPageApplied);
+      if (state.isPageApplied && freshTrans.length > 0) {
+        applyTranslationsToPage(freshTrans, false);
+      }
+    }
+    logToSidebar(
+      `🛡️ [구분선 자동 반영] '${state.currentNovelTitle}' 최신 구분선(${state.activeSeparators.length}개)을 새로고침 없이 즉시 동기화했습니다.`
+    );
+  } catch (_) {
+    // 네트워크 미응답 시 조용히 무시
+  } finally {
+    isSyncingLiveSeparators = false;
+  }
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && state.inflight === 0 && state.currentNovelTitle) {
+      void syncLiveSeparatorsFromServer(false);
+    }
+  });
 }
 
 // 원격 제어 명령 수신 (background.js -> content.ts)

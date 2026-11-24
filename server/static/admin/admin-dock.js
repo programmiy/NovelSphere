@@ -3,7 +3,7 @@
  * Sliding bottom dock for similar translation recommendations & text drag selection search.
  */
 
-import { state, dom, escapeHtml, showToast } from './admin-state.js';
+import { state, dom, escapeHtml, showToast } from './admin-state.js?v=5.7';
 
 export function escapeRegExp(string) {
     return string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

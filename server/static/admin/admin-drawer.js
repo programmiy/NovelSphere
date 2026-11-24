@@ -3,9 +3,9 @@
  * Unclassified novels side drawer & Android APK Release management modal.
  */
 
-import { state, dom, escapeHtml, showToast, unclassifiedParagraphsMap } from './admin-state.js';
-import { handleTranslatedFocus } from './admin-dock.js';
-import { renderItem, handleHistoryClick, handleCheckboxChange, loadAndRenderGrouped } from './admin-tree.js';
+import { state, dom, escapeHtml, showToast, unclassifiedParagraphsMap } from './admin-state.js?v=5.7';
+import { handleTranslatedFocus } from './admin-dock.js?v=5.7';
+import { renderItem, handleHistoryClick, handleCheckboxChange, loadAndRenderGrouped, renderNovelRubyHtml } from './admin-tree.js?v=5.7';
 
 let selectedApkFile = null;
 
@@ -311,7 +311,18 @@ function initUnclassifiedDrawer() {
         epListContainer.addEventListener('change', handleCheckboxChange);
         epListContainer.addEventListener('focusin', (e) => {
             if (e.target.classList.contains('translated-text')) {
+                if (e.target.querySelector('ruby.novel-ruby, span.novel-bouten')) {
+                    e.target.textContent = e.target.textContent;
+                }
                 handleTranslatedFocus(e.target);
+            }
+        });
+        epListContainer.addEventListener('focusout', (e) => {
+            if (e.target.classList.contains('translated-text')) {
+                const raw = e.target.textContent || '';
+                if (raw.includes('・') || raw.includes('《') || raw.includes('<ruby') || raw.includes('<RUBY')) {
+                    e.target.innerHTML = renderNovelRubyHtml(raw);
+                }
             }
         });
     }

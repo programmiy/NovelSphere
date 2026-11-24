@@ -1,4 +1,3 @@
-import pytest
 from fastapi.testclient import TestClient
 from server.server import app
 from server.routers.separators import DEFAULT_GLOBAL_SEPARATORS
@@ -47,3 +46,70 @@ def test_save_and_get_separator_setting_with_atogaki():
     assert del_resp.status_code == 200
     del_data = del_resp.json()
     assert "あとがき" in del_data["effective_separators"]
+
+
+def test_save_separator_retroactively_excludes_existing_translations():
+    """POST /api/separators 저장 즉시 원문 페이지 새로고침 없이 기존 번역본의 머리말·후기 문단이 DB에서 자동 제외되는지 검증"""
+    import time
+    import server.database as sdb
+    from server.models import ExcludedSentence, NovelSeparatorSetting, Translation, TranslationTrash
+
+    novel_title = "테스트_자동소급제외_20261119"
+    ep_url = "https://ncode.syosetu.com/n7777zz/1/"
+    now = int(time.time())
+
+    with sdb.SessionLocal() as db:
+        db.query(Translation).filter(Translation.folderName == novel_title).delete(synchronize_session=False)
+        db.query(TranslationTrash).filter(TranslationTrash.folderName == novel_title).delete(synchronize_session=False)
+        db.query(ExcludedSentence).filter(ExcludedSentence.url == ep_url).delete(synchronize_session=False)
+        db.query(NovelSeparatorSetting).filter(NovelSeparatorSetting.novel_title == novel_title).delete(synchronize_session=False)
+        rows = [
+            ("L1", "作家の挨拶です。", "작가 인사입니다."),
+            ("L2", "★☆★☆", "★☆★☆"),
+            ("L3", "本文一。", "본문 1."),
+            ("L4", "本文二。", "본문 2."),
+            ("L5", "本文三。", "본문 3."),
+            ("L6", "本文四。", "본문 4."),
+            ("L7", "本文五。", "본문 5."),
+            ("L8", "本文六。", "본문 6."),
+            ("L9", "◆◇◆◇", "◆◇◆◇"),
+            ("L10", "後書きありがとう！", "후기 감사합니다!"),
+        ]
+        for pid, orig, trans in rows:
+            db.add(
+                Translation(
+                    url=ep_url,
+                    pid=pid,
+                    original=orig,
+                    translated=trans,
+                    timestamp=now,
+                    updated_at=now,
+                    folderName=novel_title,
+                    title="1화",
+                )
+            )
+        db.commit()
+
+    resp = client.post(
+        "/api/separators",
+        json={
+            "novel_title": novel_title,
+            "separators": ["★☆★☆", "◆◇◆◇"],
+            "use_defaults": True,
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["retro_episodes_affected"] == 1
+    assert data["retro_excluded_count"] == 4  # L1, L2 (preface+top sep) + L9, L10 (bottom sep+afterword)
+
+    with sdb.SessionLocal() as db:
+        remaining = [r.pid for r in db.query(Translation).filter(Translation.url == ep_url).all()]
+        assert set(remaining) == {"L3", "L4", "L5", "L6", "L7", "L8"}
+        excl = [e.original for e in db.query(ExcludedSentence).filter(ExcludedSentence.url == ep_url).all()]
+        assert set(excl) == {"作家の挨拶です。", "★☆★☆", "◆◇◆◇", "後書きありがとう！"}
+        db.query(Translation).filter(Translation.folderName == novel_title).delete(synchronize_session=False)
+        db.query(TranslationTrash).filter(TranslationTrash.folderName == novel_title).delete(synchronize_session=False)
+        db.query(ExcludedSentence).filter(ExcludedSentence.url == ep_url).delete(synchronize_session=False)
+        db.query(NovelSeparatorSetting).filter(NovelSeparatorSetting.novel_title == novel_title).delete(synchronize_session=False)
+        db.commit()

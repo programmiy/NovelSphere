@@ -26,7 +26,8 @@ export type RemoteCommandType =
   | 'turbo_on'
   | 'turbo_off'
   | 'retranslate'
-  | 'go_next_site';
+  | 'go_next_site'
+  | 'refresh_separators';
 
 export interface RemoteCommand {
   id?: string;

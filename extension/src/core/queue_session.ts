@@ -132,6 +132,39 @@ export function onNothingToTranslate(paragraphCount: number): boolean {
   return true;
 }
 
+/**
+ * 실시간 AI 사전 판별(B-8)에서 공지/휴재/홍보 전용 비본문 회차로 스킵되었을 때 호출.
+ * 목록 작업 중이면 다음 화(또는 소설 완료)로 자동 이동합니다.
+ */
+export function onNonStoryEpisodeSkipped(reason: string): boolean {
+  if (!session) return false;
+  if (skipScheduled || reportedEnd) return true;
+  skipScheduled = true;
+  decided = true;
+
+  const scraper = getScraper();
+  const delay = 1500 + Math.floor(Math.random() * 1500);
+  logToSidebar(`[목록] 비본문 공지 회차 스킵 (${reason}). 다음 화로 건너뜁니다.`);
+  setTimeout(async () => {
+    if (state.isTranslationCancelled) {
+      skipScheduled = false;
+      return;
+    }
+    let link = scraper.findNextEpisodeLink();
+    if (!link) {
+      await new Promise((r) => setTimeout(r, 300));
+      link = scraper.findNextEpisodeLink();
+    }
+    if (link && link.href) {
+      showLanovelHud('목록: 공지 회차 건너뛰기', '⏭️', 1500);
+      window.location.href = link.href;
+    } else {
+      reportNovelFinished('마지막 화 (공지 스킵 후 종료)');
+    }
+  }, delay);
+  return true;
+}
+
 /** 쾌속모드 자동 중단(abortTurboMode) 직후 호출. 신데렐라가 켜져 있으면 새로고침으로 이어간다. */
 export async function onAbortTurbo(reason: string, wasTurbo: boolean): Promise<void> {
   if (!session || cinderellaScheduled || reason !== RESET_STOP_REASON) return;

@@ -41,6 +41,10 @@ export class ExtensionState {
   public currentDelayResolver: (() => void) | null = null;
   public currentDelayStart = 0;
 
+  // 🤖 실시간 디시전 AI 보조 상태 (#1, #4, A-5, B-8, B-9)
+  public enableRealtimeDecisions = true;
+  public enableSkipNonStoryEpisode = true;
+
   // 원격 제어 및 관찰 상태
   public inflight = 0;
   public remoteNextPending = false;
@@ -59,6 +63,7 @@ export class ExtensionState {
   public onStartTranslation: ((isRetranslation?: boolean) => Promise<void>) | null = null;
   public onToggleTurboMode: ((enabled: boolean, save: boolean) => void) | null = null;
   public onExtractEpisodeTitle: (() => string) | null = null;
+  public onRefreshSeparators: ((novelTitle?: string) => Promise<void>) | null = null;
 
   private reportIntervalTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -259,6 +264,18 @@ export class ExtensionState {
           return { ok: true, message: '현재 화 전체 재번역을 시작합니다.' };
         }
         return { ok: false, message: '재번역 버튼을 찾을 수 없습니다.' };
+
+      case 'refresh_separators': {
+        const reqTitle = String((_params && _params.novel_title) || '').trim();
+        if (reqTitle && this.currentNovelTitle && reqTitle !== this.currentNovelTitle) {
+          return { ok: true, message: '다른 작품 탭이므로 구분선 동기화를 건너뜁니다.' };
+        }
+        if (this.onRefreshSeparators) {
+          void this.onRefreshSeparators(reqTitle || undefined);
+          return { ok: true, message: '새 구분선 설정을 현재 페이지에 반영합니다.' };
+        }
+        return { ok: false, message: '구분선 갱신 핸들러가 준비되지 않았습니다.' };
+      }
 
       default:
         return { ok: false, message: `이 탭에서 처리하지 않는 명령: ${type}` };

@@ -3,8 +3,11 @@
  * Global Find & Replace modal and regex substitution engine.
  */
 
-import { state, dom, escapeHtml, showToast } from './admin-state.js';
-import { escapeRegExp } from './admin-dock.js';
+import { state, dom, escapeHtml, showToast } from './admin-state.js?v=5.7';
+import { escapeRegExp } from './admin-dock.js?v=5.7';
+import { renderNovelRubyHtml } from './admin-tree.js?v=5.7';
+
+let _countRequestSeq = 0;
 
 export function openFindReplaceModal() {
     if (!dom.findReplaceModal) return;
@@ -50,7 +53,7 @@ export function closeFindReplaceModal() {
     dom.findReplaceModal.style.display = 'none';
 }
 
-export function countOccurrences() {
+export async function countOccurrences() {
     if (!dom.findText || !dom.conditionText || !dom.folderScope || !dom.useRegex || !dom.caseSensitive || !dom.findCount) return;
 
     const findTextValue = dom.findText.value;
@@ -64,7 +67,6 @@ export function countOccurrences() {
         return;
     }
 
-    let count = 0;
     const flags = caseSensitiveValue ? 'g' : 'gi';
     let findRegex;
     try {
@@ -75,7 +77,40 @@ export function countOccurrences() {
     }
 
     const isSelectedScope = selectedFolder === '__selected__';
-    const dataSources = [state.groupedTranslations, state.rawAbnormalData, state.rawCleanupData].filter(Boolean);
+    if (!isSelectedScope && !state.isFindingEmpty && !state.isCleanupQueue) {
+        const seq = ++_countRequestSeq;
+        dom.findCount.textContent = '(집계 중...)';
+        try {
+            const res = await fetch('/translations/find_replace_count', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    find_text: findTextValue,
+                    replace_text: '',
+                    condition_text: conditionTextValue || null,
+                    folder_scope: selectedFolder,
+                    use_regex: useRegexValue,
+                    case_sensitive: caseSensitiveValue,
+                }),
+            });
+            if (seq !== _countRequestSeq) return;
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                dom.findCount.textContent = `(${err.detail || '집계 실패'})`;
+                return;
+            }
+            const data = await res.json();
+            dom.findCount.textContent = `(${Number(data.count || 0).toLocaleString()}개)`;
+        } catch (err) {
+            if (seq === _countRequestSeq) {
+                dom.findCount.textContent = '(집계 오류)';
+            }
+        }
+        return;
+    }
+
+    let count = 0;
+    const dataSources = [state.groupedTranslations, state.searchGroupedTranslations, state.rawAbnormalData, state.rawCleanupData].filter(Boolean);
     const countedIds = new Set();
 
     for (const source of dataSources) {
@@ -116,7 +151,7 @@ export function countOccurrences() {
             }
         }
     }
-    dom.findCount.textContent = `(${count}개)`;
+    dom.findCount.textContent = `(${count.toLocaleString()}개)`;
 }
 
 export function applyFindReplaceToLocalData(findTextValue, replaceTextValue, conditionTextValue, selectedFolder, useRegexValue, caseSensitiveValue, targetIds = null) {
@@ -133,7 +168,7 @@ export function applyFindReplaceToLocalData(findTextValue, replaceTextValue, con
     const isSelectedScope = selectedFolder === '__selected__' || Boolean(targetIdSet);
 
     // 1. 메모리 상의 모든 활성 데이터 소스 동기화
-    const sourcesToUpdate = [state.groupedTranslations, state.rawAbnormalData, state.rawCleanupData].filter(Boolean);
+    const sourcesToUpdate = [state.groupedTranslations, state.searchGroupedTranslations, state.rawAbnormalData, state.rawCleanupData].filter(Boolean);
 
     for (const source of sourcesToUpdate) {
         for (const folderName in source) {
@@ -190,7 +225,8 @@ export function applyFindReplaceToLocalData(findTextValue, replaceTextValue, con
         }
 
         if (el.textContent && regex.test(el.textContent)) {
-            el.textContent = el.textContent.replace(regex, () => replaceTextValue);
+            const updatedText = el.textContent.replace(regex, () => replaceTextValue);
+            el.innerHTML = renderNovelRubyHtml(updatedText);
         }
     });
 
@@ -232,6 +268,7 @@ export async function executeGlobalFindReplace() {
             find_text: findTextValue,
             replace_text: replaceTextValue,
             condition_text: conditionTextValue,
+            folder_scope: selectedFolder,
             folder: selectedFolder,
             use_regex: useRegexValue,
             case_sensitive: caseSensitiveValue

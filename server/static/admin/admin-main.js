@@ -11,7 +11,7 @@ import {
     getCurrentDataSource,
     showConnectionStatus,
     saveAutoStartState
-} from './admin-state.js';
+} from './admin-state.js?v=5.7';
 
 import {
     loadAndRenderGrouped,
@@ -25,8 +25,10 @@ import {
     deselectAll,
     createFolder,
     renderGroupedHistory,
-    jumpToMatchingNovel
-} from './admin-tree.js?v=5.2';
+    jumpToMatchingNovel,
+    renderNovelRubyHtml,
+    searchGroupedTranslationsOnServer
+} from './admin-tree.js?v=5.7';
 
 import {
     closeRecommendPanel,
@@ -35,19 +37,19 @@ import {
     loadSimilarRecommendations,
     handleRecommendCardClick,
     handleDocumentMouseUp
-} from './admin-dock.js';
+} from './admin-dock.js?v=5.7';
 
 import {
     initStatsAnalyticsModal,
     switchStatsSource
-} from './admin-analytics.js?v=4.9';
+} from './admin-analytics.js?v=5.7';
 
 import {
     openFindReplaceModal,
     closeFindReplaceModal,
     executeGlobalFindReplace,
     countOccurrences
-} from './admin-find-replace.js';
+} from './admin-find-replace.js?v=5.7';
 
 import {
     setAbnormalFilter,
@@ -69,13 +71,13 @@ import {
     loadAndRenderNotifications,
     clearAllAbnormalWhitelist,
     removeSingleWhitelist
-} from './admin-restore.js';
+} from './admin-restore.js?v=5.7';
 
 import {
     initAppReleaseModal,
     initUnclassifiedDrawer,
     checkAndLoadUnclassifiedNovels
-} from './admin-drawer.js';
+} from './admin-drawer.js?v=5.7';
 
 import {
     initTabletHighlights,
@@ -135,13 +137,22 @@ export function setupEventListeners() {
 
     */
 
-    function performSearch(jumpImmediately = true) {
+    async function performSearch(jumpImmediately = true) {
         if (!dom.searchBox) return;
         const query = dom.searchBox.value.toLowerCase().trim();
         state.currentSearch = query;
         const selectedFolder = dom.folderFilterDropdown ? dom.folderFilterDropdown.value : '';
-        const currentData = getCurrentDataSource();
-        renderGroupedHistory(currentData, selectedFolder);
+        if (!state.isFindingEmpty && !state.isCleanupQueue) {
+            if (query) {
+                await searchGroupedTranslationsOnServer(query, selectedFolder);
+            } else {
+                state.searchGroupedTranslations = null;
+                renderGroupedHistory(state.groupedTranslations, selectedFolder);
+            }
+        } else {
+            const currentData = getCurrentDataSource();
+            renderGroupedHistory(currentData, selectedFolder);
+        }
 
         if (query && jumpImmediately) {
             jumpToMatchingNovel(0);
@@ -152,8 +163,9 @@ export function setupEventListeners() {
         if (dom.searchBox) {
             dom.searchBox.value = '';
         }
-        if (state.currentSearch) {
+        if (state.currentSearch || state.searchGroupedTranslations) {
             state.currentSearch = '';
+            state.searchGroupedTranslations = null;
             const selectedFolder = dom.folderFilterDropdown ? dom.folderFilterDropdown.value : '';
             const currentData = getCurrentDataSource();
             renderGroupedHistory(currentData, selectedFolder);
@@ -222,10 +234,14 @@ export function setupEventListeners() {
 
     // 소설/폴더 필터 드롭다운 선택 시 해당 소설만 즉시 표시하고 자동으로 회차 목록 펼침
     if (dom.folderFilterDropdown) {
-        dom.folderFilterDropdown.addEventListener('change', (e) => {
+        dom.folderFilterDropdown.addEventListener('change', async (e) => {
             const selectedFolder = e.target.value;
-            const currentData = getCurrentDataSource();
-            renderGroupedHistory(currentData, selectedFolder);
+            if (!state.isFindingEmpty && !state.isCleanupQueue && state.currentSearch) {
+                await searchGroupedTranslationsOnServer(state.currentSearch, selectedFolder);
+            } else {
+                const currentData = getCurrentDataSource();
+                renderGroupedHistory(currentData, selectedFolder);
+            }
         });
     }
 
@@ -236,7 +252,18 @@ export function setupEventListeners() {
         dom.historyContainer.addEventListener('change', handleCheckboxChange);
         dom.historyContainer.addEventListener('focusin', (e) => {
             if (e.target.classList.contains('translated-text')) {
+                if (e.target.querySelector('ruby.novel-ruby, span.novel-bouten')) {
+                    e.target.textContent = e.target.textContent;
+                }
                 handleTranslatedFocus(e.target);
+            }
+        });
+        dom.historyContainer.addEventListener('focusout', (e) => {
+            if (e.target.classList.contains('translated-text')) {
+                const raw = e.target.textContent || '';
+                if (raw.includes('・') || raw.includes('《') || raw.includes('<ruby') || raw.includes('<RUBY')) {
+                    e.target.innerHTML = renderNovelRubyHtml(raw);
+                }
             }
         });
     }

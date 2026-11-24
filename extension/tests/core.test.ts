@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert';
 import { chunkArray, createBudgetChunks, selectSafePiggybackItems, isDialogueLine, isSceneBreakLine, CHUNK_BUDGET_CHARACTERS, CHUNK_HARD_MAX_ITEMS, CHUNK_PIGGYBACK_MAX_ITEMS } from '../src/core/chunker.ts';
-import { isTranslatableText, isPurePunctuationOnly, isPureMathOrPunctuation, updateBracketDepth, hasJapaneseText } from '../src/core/filters.ts';
+import { isTranslatableText, isPurePunctuationOnly, isPureMathOrPunctuation, updateBracketDepth, hasJapaneseText, extractRubyMarkedTextFromHtml, stripRubyPipeSyntax } from '../src/core/filters.ts';
 import {
   calculateAdaptiveChunkDelay,
   calculateAdaptiveEpisodeDelay,
@@ -12,6 +12,7 @@ import {
 } from '../src/core/adaptive_throttle.ts';
 import { SyosetuScraper } from '../src/scrapers/syosetu.ts';
 import { getNovelTocUrl } from '../src/ui/toc_quick_jump.ts';
+import { renderNovelRubyHtml } from '../src/core/ruby_renderer.ts';
 
 test('chunker: chunkArray splits array by exact size', () => {
   const input = [1, 2, 3, 4, 5];
@@ -1013,4 +1014,113 @@ test('alphapolis: prepareContent waits for async AJAX body and splits <br> into 
     (globalThis as any).document = prevDoc;
     (globalThis as any).window = prevWin;
   }
+});
+
+test('ruby_renderer: renders bouten, multi-word pipe ruby, single-word ruby, Japanese furigana, inline <ruby>, and preserves standalone guillemets', () => {
+  // 1. 다중 어절 파이프 루비 + <rp> 보존
+  const multiPipe = renderNovelRubyHtml('|약속된 승리의 검《엑스칼리버》를 뽑았다.');
+  assert.strictEqual(
+    multiPipe,
+    '<ruby class="novel-ruby"><rp>｜</rp>약속된 승리의 검<rp>《</rp><rt>엑스칼리버</rt><rp>》</rp></ruby>를 뽑았다.'
+  );
+
+  // 2. 무공백 일본어 문장 내 파이프 루비
+  const jpPipe = renderNovelRubyHtml('彼女は|超電磁砲《レールガン》を放った');
+  assert.strictEqual(
+    jpPipe,
+    '彼女は<ruby class="novel-ruby"><rp>｜</rp>超電磁砲<rp>《</rp><rt>レールガン</rt><rp>》</rp></ruby>を放った'
+  );
+
+  // 3. 단일 단어 루비
+  const singleRuby = renderNovelRubyHtml('그것은 빙탄환《아이스 불릿》이었다.');
+  assert.strictEqual(
+    singleRuby,
+    '그것은 <ruby class="novel-ruby">빙탄환<rp>《</rp><rt>아이스 불릿</rt><rp>》</rp></ruby>이었다.'
+  );
+
+  // 3-1. 파이프 멀티워드 루비 & 소유격 복합명사 무공백 부착 루비
+  const spacedKo = renderNovelRubyHtml('｜성감 전이《컷＆페이스트》와 일루화의 꿀《녹턴 넥타》');
+  assert.strictEqual(
+    spacedKo,
+    '<ruby class="novel-ruby"><rp>｜</rp>성감 전이<rp>《</rp><rt>컷＆페이스트</rt><rp>》</rp></ruby>와 <ruby class="novel-ruby">일루화의 꿀<rp>《</rp><rt>녹턴 넥타</rt><rp>》</rp></ruby>'
+  );
+
+  // 3-2. 일본어 한자+가나 후리가나 괄호 (전각·반각·の 연결 포함)
+  const jpFurigana = renderNovelRubyHtml('幾何学（きかがく）と一宵華の蜜（ノクターン・ネクター）、金剛寺(こんごうじ)');
+  assert.strictEqual(
+    jpFurigana,
+    '<ruby class="novel-ruby">幾何学<rp>（</rp><rt>きかがく</rt><rp>）</rp></ruby>と<ruby class="novel-ruby">一宵華の蜜<rp>（</rp><rt>ノクターン・ネクター</rt><rp>）</rp></ruby>、<ruby class="novel-ruby">金剛寺<rp>(</rp><rt>こんごうじ</rt><rp>)</rp></ruby>'
+  );
+
+  // 4. 단독 겹화살괄호(책/작품 제목 등), 한국어 조사 뒤, 공백 분리 일반 겹화살괄호 보존
+  const standalone = renderNovelRubyHtml(
+    '《해리포터》와 「《코우미》」, 던전에서의《첫 만남》, 성녀의 《비밀》, 고유 스킬 《능력 대여》, 그녀는 《성공 보수》를 받았다.'
+  );
+  assert.strictEqual(
+    standalone,
+    '《해리포터》와 「《코우미》」, 던전에서의《첫 만남》, 성녀의 《비밀》, 고유 스킬 《능력 대여》, 그녀는 《성공 보수》를 받았다.'
+  );
+
+  // 5. HTML <ruby> 태그 변환 및 XSS 이스케이프
+  const htmlRuby = renderNovelRubyHtml('<ruby>魔術<rp>(</rp><rt>마술</rt><rp>)</rp></ruby>');
+  assert.strictEqual(
+    htmlRuby,
+    '<ruby class="novel-ruby"><rp>｜</rp>魔術<rp>《</rp><rt>마술</rt><rp>》</rp></ruby>'
+  );
+
+  // 6. 방점(반각/전각/가운뎃점/다중점 묶음/겹화살괄호/HTML ruby 방점) 변환
+  const bouten = renderNovelRubyHtml('악(・)인（・） 처(·)리(·)');
+  assert.strictEqual(
+    bouten,
+    '<span class="novel-bouten">악<rp>(・)</rp></span><span class="novel-bouten">인<rp>（・）</rp></span> <span class="novel-bouten">처<rp>(·)</rp></span><span class="novel-bouten">리<rp>(·)</rp></span>'
+  );
+
+  const groupedKoBouten = renderNovelRubyHtml('그것은 제1왕자(・・・・)와 かつてのはるき（・・・）이었다.');
+  assert.strictEqual(
+    groupedKoBouten,
+    '그것은 <span class="novel-bouten">제1왕자<rp>(・・・・)</rp></span>와 かつての<span class="novel-bouten">はるき<rp>（・・・）</rp></span>이었다.'
+  );
+
+  const angleBouten = renderNovelRubyHtml('유키시로 양《・・・・》과 <ruby>강조<rt>・・</rt></ruby>');
+  assert.strictEqual(
+    angleBouten,
+    '유키시로 <span class="novel-bouten">양<rp>《・・・・》</rp></span>과 <span class="novel-bouten"><rp>｜</rp>강조<rp>《・・》</rp></span>'
+  );
+
+  // 7. 대괄호·중점·일본어 【한자】（가나） 및 상태창 파이프 비오탐 검증
+  assert.strictEqual(
+    renderNovelRubyHtml('｜【過剰回復】《エクセシブ・ヒール》와 ｜【과잉 회복】《엑세시브 힐》, ｜[과잉 회복]《엑세시브 힐》'),
+    '<ruby class="novel-ruby"><rp>｜</rp>【過剰回復】<rp>《</rp><rt>エクセシブ・ヒール</rt><rp>》</rp></ruby>와 <ruby class="novel-ruby"><rp>｜</rp>【과잉 회복】<rp>《</rp><rt>엑세시브 힐</rt><rp>》</rp></ruby>, <ruby class="novel-ruby"><rp>｜</rp>[과잉 회복]<rp>《</rp><rt>엑세시브 힐</rt><rp>》</rp></ruby>'
+  );
+  assert.strictEqual(
+    renderNovelRubyHtml('【付与】《エンチャント》과 [부여]《인챈트》, ＧＪ《グッジョブ》'),
+    '<ruby class="novel-ruby">【付与】<rp>《</rp><rt>エンチャント</rt><rp>》</rp></ruby>과 <ruby class="novel-ruby">[부여]<rp>《</rp><rt>인챈트</rt><rp>》</rp></ruby>, <ruby class="novel-ruby">ＧＪ<rp>《</rp><rt>グッジョブ</rt><rp>》</rp></ruby>'
+  );
+  assert.strictEqual(
+    renderNovelRubyHtml('【過剰回復】（エクセシブ・ヒール）와 【過剰回復・竜角】（エクセシブ・ドラゴンホーン）'),
+    '<ruby class="novel-ruby">【過剰回復】<rp>（</rp><rt>エクセシブ・ヒール</rt><rp>）</rp></ruby>와 <ruby class="novel-ruby">【過剰回復・竜角】<rp>（</rp><rt>エクセシブ・ドラゴンホーン</rt><rp>）</rp></ruby>'
+  );
+  assert.strictEqual(
+    renderNovelRubyHtml('【대상：카스가노 유이｜성욕치：96 / 100】과 《책》'),
+    '【대상：카스가노 유이｜성욕치：96 / 100】과 《책》'
+  );
+});
+
+test('filters: extractRubyMarkedTextFromHtml separates <ruby> into ｜base《rt》 and preserves normal parentheses', () => {
+  const html = '<ruby><rb>魔法</rb><rp>(</rp><rt>まほう</rt><rp>)</rp></ruby>と彼女(幼馴染)の<ruby>強<rt>・</rt></ruby>さ <em class="emphasisDots"><span>姫</span><span>川</span></em><br>続き';
+  const extracted = extractRubyMarkedTextFromHtml(html);
+  assert.strictEqual(extracted, '｜魔法《まほう》と彼女(幼馴染)の強(・)さ 姫(・)川(・) 続き');
+
+  const noRpHtml = '<ruby>超電磁砲<rt>レールガン</rt></ruby>を放つ';
+  assert.strictEqual(extractRubyMarkedTextFromHtml(noRpHtml), '｜超電磁砲《レールガン》を放つ');
+
+  const mismatchRubyDots = '<ruby>アレクサ王国<rt>・・・・・</rt></ruby>で';
+  assert.strictEqual(
+    extractRubyMarkedTextFromHtml(mismatchRubyDots),
+    'ア(・)レ(・)ク(・)サ(・)王(・)国(・)で'
+  );
+
+  const stripped = stripRubyPipeSyntax('｜마법《마호우》와 그녀(소꿉친구)');
+  assert.strictEqual(stripped.withParens, '마법(마호우)와 그녀(소꿉친구)');
+  assert.strictEqual(stripped.baseOnly, '마법와 그녀(소꿉친구)');
 });

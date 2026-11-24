@@ -1,7 +1,7 @@
 import { serverFetch } from './api_client';
 // row_actions.ts: 사이드바 개별 행 저장(saveSingleTranslation) 및 단일 문장 즉시 재번역(retranslateSingleRow) 모듈
 import { state } from './state';
-import { checkIsVerbatimOrParaphrased } from './filters';
+import { checkIsVerbatimOrParaphrased, extractParagraphTextWithRuby } from './filters';
 import { getCleanUrl } from './page_translator';
 import { getScraper } from '../scrapers';
 import { logToSidebar, updateApplyButtonUI } from '../ui/sidebar';
@@ -246,7 +246,7 @@ async function applyExclusionToParagraphs(
     state.manualExcludedPids.add(pid);
     state.userDeletedTranslationPids.add(pid);
 
-    const rawText = p.innerHTML.replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]*>/g, '').trim();
+    const rawText = extractParagraphTextWithRuby(p);
     const cached = state.translationCache.get(pid);
     const originalText = (cached && cached.original) || rawText;
 
@@ -397,7 +397,7 @@ export async function restoreExcludedParagraphAndAfter(startPid: string): Promis
     state.manualExcludedPids.delete(pid);
     state.userDeletedTranslationPids.delete(pid);
 
-    const rawText = p.innerHTML.replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]*>/g, '').trim();
+    const rawText = extractParagraphTextWithRuby(p);
     if (rawText) {
       const cleanedText = rawText.replace(/([あアいイうウえエおオ])\1{2,}/g, '$1ー');
       state.exclusionSet.delete(cleanedText);

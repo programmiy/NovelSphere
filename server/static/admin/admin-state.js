@@ -13,6 +13,9 @@ export const unclassifiedParagraphsMap = new Map();
 export const state = {
     // Core data
     groupedTranslations: {},
+    searchGroupedTranslations: null,
+    treeStats: null,
+    loadedFolders: new Set(),
     allFolders: [],
     selectedIds: new Set(),
     translationStatuses: {}, // Holds the apply-status for each URL
@@ -176,6 +179,7 @@ export async function hideCyberLoader() {
 export function getCurrentDataSource() {
     if (state.isFindingEmpty) return state.rawAbnormalData || {};
     if (state.isCleanupQueue) return state.rawCleanupData || {};
+    if (state.currentSearch && state.searchGroupedTranslations) return state.searchGroupedTranslations;
     return state.groupedTranslations || {};
 }
 
@@ -183,7 +187,7 @@ export function findTranslationById(id) {
     if (unclassifiedParagraphsMap.has(id)) {
         return unclassifiedParagraphsMap.get(id);
     }
-    const sources = [state.groupedTranslations, state.rawAbnormalData, state.rawCleanupData];
+    const sources = [state.groupedTranslations, state.searchGroupedTranslations, state.rawAbnormalData, state.rawCleanupData];
     for (const data of sources) {
         if (!data) continue;
         for (const folderName in data) {

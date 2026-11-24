@@ -10,6 +10,7 @@ import '../../services/font_helper.dart';
 import '../../services/preferences_service.dart';
 import '../../services/text_diff_helper.dart';
 import '../themes/reader_themes.dart';
+import '../viewer/novel_ruby_text.dart';
 
 class DecisionsHubScreen extends StatefulWidget {
   final http.Client? httpClient;
@@ -35,8 +36,10 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
   bool _isLoadingEvals = true;
   bool _isApplying = false;
   bool _isRunningTask = false;
+  bool _isPollingStatus = false;
   bool _isInspectingWeb = false;
   bool _showCompletionOverlay = false;
+  bool _showSearchBar = false;
   String _completionTitle = '검수 완료!';
   String _completionSubtitle = '대기 중인 결정 항목을 모두 처리했습니다.';
 
@@ -49,6 +52,8 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
   DecisionFacetCounts _facets = DecisionFacetCounts.fromJson(null);
   int _focusIndex = 0;
   final List<int> _undoStack = [];
+  final Map<int, int> _semanticSegIdxMap = {};
+  final Map<int, bool> _semanticShowAllMap = {};
 
   int? _filterApplied = 0; // null = all, 0 = pending, 1 = applied, -1 = dismissed
   String _filterModule = '';
@@ -79,6 +84,7 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
     MapEntry('', '전체 모듈'),
     MapEntry('ai_review_triage', 'AI 검수 트리아지'),
     MapEntry('semantic_audit', '의미 오류 탐지'),
+    MapEntry('ruby_paren_audit', '괄호·루비 분리'),
     MapEntry('separator_detect', '구분선 탐지'),
     MapEntry('book_tagging', '작품 태깅'),
     MapEntry('illustration_match', '삽화 매칭'),
@@ -88,6 +94,165 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
     MapEntry('web_illustration_scan', '웹 삽화 스캔'),
     MapEntry('web_page_audit', '웹 본문·강조점 진단'),
   ];
+
+  static const String _wordCorePattern =
+      r'[가-힣a-zA-Z0-9_\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ]+(?:[・·][가-힣a-zA-Z0-9_\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ]+)*';
+
+  static final RegExp _pipeRubyTokenRegex = RegExp(
+    r'[|｜](?:【[^|｜《》【】\r\n]{1,40}?】?|\[[^|｜《》\[\]\r\n]{1,40}?\]?|『[^|｜《》『』\r\n]{1,40}?』?|「[^|｜《》「」\r\n]{1,40}?」?|[〈＜<][^|｜《》〈〉＜＞<>\r\n]{1,40}?[〉＞>]?|[（(][^|｜《》（）()\r\n]{1,40}?[）)]?|[^|｜《》\[\]【】「」『』()\r\n]{1,40}?)[ \t]*《[^《》\r\n]{1,60}》',
+  );
+  static final RegExp _bracketInnerParenRegex = RegExp(
+    r'([【\[『])([가-힣a-zA-Z0-9_\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ][가-힣a-zA-Z0-9_\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ・· \t]{0,30}?)[ \t]*[（(](?!\s*[・·•丶﹅]+\s*[）)])([^）)\r\n]{1,40})[）)]([】\]』])',
+  );
+  static final RegExp _attachedParenTokenRegex = RegExp(
+    r'(?:([가-힣]{1,10})([ \t]+))?(【[^|｜《》【】()\r\n]{1,30}】|\[[^|｜《》\[\]()\r\n]{1,30}\]|『[^|｜《》『』()\r\n]{1,30}』|' +
+        _wordCorePattern +
+        r')[（(](?!\s*[・·•丶﹅]+\s*[）)])([^）)\r\n]{1,40})[）)]',
+  );
+  static final RegExp _unpipedAngleTokenRegex = RegExp(
+    r'(?<![|｜])(【[^|｜《》【】\r\n]{1,30}】|\[[^|｜《》\[\]\r\n]{1,30}\]|『[^|｜《》『』\r\n]{1,30}』|' +
+        _wordCorePattern +
+        r')《([^《》\r\n]{1,60})》',
+  );
+  static final RegExp _unpipedPossessiveAngleRegex = RegExp(
+    r'(?<![|｜])(【[^|｜《》【】\r\n]{1,30}】|\[[^|｜《》\[\]\r\n]{1,30}\]|『[^|｜《》『』\r\n]{1,30}』|(?:[가-힣]{1,10}의\s+)?' +
+        _wordCorePattern +
+        r')《([^《》\r\n]{1,60})》',
+  );
+  static final RegExp _digitsOnlyRegex = RegExp(r'^\d+$');
+  static const Set<String> _nonCompoundW1Set = {
+    '그런','이런','저런','어떤','모든','다른','같은','작은','많은','적은','높은','낮은','깊은','넓은','짧은','빠른','느린','나쁜','좋은','싫은',
+    '크게','작게','다시','이미','아직','모두','함께','같이','매우','아주','너무','가장','제일','특히','물론','설마','혹시','과연','역시','결국',
+    '마침','방금','지금','오늘','내일','어제','여기','거기','저기','어디','누구','무엇','우리','너희','그들','자신','서로','혼자','위해','인해',
+    '통해','대해','향해','위한','대한','향한','따른','관한','의한','닮은','내겐','이건','그건','저건','나의','너의','그의','년의','명의',
+    '나도','너도','그도','이도','말도','힘도','몸도','눈도','손도',
+  };
+  static final RegExp _nonCompoundW1EndRegex = RegExp(
+    r'[은는이가을를에만과와로면며고서해겐건게른운인던할한될된진신본쓴간온선힌린친긴]$',
+  );
+  static final RegExp _compoundCoreRegex = RegExp(r'^[가-힣・·]{1,12}$');
+
+  String _toCharBoutenMarkup(String text) {
+    if (text.isEmpty) return text;
+    final buf = StringBuffer();
+    for (final rune in text.runes) {
+      final ch = String.fromCharCode(rune);
+      if (ch.trim().isEmpty) {
+        buf.write(ch);
+      } else {
+        buf.write('$ch(・)');
+      }
+    }
+    return buf.toString();
+  }
+
+  String _convertKoParenToRubyPipe(String text) {
+    if (text.isEmpty || (!text.contains('(') && !text.contains('（'))) return text;
+    String convertSegment(String seg) {
+      final s1 = seg.replaceAllMapped(_bracketInnerParenRegex, (m) {
+        final body = (m.group(2) ?? '').trim();
+        final inside = (m.group(3) ?? '').trim();
+        if (body.isEmpty || inside.isEmpty || _digitsOnlyRegex.hasMatch(inside)) return m.group(0)!;
+        return '${m.group(1)}｜$body《$inside》${m.group(4)}';
+      });
+      return s1.replaceAllMapped(_attachedParenTokenRegex, (m) {
+        final prefix = m.group(1) ?? '';
+        final sp = m.group(2) ?? '';
+        final core = m.group(3) ?? '';
+        final inside = (m.group(4) ?? '').trim();
+        if (core.isEmpty || inside.isEmpty || _digitsOnlyRegex.hasMatch(inside)) return m.group(0)!;
+        if (prefix.isNotEmpty) {
+          final isBracketCore = core.startsWith('【') || core.startsWith('[') || core.startsWith('『');
+          final isPossessive = !isBracketCore && prefix.endsWith('의');
+          final isCompound = !isBracketCore &&
+              prefix.length == 2 &&
+              !_nonCompoundW1Set.contains(prefix) &&
+              !_nonCompoundW1EndRegex.hasMatch(prefix) &&
+              _compoundCoreRegex.hasMatch(core);
+          if (isPossessive || isCompound) {
+            return '｜$prefix$sp$core《$inside》';
+          }
+          return '$prefix$sp｜$core《$inside》';
+        }
+        return '｜$core《$inside》';
+      });
+    }
+
+    final buf = StringBuffer();
+    int last = 0;
+    for (final m in _pipeRubyTokenRegex.allMatches(text)) {
+      buf.write(convertSegment(text.substring(last, m.start)));
+      buf.write(m.group(0));
+      last = m.end;
+    }
+    buf.write(convertSegment(text.substring(last)));
+    return buf.toString();
+  }
+
+  bool _isTaskActive(dynamic rawTask) {
+    if (rawTask is! Map) return false;
+    if (rawTask['running'] == true) return true;
+    final st = rawTask['state']?.toString();
+    return st == 'PENDING' || st == 'PROGRESS';
+  }
+
+  int _taskPercent(Map task) {
+    final meta = task['meta'] is Map ? task['meta'] as Map : const {};
+    final p = task['percentage'] ?? meta['percentage'] ?? 0;
+    return p is num ? p.round().clamp(0, 100) : 0;
+  }
+
+  int _taskCurrent(Map task) {
+    final meta = task['meta'] is Map ? task['meta'] as Map : const {};
+    final v = task['current'] ?? meta['current'] ?? 0;
+    return v is num ? v.toInt() : 0;
+  }
+
+  int _taskTotal(Map task) {
+    final meta = task['meta'] is Map ? task['meta'] as Map : const {};
+    final v = task['total'] ?? meta['total'] ?? 0;
+    return v is num ? v.toInt() : 0;
+  }
+
+  String _taskModuleLabel(Map task) {
+    final title = (task['module_title'] ?? '').toString().trim();
+    if (title.isNotEmpty) return title;
+    final key = (task['module_key'] ?? '').toString().trim();
+    if (key.isEmpty || key == 'auto_sweep') return '전체 Auto-Sweep';
+    for (final e in _moduleLabels) {
+      if (e.key == key) return e.value;
+    }
+    return key;
+  }
+
+  String _taskStatusText(Map task) {
+    final meta = task['meta'] is Map ? task['meta'] as Map : const {};
+    final txt = (task['status_text'] ?? meta['status'] ?? task['status'] ?? '').toString().trim();
+    return txt.isNotEmpty ? txt : 'PC 백그라운드 작업 진행 중...';
+  }
+
+  int _quotaRpdRemaining(Map q) {
+    final v = q['remaining_rpd'] ?? q['rpd_remaining'] ?? 0;
+    return v is num ? v.toInt() : 0;
+  }
+
+  int _quotaRpdLimit(Map q) {
+    final v = q['quota_limit'] ?? q['rpd_limit'] ?? 0;
+    return v is num ? v.toInt() : 0;
+  }
+
+  int _pendingTotalFromOverview(Map<String, dynamic> src) {
+    final raw = src['evaluation_summary'];
+    if (raw is! Map) return 0;
+    var sum = 0;
+    for (final v in raw.values) {
+      if (v is Map) {
+        final p = v['pending'];
+        if (p is num) sum += p.toInt();
+      }
+    }
+    return sum;
+  }
 
   @override
   void initState() {
@@ -99,8 +264,8 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
     );
     _loadAll(initial: true);
     _pollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
-      if (mounted && _isRunningTask) {
-        _loadOverview(silent: true);
+      if (mounted) {
+        _pollStatus();
       }
     });
   }
@@ -136,6 +301,45 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
     ]);
   }
 
+  Future<void> _pollStatus() async {
+    if (_isPollingStatus || _isApplying) return;
+    _isPollingStatus = true;
+    try {
+      final statusData = await DecisionsService.fetchStatus(
+        client: widget.httpClient,
+        baseUrl: widget.baseUrlOverride,
+      );
+      if (!mounted) return;
+      if (!statusData.containsKey('quota') && !statusData.containsKey('active_task')) {
+        return;
+      }
+      final prevPending = _pendingTotalFromOverview(_overview);
+      final wasRunning = _isRunningTask;
+      final running = _isTaskActive(statusData['active_task']);
+      final nextOverview = Map<String, dynamic>.from(_overview);
+      for (final k in const ['quota', 'active_task', 'evaluation_summary', 'low_conf_clean_counts', 'low_conf_clean_total']) {
+        if (statusData.containsKey(k)) {
+          nextOverview[k] = statusData[k];
+        }
+      }
+      final nextPending = _pendingTotalFromOverview(nextOverview);
+      setState(() {
+        _overview = nextOverview;
+        _isRunningTask = running;
+      });
+      if ((wasRunning && !running) || (!wasRunning && running) || (prevPending != nextPending)) {
+        await _loadEvaluations(silent: true);
+        if (wasRunning && !running) {
+          await _loadOverview(silent: true);
+        }
+      }
+    } catch (_) {
+      // Quietly ignore polling transients so mobile doesn't spam snackbars
+    } finally {
+      _isPollingStatus = false;
+    }
+  }
+
   Future<void> _loadOverview({bool silent = false}) async {
     if (!silent && mounted) setState(() => _isLoadingOverview = true);
     try {
@@ -145,7 +349,7 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
       );
       if (!mounted) return;
       final activeTask = data['active_task'];
-      final running = activeTask is Map && activeTask['running'] == true;
+      final running = _isTaskActive(activeTask);
       final wasRunning = _isRunningTask;
       setState(() {
         _overview = data;
@@ -309,9 +513,33 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
             'exception_word': (p['source'] ?? p['source_term'] ?? '').toString(),
           };
         case 'web_ruby_audit':
+          final rawDbTrans = (p['db_translated'] ?? '').toString();
+          final sugTrans = (p['suggested_translated'] ?? '').toString();
+          String initEdited = sugTrans.isNotEmpty ? sugTrans : rawDbTrans;
+          if (item.verdict != 'standard_furigana' &&
+              (rawDbTrans.contains('(') || rawDbTrans.contains('（'))) {
+            final converted = _convertKoParenToRubyPipe(rawDbTrans);
+            if (converted != rawDbTrans) {
+              initEdited = converted;
+            }
+          }
           return <String, dynamic>{
-            'edited_translated': (p['db_translated'] ?? '').toString(),
-            'apply_clean_original': p['has_concatenated_in_db'] == true,
+            'edited_translated': initEdited,
+            'apply_clean_original': true,
+          };
+        case 'ruby_paren_audit':
+          final rawRpTrans = (p['translated'] ?? '').toString();
+          final rawRpSugg = (p['suggested_translated'] ?? '').toString();
+          String initRp = rawRpSugg.isNotEmpty ? rawRpSugg : rawRpTrans;
+          if (item.verdict == 'legacy_paren_to_ruby' && rawRpTrans.isNotEmpty) {
+            final convertedRp = _convertKoParenToRubyPipe(rawRpTrans);
+            if (convertedRp != rawRpTrans) {
+              initRp = convertedRp;
+            }
+          }
+          return <String, dynamic>{
+            'verdict': item.verdict.isNotEmpty ? item.verdict : 'normal_paren_keep',
+            'edited_translated': initRp,
           };
         default:
           return <String, dynamic>{};
@@ -372,9 +600,43 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
           'edited_translated': edited.trim().isNotEmpty ? edited : null,
           'apply_clean_original': d['apply_clean_original'] == true,
         };
+      case 'ruby_paren_audit':
+        final rpEdited = (_primaryTextCtrls[item.id]?.text ?? d['edited_translated'] ?? '').toString();
+        return {
+          'verdict': d['verdict'],
+          'edited_translated': rpEdited.trim().isNotEmpty ? rpEdited : null,
+        };
       default:
         return null;
     }
+  }
+
+  Future<void> _syncStatusOnly() async {
+    try {
+      final statusData = await DecisionsService.fetchStatus(
+        client: widget.httpClient,
+        baseUrl: widget.baseUrlOverride,
+      );
+      if (!mounted) return;
+      if (!statusData.containsKey('quota') && !statusData.containsKey('active_task')) return;
+      final nextOverview = Map<String, dynamic>.from(_overview);
+      for (final k in const ['quota', 'active_task', 'evaluation_summary', 'low_conf_clean_counts', 'low_conf_clean_total']) {
+        if (statusData.containsKey(k)) {
+          nextOverview[k] = statusData[k];
+        }
+      }
+      setState(() {
+        _overview = nextOverview;
+        _isRunningTask = _isTaskActive(statusData['active_task']);
+      });
+    } catch (_) {}
+  }
+
+  void _syncAfterMutationQuietly({int? keepEvalId}) {
+    unawaited(Future.wait([
+      _loadEvaluations(silent: true, keepEvalId: keepEvalId),
+      _syncStatusOnly(),
+    ]));
   }
 
   Future<void> _applyCurrentItem(DecisionEvalItem item) async {
@@ -390,16 +652,25 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
       );
       _undoStack.add(item.id);
       _showSnack(res['message']?.toString() ?? 'DB 반영 완료');
+      if (!mounted) return;
       final remainingBefore = _items.length;
-      await _loadEvaluations(silent: true);
-      await _loadOverview(silent: true);
-      if (mounted && _filterApplied == 0 && remainingBefore > 0 && _items.isEmpty) {
+      final nextItems = List<DecisionEvalItem>.from(_items)..removeWhere((x) => x.id == item.id);
+      _drafts.remove(item.id);
+      setState(() {
+        _items = nextItems;
+        if (_focusIndex >= nextItems.length) {
+          _focusIndex = nextItems.isEmpty ? 0 : nextItems.length - 1;
+        }
+        _isApplying = false;
+      });
+      if (_filterApplied == 0 && remainingBefore > 0 && nextItems.isEmpty) {
         _triggerCompletion('집중 검수 완료!', '남아 있던 모든 대기 결정을 DB에 반영했습니다.');
       }
+      _syncAfterMutationQuietly();
     } catch (e) {
       _showSnack('반영 실패: $e', isError: true);
     } finally {
-      if (mounted) setState(() => _isApplying = false);
+      if (mounted && _isApplying) setState(() => _isApplying = false);
     }
   }
 
@@ -414,16 +685,25 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
       );
       _undoStack.add(item.id);
       _showSnack('항목을 무시 처리했습니다.');
+      if (!mounted) return;
       final remainingBefore = _items.length;
-      await _loadEvaluations(silent: true);
-      await _loadOverview(silent: true);
-      if (mounted && _filterApplied == 0 && remainingBefore > 0 && _items.isEmpty) {
+      final nextItems = List<DecisionEvalItem>.from(_items)..removeWhere((x) => x.id == item.id);
+      _drafts.remove(item.id);
+      setState(() {
+        _items = nextItems;
+        if (_focusIndex >= nextItems.length) {
+          _focusIndex = nextItems.isEmpty ? 0 : nextItems.length - 1;
+        }
+        _isApplying = false;
+      });
+      if (_filterApplied == 0 && remainingBefore > 0 && nextItems.isEmpty) {
         _triggerCompletion('검수 대기열 비움!', '남은 모든 결정 항목을 처리했습니다.');
       }
+      _syncAfterMutationQuietly();
     } catch (e) {
       _showSnack('무시 실패: $e', isError: true);
     } finally {
-      if (mounted) setState(() => _isApplying = false);
+      if (mounted && _isApplying) setState(() => _isApplying = false);
     }
   }
 
@@ -439,11 +719,12 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
       _undoStack.removeWhere((id) => id == evalId);
       _showSnack(res['message']?.toString() ?? 'Undo 복원 완료');
       await _loadEvaluations(silent: true, keepEvalId: evalId);
-      await _loadOverview(silent: true);
+      if (mounted) setState(() => _isApplying = false);
+      unawaited(_syncStatusOnly());
     } catch (e) {
       _showSnack('Undo 실패: $e', isError: true);
     } finally {
-      if (mounted) setState(() => _isApplying = false);
+      if (mounted && _isApplying) setState(() => _isApplying = false);
     }
   }
 
@@ -457,12 +738,21 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
         baseUrl: widget.baseUrlOverride,
       );
       _showSnack(res['message']?.toString() ?? '재검토 대기열로 이동했습니다.');
-      await _loadEvaluations(silent: true);
-      await _loadOverview(silent: true);
+      if (!mounted) return;
+      final nextItems = List<DecisionEvalItem>.from(_items)..removeWhere((x) => x.id == item.id);
+      _drafts.remove(item.id);
+      setState(() {
+        _items = nextItems;
+        if (_focusIndex >= nextItems.length) {
+          _focusIndex = nextItems.isEmpty ? 0 : nextItems.length - 1;
+        }
+        _isApplying = false;
+      });
+      _syncAfterMutationQuietly();
     } catch (e) {
       _showSnack('재검토 실패: $e', isError: true);
     } finally {
-      if (mounted) setState(() => _isApplying = false);
+      if (mounted && _isApplying) setState(() => _isApplying = false);
     }
   }
 
@@ -484,7 +774,7 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
       );
       setState(() => _isRunningTask = true);
       _showSnack(res['message']?.toString() ?? '원격 실행 시작됨');
-      await _loadOverview(silent: true);
+      await _syncStatusOnly();
     } catch (e) {
       _showSnack('실행 실패: $e', isError: true);
     }
@@ -497,7 +787,7 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
         baseUrl: widget.baseUrlOverride,
       );
       _showSnack(res['message']?.toString() ?? '중지 요청됨');
-      await _loadOverview(silent: true);
+      await _syncStatusOnly();
     } catch (e) {
       _showSnack('중지 실패: $e', isError: true);
     }
@@ -570,10 +860,108 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
     );
   }
 
+  Widget _buildGlobalSyncStrip(ReaderThemeData theme) {
+    final activeTask = _overview['active_task'];
+    if (!_isTaskActive(activeTask) || activeTask is! Map) {
+      return const SizedBox.shrink();
+    }
+    final pct = _taskPercent(activeTask);
+    final cur = _taskCurrent(activeTask);
+    final tot = _taskTotal(activeTask);
+    final modLabel = _taskModuleLabel(activeTask);
+    final stTxt = _taskStatusText(activeTask);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
+      decoration: BoxDecoration(
+        color: theme.accentColor.withOpacity(theme.isDark ? 0.16 : 0.09),
+        border: Border(
+          bottom: BorderSide(color: theme.accentColor.withOpacity(0.35)),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: theme.accentColor,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: theme.accentColor,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  'PC 연동 진행 중',
+                  style: TextStyle(
+                    color: theme.onAccentColor,
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '$modLabel · $pct% ($cur/$tot)',
+                  style: TextStyle(
+                    color: theme.textColor,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  foregroundColor: Colors.redAccent,
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  minimumSize: const Size(0, 28),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: _stopRemoteRun,
+                icon: const Icon(Icons.stop_circle_outlined, size: 15),
+                label: const Text('중지', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: tot > 0 ? (pct / 100.0).clamp(0.0, 1.0) : null,
+              minHeight: 4,
+              color: theme.accentColor,
+              backgroundColor: theme.borderColor.withOpacity(0.5),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            stTxt,
+            style: TextStyle(color: theme.subTextColor, fontSize: 11.5),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = ReaderThemes.getTheme(PreferencesService.theme);
     final pendingTotal = _facets.byApplied['0'] ?? 0;
+    final quota = (_overview['quota'] is Map) ? _overview['quota'] as Map : const {};
+    final remRpd = _quotaRpdRemaining(quota);
+    final limRpd = _quotaRpdLimit(quota);
 
     return Scaffold(
       backgroundColor: theme.background,
@@ -595,6 +983,30 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
                 overflow: TextOverflow.ellipsis,
               ),
             ),
+            if (limRpd > 0)
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () => _tabController.animateTo(1),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: Colors.teal.withOpacity(0.14),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.teal.withOpacity(0.35)),
+                    ),
+                    child: Text(
+                      'RPD $remRpd',
+                      style: TextStyle(
+                        color: theme.isDark ? Colors.tealAccent.shade200 : Colors.teal.shade800,
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             if (pendingTotal > 0)
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -642,6 +1054,7 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
           labelColor: theme.accentColor,
           unselectedLabelColor: theme.subTextColor,
           indicatorColor: theme.accentColor,
+          indicatorWeight: 2.5,
           tabs: const [
             Tab(icon: Icon(Icons.style_outlined, size: 18), text: '집중 검수'),
             Tab(icon: Icon(Icons.bolt, size: 18), text: '원격 실행'),
@@ -651,12 +1064,19 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
       ),
       body: Stack(
         children: [
-          TabBarView(
-            controller: _tabController,
+          Column(
             children: [
-              _buildFocusReviewTab(theme),
-              _buildRemoteExecutionTab(theme),
-              _buildWebInspectTab(theme),
+              _buildGlobalSyncStrip(theme),
+              Expanded(
+                child: TabBarView(
+                  controller: _tabController,
+                  children: [
+                    _buildFocusReviewTab(theme),
+                    _buildRemoteExecutionTab(theme),
+                    _buildWebInspectTab(theme),
+                  ],
+                ),
+              ),
             ],
           ),
           if (_showCompletionOverlay) _buildCompletionOverlay(theme),
@@ -787,47 +1207,74 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
                     _loadEvaluations();
                   },
                 ),
+                const SizedBox(width: 8),
+                InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: () => setState(() => _showSearchBar = !_showSearchBar),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: (_showSearchBar || _searchController.text.isNotEmpty)
+                          ? theme.accentColor.withOpacity(0.15)
+                          : theme.background,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: (_showSearchBar || _searchController.text.isNotEmpty)
+                            ? theme.accentColor.withOpacity(0.6)
+                            : theme.borderColor,
+                      ),
+                    ),
+                    child: Icon(
+                      Icons.search,
+                      size: 16,
+                      color: (_showSearchBar || _searchController.text.isNotEmpty)
+                          ? theme.accentColor
+                          : theme.subTextColor,
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _searchController,
-            style: TextStyle(color: theme.textColor, fontSize: 13),
-            decoration: InputDecoration(
-              isDense: true,
-              hintText: '작품명, URL, 사유, 본문 키워드 검색...',
-              hintStyle: TextStyle(color: theme.subTextColor, fontSize: 13),
-              prefixIcon: Icon(Icons.search, size: 18, color: theme.subTextColor),
-              suffixIcon: _searchController.text.isNotEmpty
-                  ? IconButton(
-                      icon: Icon(Icons.clear, size: 16, color: theme.subTextColor),
-                      onPressed: () {
-                        _searchController.clear();
-                        _loadEvaluations();
-                      },
-                    )
-                  : null,
-              filled: true,
-              fillColor: theme.background,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
-                borderSide: BorderSide(color: theme.borderColor),
+          if (_showSearchBar || _searchController.text.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            TextField(
+              controller: _searchController,
+              style: TextStyle(color: theme.textColor, fontSize: 13),
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: '작품명, URL, 사유, 본문 키워드 검색...',
+                hintStyle: TextStyle(color: theme.subTextColor, fontSize: 13),
+                prefixIcon: Icon(Icons.search, size: 18, color: theme.subTextColor),
+                suffixIcon: IconButton(
+                  icon: Icon(Icons.clear, size: 16, color: theme.subTextColor),
+                  onPressed: () {
+                    _searchController.clear();
+                    setState(() => _showSearchBar = false);
+                    _loadEvaluations();
+                  },
+                ),
+                filled: true,
+                fillColor: theme.background,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(color: theme.borderColor),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(color: theme.borderColor),
+                ),
               ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
-                borderSide: BorderSide(color: theme.borderColor),
-              ),
+              onChanged: (_) {
+                _searchDebounce?.cancel();
+                _searchDebounce = Timer(const Duration(milliseconds: 300), () {
+                  _focusIndex = 0;
+                  _loadEvaluations();
+                });
+              },
             ),
-            onChanged: (_) {
-              _searchDebounce?.cancel();
-              _searchDebounce = Timer(const Duration(milliseconds: 300), () {
-                _focusIndex = 0;
-                _loadEvaluations();
-              });
-            },
-          ),
+          ],
         ],
       ),
     );
@@ -959,16 +1406,57 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
                   ),
                   const SizedBox(height: 8),
                   if (item.folderName.isNotEmpty)
-                    Text(
-                      item.folderName,
-                      style: _koStyle(theme, size: 14.5, weight: FontWeight.bold),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            item.folderName,
+                            style: _koStyle(theme, size: 15, weight: FontWeight.bold),
+                          ),
+                        ),
+                        if (item.targetUrl.isNotEmpty) ...[
+                          InkWell(
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () => _copyText(item.targetUrl, '원문 URL'),
+                            onLongPress: () {
+                              setState(() {
+                                _inspectUrlCtrl.text = item.targetUrl;
+                                _selectedInspectFolder = item.folderName;
+                              });
+                              _tabController.animateTo(2);
+                              _showSnack('원문 URL을 진단 탭에 불러왔습니다.');
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: theme.background,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: theme.borderColor),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.link, size: 14, color: theme.accentColor),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    '원문 URL 복사',
+                                    style: TextStyle(color: theme.accentColor, fontSize: 11.5, fontWeight: FontWeight.w600),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
-                  if (item.targetUrl.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 2),
-                      child: SelectableText(
+                  if (item.folderName.isEmpty && item.targetUrl.isNotEmpty)
+                    InkWell(
+                      onTap: () => _copyText(item.targetUrl, '원문 URL'),
+                      child: Text(
                         item.targetUrl,
-                        style: TextStyle(color: theme.subTextColor, fontSize: 11.5),
+                        style: TextStyle(color: theme.accentColor, fontSize: 12, decoration: TextDecoration.underline),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
                   const SizedBox(height: 10),
@@ -1091,6 +1579,27 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
     );
   }
 
+  String _convertRubyMetaToPipeFormat(String text, dynamic rubiesRaw) {
+    var out = text;
+    if (out.isEmpty || rubiesRaw is! List) return out;
+    for (final r in rubiesRaw) {
+      if (r is! Map) continue;
+      final base = (r['base'] ?? '').toString();
+      final rt = (r['rt'] ?? '').toString();
+      if (base.isEmpty || rt.isEmpty) continue;
+      final pipeForm = '|$base《$rt》';
+      final formatted = (r['formatted'] ?? '$base($rt)').toString();
+      if (out.contains(formatted) && !out.contains(pipeForm)) {
+        out = out.replaceAll(formatted, pipeForm);
+      }
+      final fwFormatted = '$base（$rt）';
+      if (out.contains(fwFormatted) && !out.contains(pipeForm)) {
+        out = out.replaceAll(fwFormatted, pipeForm);
+      }
+    }
+    return out;
+  }
+
   Widget _buildSegmentedBlock({
     required String label,
     required String? rawText,
@@ -1129,6 +1638,8 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
           ),
           const SizedBox(height: 6),
           ...segments.asMap().entries.map((entry) {
+            final segText = 'P${entry.key + 1} · ${entry.value}';
+            final segStyle = isJapanese ? _jpStyle(theme) : _koStyle(theme);
             return Container(
               width: double.infinity,
               margin: const EdgeInsets.only(bottom: 6),
@@ -1138,10 +1649,15 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
                 borderRadius: BorderRadius.circular(6),
                 border: Border.all(color: theme.borderColor.withOpacity(0.6)),
               ),
-              child: SelectableText(
-                'P${entry.key + 1} · ${entry.value}',
-                style: isJapanese ? _jpStyle(theme) : _koStyle(theme),
-              ),
+              child: NovelRubyParser.hasRubyOrBouten(entry.value)
+                  ? NovelRubyText(
+                      text: segText,
+                      style: segStyle,
+                    )
+                  : SelectableText(
+                      segText,
+                      style: segStyle,
+                    ),
             );
           }),
         ],
@@ -1253,11 +1769,157 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
         ];
 
       case 'semantic_audit':
-        final rows = (p['flagged'] is List)
-            ? p['flagged'] as List
-            : ((p['suspicious_pids'] is List) ? p['suspicious_pids'] as List : const []);
+        final flaggedRows = (p['flagged'] is List)
+            ? (p['flagged'] as List).whereType<Map>().toList()
+            : ((p['suspicious_pids'] is List)
+                ? (p['suspicious_pids'] as List).whereType<Map>().toList()
+                : const <Map>[]);
+        final nearRows = (p['near_miss_candidates'] is List)
+            ? (p['near_miss_candidates'] as List)
+                .whereType<Map>()
+                .where((nm) => !flaggedRows.any(
+                      (f) => (f['translation_id'] ?? f['tid']) == (nm['translation_id'] ?? nm['tid']),
+                    ))
+                .toList()
+            : const <Map>[];
+        final rows = <Map<String, dynamic>>[
+          for (final r in flaggedRows) {...Map<String, dynamic>.from(r), '_isNear': false},
+          for (final r in nearRows) {...Map<String, dynamic>.from(r), '_isNear': true},
+        ];
         final selectedTids = (d['selected_tids'] as List<int>?) ?? <int>[];
         final edits = (d['edited_paragraphs'] as Map<int, String>?) ?? <int, String>{};
+        final totalSegs = rows.length;
+        final showAll = _semanticShowAllMap[item.id] == true;
+        var curSegIdx = _semanticSegIdxMap[item.id] ?? 0;
+        if (totalSegs > 0) {
+          curSegIdx = curSegIdx.clamp(0, totalSegs - 1);
+          _semanticSegIdxMap[item.id] = curSegIdx;
+        }
+        final visibleIndices = totalSegs == 0
+            ? const <int>[]
+            : (showAll ? List<int>.generate(totalSegs, (i) => i) : <int>[curSegIdx]);
+
+        Widget buildSemanticCard(int idx) {
+          final row = rows[idx];
+          final tid = ((row['translation_id'] ?? row['tid']) as num?)?.toInt() ?? 0;
+          final pid = row['pid']?.toString() ?? '?';
+          final orig = (row['original'] ?? row['orig'] ?? '').toString();
+          final ko = (row['translated'] ?? row['ko'] ?? '').toString();
+          final prob = row['prob'] is num ? '${((row['prob'] as num) * 100).round()}%' : '';
+          final isNear = row['_isNear'] == true;
+          final ctrlKey = '${item.id}_$tid';
+          final editCtrl = _semanticEditCtrls.putIfAbsent(
+            ctrlKey,
+            () => TextEditingController(text: edits[tid] ?? ko),
+          );
+          final checked = selectedTids.contains(tid);
+          final diff = TextDiffHelper.computeDiff(ko, editCtrl.text);
+
+          return Container(
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: theme.background,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: checked ? theme.accentColor.withOpacity(0.65) : theme.borderColor,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    if (tid > 0)
+                      Checkbox(
+                        value: checked,
+                        onChanged: (v) {
+                          setState(() {
+                            if (v == true && !selectedTids.contains(tid)) {
+                              selectedTids.add(tid);
+                            } else {
+                              selectedTids.remove(tid);
+                            }
+                          });
+                        },
+                      ),
+                    Expanded(
+                      child: Wrap(
+                        spacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            '문단 #${idx + 1} / $totalSegs · PID $pid',
+                            style: TextStyle(color: theme.accentColor, fontWeight: FontWeight.bold, fontSize: 12.5),
+                          ),
+                          if (prob.isNotEmpty)
+                            _badge(
+                              '${isNear ? '준의심' : '오역의심'} $prob',
+                              isNear ? Colors.grey : Colors.deepOrange,
+                              theme,
+                            ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.copy, size: 16),
+                      tooltip: '문단 원문/번역 복사',
+                      onPressed: () => _copyText('$orig\n$ko', 'PID $pid'),
+                    ),
+                  ],
+                ),
+                if (orig.isNotEmpty)
+                  _buildSegmentedBlock(
+                    label: '일본어 원문',
+                    rawText: orig,
+                    theme: theme,
+                    isJapanese: true,
+                  ),
+                if (ko.isNotEmpty)
+                  _buildSegmentedBlock(
+                    label: '기존 DB 번역',
+                    rawText: ko,
+                    theme: theme,
+                  ),
+                if (ko.isNotEmpty && editCtrl.text.isNotEmpty && editCtrl.text != ko) ...[
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.all(9),
+                    decoration: BoxDecoration(
+                      color: theme.surfaceColor,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: theme.borderColor),
+                    ),
+                    child: RichText(
+                      text: TextSpan(
+                        children: TextDiffHelper.buildDiffSpans(
+                          ops: diff.ops,
+                          defaultTextColor: theme.textColor,
+                          isDarkMode: theme.isDark,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+                if (tid > 0)
+                  TextField(
+                    controller: editCtrl,
+                    maxLines: 3,
+                    style: _koStyle(theme),
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      labelText: '반영할 번역문',
+                      border: OutlineInputBorder(),
+                    ),
+                    onChanged: (v) => setState(() => edits[tid] = v),
+                  )
+                else
+                  SelectableText(ko, style: _koStyle(theme)),
+              ],
+            ),
+          );
+        }
 
         return [
           Wrap(
@@ -1265,8 +1927,8 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
             runSpacing: 6,
             children: [
               for (final entry in const [
-                MapEntry('ai_review', 'AI 검수 대기열'),
                 MapEntry('direct_save', '수정문 DB 직접 저장'),
+                MapEntry('ai_review', 'AI 검수 대기열'),
                 MapEntry('reretranslate', '재번역 큐'),
                 MapEntry('highlight', '하이라이트 마킹'),
               ])
@@ -1278,21 +1940,10 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
             ],
           ),
           const SizedBox(height: 8),
-          ...rows.whereType<Map>().map((row) {
-            final tid = ((row['translation_id'] ?? row['tid']) as num?)?.toInt() ?? 0;
-            final pid = row['pid']?.toString() ?? '?';
-            final orig = (row['original'] ?? row['orig'] ?? '').toString();
-            final ko = (row['translated'] ?? row['ko'] ?? '').toString();
-            final prob = row['prob'] is num ? '${((row['prob'] as num) * 100).round()}%' : '';
-            final ctrlKey = '${item.id}_$tid';
-            final editCtrl = _semanticEditCtrls.putIfAbsent(
-              ctrlKey,
-              () => TextEditingController(text: edits[tid] ?? ko),
-            );
-            final checked = selectedTids.contains(tid);
-            return Container(
+          if (totalSegs > 0) ...[
+            Container(
               margin: const EdgeInsets.only(bottom: 10),
-              padding: const EdgeInsets.all(10),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               decoration: BoxDecoration(
                 color: theme.background,
                 borderRadius: BorderRadius.circular(10),
@@ -1303,48 +1954,70 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
                 children: [
                   Row(
                     children: [
-                      if (tid > 0)
-                        Checkbox(
-                          value: checked,
-                          onChanged: (v) {
-                            setState(() {
-                              if (v == true && !selectedTids.contains(tid)) {
-                                selectedTids.add(tid);
-                              } else {
-                                selectedTids.remove(tid);
-                              }
-                            });
-                          },
-                        ),
-                      Text('PID $pid ${prob.isNotEmpty ? "· 의심 $prob" : ""}',
-                          style: TextStyle(color: theme.accentColor, fontWeight: FontWeight.bold, fontSize: 12.5)),
-                      const Spacer(),
-                      IconButton(
-                        icon: const Icon(Icons.copy, size: 16),
-                        onPressed: () => _copyText('$orig\n$ko', 'PID $pid'),
+                      _badge(
+                        showAll ? '전체 $totalSegs문단' : '문단 ${curSegIdx + 1} / $totalSegs',
+                        theme.accentColor,
+                        theme,
                       ),
+                      const SizedBox(width: 6),
+                      Text(
+                        '선택 ${selectedTids.length}건',
+                        style: TextStyle(color: theme.subTextColor, fontSize: 12),
+                      ),
+                      const Spacer(),
+                      if (totalSegs > 1) ...[
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: '이전 문단',
+                          icon: const Icon(Icons.chevron_left),
+                          onPressed: (showAll || curSegIdx <= 0)
+                              ? null
+                              : () => setState(() => _semanticSegIdxMap[item.id] = curSegIdx - 1),
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: '다음 문단',
+                          icon: const Icon(Icons.chevron_right),
+                          onPressed: (showAll || curSegIdx >= totalSegs - 1)
+                              ? null
+                              : () => setState(() => _semanticSegIdxMap[item.id] = curSegIdx + 1),
+                        ),
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            minimumSize: const Size(0, 30),
+                          ),
+                          onPressed: () => setState(() => _semanticShowAllMap[item.id] = !showAll),
+                          child: Text(showAll ? '1문단씩' : '전체 ($totalSegs)', style: const TextStyle(fontSize: 12)),
+                        ),
+                      ],
                     ],
                   ),
-                  if (orig.isNotEmpty) SelectableText(orig, style: _jpStyle(theme)),
-                  const SizedBox(height: 6),
-                  if (tid > 0)
-                    TextField(
-                      controller: editCtrl,
-                      maxLines: 3,
-                      style: _koStyle(theme),
-                      decoration: const InputDecoration(
-                        isDense: true,
-                        labelText: '반영할 번역문',
-                        border: OutlineInputBorder(),
-                      ),
-                      onChanged: (v) => edits[tid] = v,
-                    )
-                  else
-                    SelectableText(ko, style: _koStyle(theme)),
+                  if (totalSegs > 1 && totalSegs <= 12) ...[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        for (int i = 0; i < totalSegs; i++)
+                          ChoiceChip(
+                            label: Text('#${i + 1} P${rows[i]['pid'] ?? '?'}', style: const TextStyle(fontSize: 11.5)),
+                            visualDensity: VisualDensity.compact,
+                            selected: !showAll && i == curSegIdx,
+                            onSelected: (_) => setState(() {
+                              _semanticShowAllMap[item.id] = false;
+                              _semanticSegIdxMap[item.id] = i;
+                            }),
+                          ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
-            );
-          }),
+            ),
+            ...visibleIndices.map(buildSemanticCard),
+          ] else
+            Text('의심 문단 없음', style: TextStyle(color: theme.subTextColor, fontSize: 13)),
         ];
 
       case 'web_ruby_audit':
@@ -1352,13 +2025,72 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
           item.id,
           () => TextEditingController(text: (d['edited_translated'] ?? '').toString()),
         );
+        final rubiesList = (p['rubies'] is List) ? (p['rubies'] as List).whereType<Map>().toList() : const <Map>[];
+        final rawRubyOrig = (p['clean_original_with_ruby'] ?? p['ruby_marked_original'] ?? p['clean_original_with_parens'] ?? p['plain_original'] ?? '').toString();
+        final convertedRubyOrig = _convertRubyMetaToPipeFormat(rawRubyOrig, rubiesList);
+        final dbTransOrig = (p['db_translated'] ?? '').toString();
         return [
+          if (rubiesList.isNotEmpty) ...[
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: rubiesList.map((r) {
+                final base = (r['base'] ?? '').toString();
+                final rt = (r['rt'] ?? '').toString();
+                final markup = '|$base《$rt》';
+                final isConcat = r['is_concatenated_in_db'] == true;
+                return InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: () {
+                    final sel = ctrl.selection;
+                    final cur = ctrl.text;
+                    final next = (sel.isValid && sel.start >= 0 && sel.end >= 0)
+                        ? cur.replaceRange(sel.start, sel.end, markup)
+                        : '$cur$markup';
+                    setState(() {
+                      ctrl.text = next;
+                      d['edited_translated'] = next;
+                    });
+                    _showSnack('루비 마크업($markup) 삽입됨');
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: Colors.amber.withOpacity(theme.isDark ? 0.2 : 0.14),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.amber.withOpacity(0.55)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        NovelRubyText(
+                          text: markup,
+                          style: _jpStyle(theme).copyWith(fontSize: 13.5, height: 1.5),
+                        ),
+                        if (isConcat) ...[
+                          const SizedBox(width: 4),
+                          const Text('⚠️병합오염', style: TextStyle(fontSize: 11, color: Colors.redAccent, fontWeight: FontWeight.bold)),
+                        ],
+                      ],
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 8),
+          ],
           _buildSegmentedBlock(
-            label: '정제된 원문 (루비 괄호 유지)',
-            rawText: p['clean_original_with_parens']?.toString(),
+            label: '정제된 원문 (상단 루비 표시)',
+            rawText: convertedRubyOrig,
             theme: theme,
             isJapanese: true,
           ),
+          if (dbTransOrig.isNotEmpty)
+            _buildSegmentedBlock(
+              label: '기존 DB 번역문',
+              rawText: dbTransOrig,
+              theme: theme,
+            ),
           CheckboxListTile(
             dense: true,
             contentPadding: EdgeInsets.zero,
@@ -1366,22 +2098,215 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
             value: d['apply_clean_original'] == true,
             onChanged: (v) => setState(() => d['apply_clean_original'] = v == true),
           ),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              ActionChip(
+                label: const Text('🔤 한글 () → ｜단어《루비》 변환', style: TextStyle(fontSize: 12)),
+                onPressed: () {
+                  final src = ctrl.text.isNotEmpty ? ctrl.text : dbTransOrig;
+                  final converted = _convertKoParenToRubyPipe(src);
+                  setState(() {
+                    ctrl.text = converted;
+                    d['edited_translated'] = converted;
+                  });
+                  _showSnack('한글 괄호()를 ｜단어《루비》 형식으로 변환했습니다.');
+                },
+              ),
+              ActionChip(
+                label: const Text('↩️ 원본 번역', style: TextStyle(fontSize: 12)),
+                onPressed: () {
+                  setState(() {
+                    ctrl.text = dbTransOrig;
+                    d['edited_translated'] = dbTransOrig;
+                  });
+                  _showSnack('기존 DB 번역문으로 복원했습니다.');
+                },
+              ),
+            ],
+          ),
           const SizedBox(height: 6),
           TextField(
             controller: ctrl,
             maxLines: 4,
             style: _koStyle(theme),
             decoration: const InputDecoration(
-              labelText: '번역문 수정 (선택)',
+              labelText: '번역문 수정 (|단어《루비》 입력 가능)',
               border: OutlineInputBorder(),
             ),
-            onChanged: (v) => d['edited_translated'] = v,
+            onChanged: (v) => setState(() => d['edited_translated'] = v),
+          ),
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(top: 8),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: theme.background,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: theme.accentColor.withOpacity(0.45)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '상단 루비 실시간 미리보기',
+                  style: TextStyle(
+                    color: theme.accentColor,
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                ctrl.text.trim().isEmpty
+                    ? Text(
+                        '번역문에 |단어《루비》 또는 단어《루비》를 입력하면 상단 루비가 미리보기로 표시됩니다.',
+                        style: TextStyle(color: theme.subTextColor, fontSize: 12),
+                      )
+                    : NovelRubyText(
+                        text: ctrl.text,
+                        style: _koStyle(theme).copyWith(height: 1.9),
+                      ),
+              ],
+            ),
+          ),
+        ];
+
+      case 'ruby_paren_audit':
+        final ctrl = _primaryTextCtrls.putIfAbsent(
+          item.id,
+          () => TextEditingController(text: (d['edited_translated'] ?? '').toString()),
+        );
+        final orig = (p['original'] ?? '').toString();
+        final curTrans = (p['translated'] ?? '').toString();
+        const verdictOptions = [
+          MapEntry('legacy_paren_to_ruby', '🔤 () → ｜단어《루비》 변환'),
+          MapEntry('angle_not_ruby_fix', '↔️ 일반 《》 공백 분리'),
+          MapEntry('ruby_add_pipe', '｜ 파이프 접두사 보강'),
+          MapEntry('normal_paren_keep', '✅ 일반 괄호 그대로 유지'),
+        ];
+        return [
+          _buildSegmentedBlock(
+            label: '일본어 원문 문단',
+            rawText: orig,
+            theme: theme,
+            isJapanese: true,
+          ),
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: theme.background,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: theme.borderColor),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '기존 DB 번역문',
+                  style: TextStyle(
+                    color: theme.subTextColor,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                NovelRubyText(
+                  text: curTrans,
+                  style: _koStyle(theme).copyWith(height: 1.85),
+                ),
+              ],
+            ),
+          ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: verdictOptions.map((opt) {
+              return ChoiceChip(
+                label: Text(opt.value, style: const TextStyle(fontSize: 12)),
+                selected: d['verdict'] == opt.key,
+                onSelected: (_) {
+                  String next = curTrans;
+                  if (opt.key == 'legacy_paren_to_ruby') {
+                    next = _convertKoParenToRubyPipe(curTrans);
+                  } else if (opt.key == 'angle_not_ruby_fix') {
+                    next = curTrans.replaceAllMapped(
+                      _unpipedAngleTokenRegex,
+                      (m) => '${m.group(1)} 《${m.group(2)}》',
+                    );
+                  } else if (opt.key == 'ruby_add_pipe') {
+                    next = curTrans.replaceAllMapped(
+                      _unpipedPossessiveAngleRegex,
+                      (m) => '｜${m.group(1)}《${m.group(2)}》',
+                    );
+                  }
+                  setState(() {
+                    d['verdict'] = opt.key;
+                    ctrl.text = next;
+                    d['edited_translated'] = next;
+                  });
+                },
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: ctrl,
+            maxLines: 4,
+            style: _koStyle(theme),
+            decoration: const InputDecoration(
+              labelText: '반영할 번역문 (｜단어《루비》 / 일반 괄호)',
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (v) => setState(() => d['edited_translated'] = v),
+          ),
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(top: 8),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: theme.background,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: theme.accentColor.withOpacity(0.45)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '상단 루비 실시간 미리보기',
+                  style: TextStyle(
+                    color: theme.accentColor,
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                ctrl.text.trim().isEmpty
+                    ? Text(
+                        '루비/괄호 표기 미리보기',
+                        style: TextStyle(color: theme.subTextColor, fontSize: 12),
+                      )
+                    : NovelRubyText(
+                        text: ctrl.text,
+                        style: _koStyle(theme).copyWith(height: 1.9),
+                      ),
+              ],
+            ),
           ),
         ];
 
       case 'separator_detect':
         final seps = (d['separators'] as List<String>?) ?? <String>[];
         final addCtrl = _chipAddCtrls.putIfAbsent(item.id, () => TextEditingController());
+        final prefUrl = (p['preface_url'] ?? '').toString();
+        final aftUrl = (p['afterword_url'] ?? '').toString();
+        final matchedSamples = (p['matched_samples'] is List)
+            ? (p['matched_samples'] as List).whereType<Map>().toList()
+            : const <Map>[];
+        final prefProb = p['has_preface_prob'] is num ? '${((p['has_preface_prob'] as num) * 100).round()}%' : '-';
+        final aftProb = p['has_afterword_prob'] is num ? '${((p['has_afterword_prob'] as num) * 100).round()}%' : '-';
         return [
           Wrap(
             spacing: 6,
@@ -1393,6 +2318,77 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
                     ))
                 .toList(),
           ),
+          if (prefUrl.isNotEmpty || aftUrl.isNotEmpty || matchedSamples.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                if (prefUrl.isNotEmpty)
+                  ActionChip(
+                    avatar: Icon(Icons.link, size: 15, color: theme.accentColor),
+                    label: const Text('머리말 감지 회차 URL 복사', style: TextStyle(fontSize: 12)),
+                    onPressed: () => _copyText(prefUrl, '머리말 감지 회차 URL'),
+                  ),
+                if (aftUrl.isNotEmpty && aftUrl != prefUrl)
+                  ActionChip(
+                    avatar: Icon(Icons.link, size: 15, color: theme.accentColor),
+                    label: const Text('후기 감지 회차 URL 복사', style: TextStyle(fontSize: 12)),
+                    onPressed: () => _copyText(aftUrl, '후기 감지 회차 URL'),
+                  ),
+              ],
+            ),
+            if (matchedSamples.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(9),
+                decoration: BoxDecoration(
+                  color: theme.background,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: theme.borderColor),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '감지 출처 요약 (머리말 $prefProb · 후기 $aftProb)',
+                      style: TextStyle(color: theme.subTextColor, fontSize: 11.5, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 4),
+                    ...matchedSamples.map((ms) {
+                      final role = ms['role'] == 'preface' ? '머리말' : '후기';
+                      final sepTxt = (ms['separator'] ?? '').toString();
+                      final msUrl = (ms['ep_url'] ?? '').toString();
+                      return Padding(
+                        padding: const EdgeInsets.only(top: 3),
+                        child: Row(
+                          children: [
+                            _badge(role, ms['role'] == 'preface' ? Colors.cyan : Colors.amber.shade700, theme),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                sepTxt,
+                                style: _jpStyle(theme, size: 12.5),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            if (msUrl.isNotEmpty)
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                tooltip: '감지 회차 URL 복사',
+                                icon: const Icon(Icons.copy, size: 14),
+                                onPressed: () => _copyText(msUrl, '$role 회차 URL'),
+                              ),
+                          ],
+                        ),
+                      );
+                    }),
+                  ],
+                ),
+              ),
+            ],
+          ],
           const SizedBox(height: 8),
           Row(
             children: [
@@ -1609,6 +2605,94 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
           ),
         ];
 
+      case 'web_page_audit':
+        final emph = (p['emphasis_pids'] is List) ? (p['emphasis_pids'] as List).whereType<Map>().toList() : const <Map>[];
+        final rev = (p['revision_diff'] is Map) ? p['revision_diff'] as Map : const {};
+        final modifiedList = (rev['modified'] is List) ? (rev['modified'] as List).whereType<Map>().toList() : const <Map>[];
+        final domSec = (p['dom_sections'] is Map) ? p['dom_sections'] as Map : const {};
+        final prefacePids = (domSec['preface_pids'] is List) ? domSec['preface_pids'] as List : const [];
+        final afterwordPids = (domSec['afterword_pids'] is List) ? domSec['afterword_pids'] as List : const [];
+        return [
+          Text('✨ 강세점(傍点) 발견 PID (${emph.length}개)', style: _koStyle(theme, size: 13.5, weight: FontWeight.bold)),
+          const SizedBox(height: 6),
+          if (emph.isEmpty)
+            Text('감지된 강세점 없음', style: TextStyle(color: theme.subTextColor, fontSize: 12.5))
+          else
+            ...emph.map((e) {
+              final pid = (e['pid'] ?? '-').toString();
+              final texts = (e['emphasized_texts'] is List) ? (e['emphasized_texts'] as List).map((x) => x.toString()).toList() : const <String>[];
+              final orig = (e['original'] ?? '').toString();
+              final trans = (e['translated'] ?? '').toString();
+              return Container(
+                width: double.infinity,
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: theme.background,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: theme.borderColor),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        _badge('PID $pid', Colors.purple, theme),
+                        ...texts.map((t) => Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: Colors.amber.withOpacity(theme.isDark ? 0.2 : 0.14),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: Colors.amber.withOpacity(0.5)),
+                              ),
+                              child: NovelRubyText(
+                                text: _toCharBoutenMarkup(t),
+                                style: _jpStyle(theme).copyWith(fontSize: 13.5, height: 1.7),
+                              ),
+                            )),
+                      ],
+                    ),
+                    if (orig.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      NovelRubyText(
+                        text: orig,
+                        style: _jpStyle(theme).copyWith(height: 1.85),
+                      ),
+                    ],
+                    if (trans.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      NovelRubyText(
+                        text: '번역: $trans',
+                        style: _koStyle(theme).copyWith(fontSize: 12.5, color: theme.subTextColor, height: 1.85),
+                      ),
+                    ],
+                  ],
+                ),
+              );
+            }),
+          const SizedBox(height: 8),
+          Text('📝 원문 개정(改稿) Diff (${rev['changed_count'] ?? 0}건)', style: _koStyle(theme, size: 13.5, weight: FontWeight.bold)),
+          const SizedBox(height: 4),
+          if (modifiedList.isEmpty)
+            Text('변경된 문단 없음', style: TextStyle(color: theme.subTextColor, fontSize: 12.5))
+          else
+            ...modifiedList.take(10).map((m) => Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: SelectableText(
+                    '[${m['pid']}] 웹: ${m['web_text']}\nDB: ${m['db_original']}',
+                    style: _koStyle(theme, size: 12.5),
+                  ),
+                )),
+          const SizedBox(height: 8),
+          Text(
+            '📑 네이티브 DOM 경계: 머리말 [${prefacePids.isEmpty ? '없음' : prefacePids.join(', ')}] · 후기 [${afterwordPids.isEmpty ? '없음' : afterwordPids.join(', ')}]',
+            style: TextStyle(color: theme.subTextColor, fontSize: 12),
+          ),
+        ];
+
       default:
         const encoder = JsonEncoder.withIndent('  ');
         return [
@@ -1682,8 +2766,18 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
     final quota = (_overview['quota'] is Map) ? _overview['quota'] as Map : const {};
     final modules = (_overview['modules'] is List) ? _overview['modules'] as List : const [];
     final webModules = (_overview['web_modules'] is List) ? _overview['web_modules'] as List : const [];
+    final evalSummary = (_overview['evaluation_summary'] is Map) ? _overview['evaluation_summary'] as Map : const {};
     final activeTask = (_overview['active_task'] is Map) ? _overview['active_task'] as Map : const {};
     final lowCleanTotal = (_overview['low_conf_clean_total'] as num?)?.toInt() ?? 0;
+
+    final remRpd = _quotaRpdRemaining(quota);
+    final limRpd = _quotaRpdLimit(quota);
+    final usedRpd = limRpd > 0 ? (limRpd - remRpd).clamp(0, limRpd) : 0;
+    final quotaRatio = limRpd > 0 ? (usedRpd / limRpd).clamp(0.0, 1.0) : 0.0;
+    final taskActive = _isTaskActive(activeTask);
+    final taskPct = _taskPercent(activeTask);
+    final taskCur = _taskCurrent(activeTask);
+    final taskTot = _taskTotal(activeTask);
 
     return RefreshIndicator(
       onRefresh: () => _loadOverview(silent: false),
@@ -1694,34 +2788,97 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
             LinearProgressIndicator(color: theme.accentColor),
             const SizedBox(height: 8),
           ],
-          // Quota telemetry
+          // Quota & Live Task Telemetry
           Container(
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
               color: theme.surfaceColor,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: theme.borderColor),
+              border: Border.all(
+                color: taskActive ? theme.accentColor.withOpacity(0.55) : theme.borderColor,
+              ),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Gemini Decisions 할당량 현황', style: _koStyle(theme, size: 15, weight: FontWeight.bold)),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Gemini Decisions 할당량 현황',
+                        style: _koStyle(theme, size: 15, weight: FontWeight.bold),
+                      ),
+                    ),
+                    if (quota['next_reset_hour'] != null)
+                      _badge(
+                        '일일 리셋 ${quota['next_reset_hour']}시',
+                        Colors.blueGrey,
+                        theme,
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: LinearProgressIndicator(
+                    value: quotaRatio,
+                    minHeight: 7,
+                    color: quotaRatio >= 0.9 ? Colors.redAccent : theme.accentColor,
+                    backgroundColor: theme.borderColor.withOpacity(0.45),
+                  ),
+                ),
                 const SizedBox(height: 10),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceAround,
                   children: [
-                    _telemetryStat('RPD 잔여', '${quota['rpd_remaining'] ?? 0} / ${quota['rpd_limit'] ?? 0}', theme),
+                    _telemetryStat('RPD 잔여', '$remRpd / $limRpd', theme),
                     _telemetryStat('RPM', '${quota['rpm_current'] ?? 0} / ${quota['rpm_limit'] ?? 0}', theme),
                     _telemetryStat('TPM', '${quota['tpm_current'] ?? 0} / ${quota['tpm_limit'] ?? 0}', theme),
                   ],
                 ),
-                if (activeTask['running'] == true) ...[
-                  const SizedBox(height: 10),
-                  LinearProgressIndicator(color: theme.accentColor),
-                  const SizedBox(height: 6),
-                  Text(
-                    '실행 중: ${activeTask['module_key'] ?? ''} · ${activeTask['status_text'] ?? ''}',
-                    style: TextStyle(color: theme.accentColor, fontSize: 12.5, fontWeight: FontWeight.w600),
+                if (taskActive) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: theme.accentColor.withOpacity(0.08),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: theme.accentColor.withOpacity(0.35)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '${_taskModuleLabel(activeTask)} · $taskPct% ($taskCur/$taskTot)',
+                                style: TextStyle(color: theme.accentColor, fontSize: 13, fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                            TextButton(
+                              style: TextButton.styleFrom(
+                                foregroundColor: Colors.redAccent,
+                                minimumSize: const Size(0, 28),
+                                padding: const EdgeInsets.symmetric(horizontal: 8),
+                              ),
+                              onPressed: _stopRemoteRun,
+                              child: const Text('중지'),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        LinearProgressIndicator(
+                          value: taskTot > 0 ? (taskPct / 100.0).clamp(0.0, 1.0) : null,
+                          color: theme.accentColor,
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          _taskStatusText(activeTask),
+                          style: TextStyle(color: theme.textColor, fontSize: 12),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ],
@@ -1801,9 +2958,12 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
           Text('개별 모듈 원격 실행', style: _koStyle(theme, size: 15, weight: FontWeight.bold)),
           const SizedBox(height: 8),
           ...[...modules, ...webModules].whereType<Map>().map((m) {
-            final key = (m['key'] ?? m['module_key'] ?? '').toString();
+            final key = (m['module_key'] ?? m['key'] ?? '').toString();
             final title = (m['title'] ?? key).toString();
+            final pointBadge = (m['point_badge'] ?? '').toString();
             final pending = m['pending_count'] ?? m['eval_pending'] ?? 0;
+            final summaryBucket = (evalSummary[key] is Map) ? evalSummary[key] as Map : const {};
+            final readyCount = (summaryBucket['pending'] ?? m['ready_to_apply_count'] ?? 0);
             return Container(
               margin: const EdgeInsets.only(bottom: 8),
               padding: const EdgeInsets.all(12),
@@ -1812,24 +2972,50 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: theme.borderColor),
               ),
-              child: Row(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(title, style: _koStyle(theme, size: 14, weight: FontWeight.w600)),
-                        Text('대기/대상: $pending', style: TextStyle(color: theme.subTextColor, fontSize: 12)),
+                  Row(
+                    children: [
+                      if (pointBadge.isNotEmpty) ...[
+                        _badge(pointBadge, theme.accentColor, theme),
+                        const SizedBox(width: 6),
                       ],
-                    ),
+                      Expanded(
+                        child: Text(title, style: _koStyle(theme, size: 14, weight: FontWeight.w600)),
+                      ),
+                      if (readyCount is num && readyCount > 0)
+                        _badge('검토 대기 $readyCount', Colors.amber.shade700, theme),
+                    ],
                   ),
-                  TextButton(
-                    onPressed: _isRunningTask ? null : () => _startRemoteRun(key, maxCalls: 20),
-                    child: const Text('20콜'),
-                  ),
-                  ElevatedButton(
-                    onPressed: _isRunningTask ? null : () => _startRemoteRun(key, maxCalls: 100),
-                    child: const Text('100콜'),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text('대기 물량: $pending건', style: TextStyle(color: theme.subTextColor, fontSize: 12)),
+                      ),
+                      if (readyCount is num && readyCount > 0)
+                        TextButton(
+                          onPressed: () {
+                            setState(() {
+                              _filterApplied = 0;
+                              _filterModule = key;
+                              _focusIndex = 0;
+                            });
+                            _loadEvaluations();
+                            _tabController.animateTo(0);
+                          },
+                          child: const Text('검수'),
+                        ),
+                      TextButton(
+                        onPressed: _isRunningTask ? null : () => _startRemoteRun(key, maxCalls: 20),
+                        child: const Text('20콜'),
+                      ),
+                      ElevatedButton(
+                        onPressed: _isRunningTask ? null : () => _startRemoteRun(key, maxCalls: 100),
+                        child: const Text('100콜'),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -1990,12 +3176,49 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
           const SizedBox(height: 4),
           if (rubyPids.isEmpty)
             Text('루비 태그 없음', style: TextStyle(color: theme.subTextColor, fontSize: 12.5))
-          else
+          else ...[
             Wrap(
               spacing: 6,
               runSpacing: 4,
               children: rubyPids.map((pid) => _badge('PID $pid', Colors.indigo, theme)).toList(),
             ),
+            if (rubyParas.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              ...rubyParas.whereType<Map>().take(8).map((rp) {
+                final rawPara = (rp['clean_original_with_ruby'] ?? rp['ruby_marked_original'] ?? rp['clean_original_with_parens'] ?? rp['plain_original'] ?? '').toString();
+                final convertedPara = _convertRubyMetaToPipeFormat(rawPara, rp['rubies']);
+                final dbTrans = (rp['db_translated'] ?? '').toString();
+                return Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 6),
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: theme.background,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: theme.borderColor),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _badge('PID ${rp['pid'] ?? '-'}', Colors.indigo, theme),
+                      const SizedBox(height: 4),
+                      NovelRubyText(
+                        text: convertedPara,
+                        style: _jpStyle(theme).copyWith(height: 1.85),
+                      ),
+                      if (dbTrans.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        NovelRubyText(
+                          text: '번역: $dbTrans',
+                          style: _koStyle(theme).copyWith(fontSize: 12.5, color: theme.subTextColor, height: 1.8),
+                        ),
+                      ],
+                    ],
+                  ),
+                );
+              }),
+            ],
+          ],
           if (rubyParas.any((e) => e is Map && e['has_concatenated_in_db'] == true)) ...[
             const SizedBox(height: 6),
             const Text(
@@ -2006,8 +3229,36 @@ class _DecisionsHubScreenState extends State<DecisionsHubScreen>
           if (extra.isNotEmpty) ...[
             const SizedBox(height: 10),
             Text('추가 DOM 진단', style: _koStyle(theme, size: 13.5, weight: FontWeight.bold)),
+            const SizedBox(height: 4),
+            if (extra['emphasis_pids'] is List && (extra['emphasis_pids'] as List).isNotEmpty) ...[
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: (extra['emphasis_pids'] as List).whereType<Map>().map((e) {
+                  final pid = (e['pid'] ?? '-').toString();
+                  final emphJoined = (e['emphasized_texts'] is List)
+                      ? (e['emphasized_texts'] as List).map((x) => _toCharBoutenMarkup(x.toString())).join(', ')
+                      : '';
+                  return Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: Colors.amber.withOpacity(theme.isDark ? 0.2 : 0.14),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.amber.withOpacity(0.5)),
+                    ),
+                    child: NovelRubyText(
+                      text: '$pid: $emphJoined',
+                      style: _jpStyle(theme).copyWith(fontSize: 12.5, height: 1.7),
+                    ),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 6),
+            ] else
+              Text('강조점 PID 없음', style: TextStyle(color: theme.subTextColor, fontSize: 12.5)),
             SelectableText(
-              '강조점 PID: ${extra['emphasis_pids'] ?? []} · 본문 변경율: ${extra['revision_diff']?['diff_ratio'] ?? 0}',
+              '본문 변경율: ${extra['revision_diff']?['diff_ratio'] ?? 0}',
               style: _koStyle(theme, size: 12.5),
             ),
           ],

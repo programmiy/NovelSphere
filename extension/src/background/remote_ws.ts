@@ -87,6 +87,32 @@ async function remoteSetAutoTranslateFlag(tabId: number): Promise<void> {
 }
 
 async function remoteExecute(cmd: RemoteCommand): Promise<RemoteCommandResult> {
+  if (cmd.type === 'refresh_separators') {
+    let notified = 0;
+    try {
+      const tabs = await chrome.tabs.query({});
+      await Promise.all(
+        tabs.map(async (tab) => {
+          if (tab.id == null || !tab.url || !/^https?:\/\//.test(tab.url)) return;
+          try {
+            const res = await remoteWithTimeout(
+              chrome.tabs.sendMessage(tab.id, {
+                action: 'remoteCommand',
+                type: 'refresh_separators',
+                params: cmd.params || {},
+              }),
+              2000
+            );
+            if (res && res.ok) notified++;
+          } catch (_) {
+            // 확장 미동작 탭 무시
+          }
+        })
+      );
+    } catch (_) {}
+    return { ok: true, message: `${notified}개 탭에 구분선 갱신 신호 전달 완료` };
+  }
+
   const tabId = remoteTargetTabId ?? (remotePickTarget() || {}).tabId;
   // 목록 작업의 이동 명령은 탭이 없어도(닫혔어도) 새 탭으로 열어 이어간다
   if (cmd.type === 'goto' && cmd.params && cmd.params.queue_session) {

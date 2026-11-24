@@ -3,9 +3,9 @@
  * Restore Center modal, notification badges, trash recovery, abnormal whitelist, and cleanup queues.
  */
 
-import { state, dom, escapeHtml, showToast, showCyberLoader, hideCyberLoader } from './admin-state.js';
-import { renderGroupedHistory, loadAndRenderGrouped, updateBulkActionPanel } from './admin-tree.js';
-import { closeRecommendPanel } from './admin-dock.js';
+import { state, dom, escapeHtml, showToast, showCyberLoader, hideCyberLoader } from './admin-state.js?v=5.7';
+import { renderGroupedHistory, loadAndRenderGrouped, updateBulkActionPanel } from './admin-tree.js?v=5.7';
+import { closeRecommendPanel } from './admin-dock.js?v=5.7';
 
 // Event listeners for cross-module decoupled refreshes
 window.addEventListener('lanovel:refresh-abnormal', () => {
