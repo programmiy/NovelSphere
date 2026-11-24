@@ -160,9 +160,10 @@ class RestoreExcludedRequest(BaseModel):
 
 class FindReplaceRequest(BaseModel):
     find_text: str
-    replace_text: str
+    replace_text: Optional[str] = ""
     condition_text: Optional[str] = None
     folder_scope: Optional[str] = None
+    folder: Optional[str] = None
     use_regex: Optional[bool] = False
     case_sensitive: Optional[bool] = False
     target_ids: Optional[List[int]] = None
@@ -188,6 +189,7 @@ def _build_translate_response(final_translations: list) -> dict:
     """번역 결과 목록에 실시간 RPM 및 Zone 상태를 동봉하여 클라이언트 HUD에 피드백을 제공합니다."""
     rpm = get_current_rpm(60.0)
     recent_episodes = get_recent_episode_count(300.0)
+    turbo_delay_s = calculate_episode_adaptive_delay(recent_episodes, is_turbo=True)
     if rpm >= 12 or (recent_episodes >= 7 and rpm >= 9) or (recent_episodes >= 4 and rpm >= 11):
         zone = "red"
     elif rpm >= 9 or (recent_episodes >= 4 and rpm >= 7):
@@ -196,11 +198,12 @@ def _build_translate_response(final_translations: list) -> dict:
         zone = "green"
     return {
         "translations": final_translations,
+        "recommended_turbo_delay_ms": int(round(turbo_delay_s * 1000)),
         "rpm_status": {
             "current_rpm": rpm,
             "recent_episodes_5m": recent_episodes,
             "zone": zone,
-            "recommended_turbo_delay": calculate_episode_adaptive_delay(recent_episodes, is_turbo=True)
+            "recommended_turbo_delay": turbo_delay_s,
         }
     }
 
@@ -282,6 +285,12 @@ def translate_texts(req: TranslateRequest, db: Session = Depends(get_db)):
 
     items_to_translate = actual_items_to_translate
 
+    from server.services.glossary_context_service import (
+        resolve_folder_name_for_url,
+        extract_matching_glossary,
+    )
+    resolved_folder_name = resolve_folder_name_for_url(db, clean_url)
+
     # ⚡ [hdTrans 오프라인 직접 번역 가드: force_hdtrans 또는 모델이 hdtrans인 경우]
     # 마지막 번역 꾸러미 이후 발생하는 보완 번역이나 실패 재시도 시 Gemini API 쿼터 소모를 방지하기 위해
     # 로컬 hdTrans 오프라인 엔진으로 직접 초고속 번역을 수행합니다. (API 쿼터 소모 0건)
@@ -292,7 +301,7 @@ def translate_texts(req: TranslateRequest, db: Session = Depends(get_db)):
             )
             try:
                 paragraphs = [it.text for it in items_to_translate]
-                hd_translations = translate_paragraphs(paragraphs)
+                hd_translations = translate_paragraphs(paragraphs, folder_name=resolved_folder_name)
                 translated_results = {}
                 for it, trans in zip(items_to_translate, hd_translations, strict=False):
                     cleaned = strip_html_hallucinations(trans) or ""
@@ -336,7 +345,11 @@ def translate_texts(req: TranslateRequest, db: Session = Depends(get_db)):
     logger.debug(f"Using Gemini Model: {selected_model} (is_retranslation={req.is_retranslation})")
     api_url = f"https://generativelanguage.googleapis.com/v1beta/models/{selected_model}:generateContent"
 
-    prompt = _build_translation_prompt(items_to_translate)
+    glossary_entries = extract_matching_glossary(
+        resolved_folder_name,
+        [it.text for it in items_to_translate],
+    )
+    prompt = _build_translation_prompt(items_to_translate, glossary_entries=glossary_entries)
     logger.debug(f"Gemini API URL: {api_url}")
     logger.debug(f"Gemini API Prompt (first 500 chars): {prompt[:500]}...")
 
@@ -635,12 +648,15 @@ def exclude_translations(req: ExcludeRequest, db: Session = Depends(get_db)):
     excluded_count = 0
     now = int(time.time())
     batch_id = f"exclude_{int(now * 1000)}"
+    deleted_url_pairs = set()
 
     # 1. ID 기반 제외 (기존 동작 100% 보존)
     if req.ids:
         for translation_id in req.ids:
             translation_to_exclude = db.query(Translation).filter(Translation.id == translation_id).first()
             if translation_to_exclude:
+                if translation_to_exclude.url:
+                    deleted_url_pairs.add((translation_to_exclude.url, translation_to_exclude.folderName))
                 existing_excluded = db.query(ExcludedSentence).filter(
                     ExcludedSentence.url == translation_to_exclude.url,
                     ExcludedSentence.original == translation_to_exclude.original
@@ -695,6 +711,8 @@ def exclude_translations(req: ExcludeRequest, db: Session = Depends(get_db)):
                 Translation.original == text
             ).all()
             for trans in active_translations:
+                if trans.url:
+                    deleted_url_pairs.add((trans.url, trans.folderName))
                 trash_item = TranslationTrash(
                     original_translation_id=trans.id,
                     url=trans.url,
@@ -713,10 +731,17 @@ def exclude_translations(req: ExcludeRequest, db: Session = Depends(get_db)):
                 db.delete(trans)
                 excluded_count += 1
 
+    if deleted_url_pairs:
+        db.flush()
+        from server.services.sync_mutation_helper import notify_chapter_paragraphs_deleted
+        notify_chapter_paragraphs_deleted(db, deleted_url_pairs, now_ts=now)
+
     db.commit()
     if excluded_count > 0:
         from server.backup_utils import record_legitimate_deletion
         record_legitimate_deletion(excluded_count, reason="exclude_translation")
+        from server.quota import invalidate_quota_cache
+        invalidate_quota_cache()
     return {"message": f"{excluded_count}개의 항목이 제외 목록 및 휴지통에 안전하게 보관되었습니다."}
 
 
@@ -924,14 +949,15 @@ def find_replace_all(req: FindReplaceRequest, db: Session = Depends(get_db)):
             return {"message": "0개의 항목에서 내용을 교체했습니다."}
 
     # 폴더 범위 필터링 (인덱스를 탈 수 있도록 앞부분에 배치)
-    if req.folder_scope and req.folder_scope != "__all__":
-        if reviewed_service.is_book_reviewed(req.folder_scope):
+    eff_folder = req.folder_scope or req.folder
+    if eff_folder and eff_folder != "__all__" and eff_folder != "__selected__":
+        if reviewed_service.is_book_reviewed(eff_folder):
             raise HTTPException(
                 status_code=403,
-                detail=f"'{req.folder_scope}' 소설은 검수 완료(잠금)되어 있어 일괄 치환을 수행할 수 없습니다. 수정을 원하시면 먼저 검수완료를 해제해주세요."
+                detail=f"'{eff_folder}' 소설은 검수 완료(잠금)되어 있어 일괄 치환을 수행할 수 없습니다. 수정을 원하시면 먼저 검수완료를 해제해주세요."
             )
         where_clauses.append("folderName = :folder_scope")
-        params["folder_scope"] = req.folder_scope
+        params["folder_scope"] = eff_folder
     elif not req.target_ids:
         # 전체 범위 치환 시 검수완료된 도서 및 회차는 자동 보호 (치환 대상에서 완벽 제외)
         reviewed_books = reviewed_service.get_reviewed_books()
@@ -994,6 +1020,76 @@ def find_replace_all(req: FindReplaceRequest, db: Session = Depends(get_db)):
         raise HTTPException(status_code=500, detail=f"치환 처리 중 오류 발생: {e}")
 
     return {"message": f"{updated_count}개의 항목에서 내용을 교체했습니다."}
+
+
+@router.post(
+    "/translations/find_replace_count",
+    tags=["Translation"],
+    summary="찾아 바꾸기 대상 건수 미리보기 집계 (읽기 전용)",
+    description="지연 로딩 관리자 UI에서 전체 DB를 대상으로 찾아 바꾸기 매칭 건수를 정확히 집계합니다."
+)
+def find_replace_count(req: FindReplaceRequest, db: Session = Depends(get_db)):
+    if not req.find_text:
+        return {"count": 0, "row_count": 0}
+
+    flags = re.IGNORECASE if not req.case_sensitive else 0
+    has_casing = req.find_text.lower() != req.find_text.upper()
+    is_plain_exact = (not req.use_regex) and (req.case_sensitive or not has_casing)
+
+    try:
+        compiled = re.compile(req.find_text if req.use_regex else re.escape(req.find_text), flags=flags)
+    except re.error as e:
+        raise HTTPException(status_code=400, detail=f"유효하지 않은 정규식: {e}")
+
+    pattern = (
+        (f"(?i){req.find_text}" if not req.case_sensitive else req.find_text)
+        if req.use_regex
+        else (f"(?i){re.escape(req.find_text)}" if not req.case_sensitive else re.escape(req.find_text))
+    )
+
+    where_clauses = ["translated IS NOT NULL"]
+    params = {}
+
+    if req.target_ids:
+        safe_ids = [int(i) for i in req.target_ids]
+        if not safe_ids:
+            return {"count": 0, "row_count": 0}
+        where_clauses.append(f"id IN ({','.join(str(i) for i in safe_ids)})")
+
+    eff_folder = req.folder_scope or req.folder
+    if eff_folder and eff_folder != "__all__" and eff_folder != "__selected__":
+        where_clauses.append("folderName = :folder_scope")
+        params["folder_scope"] = eff_folder
+
+    if req.condition_text:
+        cond_has_casing = req.condition_text.lower() != req.condition_text.upper()
+        if req.case_sensitive or not cond_has_casing:
+            where_clauses.append("instr(original, :condition_text) > 0")
+            params["condition_text"] = req.condition_text
+        else:
+            where_clauses.append("original REGEXP :condition_pattern")
+            params["condition_pattern"] = f"(?i){re.escape(req.condition_text)}"
+
+    if is_plain_exact:
+        where_clauses.append("instr(translated, :find_raw) > 0")
+        params["find_raw"] = req.find_text
+    else:
+        where_clauses.append("translated REGEXP :pattern")
+        params["pattern"] = pattern
+
+    where_sql = " AND ".join(where_clauses)
+    rows = db.execute(text(f"SELECT translated FROM translations WHERE {where_sql}"), params).fetchall()
+
+    total_matches = 0
+    for (tr_text,) in rows:
+        if not tr_text:
+            continue
+        if is_plain_exact:
+            total_matches += tr_text.count(req.find_text)
+        else:
+            total_matches += len(compiled.findall(tr_text))
+
+    return {"count": total_matches, "row_count": len(rows)}
 
 
 @router.put(

@@ -22,8 +22,24 @@ from server.models import (
     DecisionCallLog,
 )
 
+_ORIG_SESSION_LOCAL = SessionLocal
+
 logger = logging.getLogger(__name__)
 _QUOTA_LOCK = threading.Lock()
+_QUOTA_STATS_LOCK = threading.Lock()
+_QUOTA_STATS_CACHE: Dict[str, Any] = {
+    "key": None,
+    "expires_at": 0.0,
+    "trans_count": 0,
+    "episodes_count": 0,
+}
+
+
+def invalidate_quota_cache() -> None:
+    """번역 문단 추가/삭제/동기화 직후 일일 번역량 캐시를 무효화합니다."""
+    with _QUOTA_STATS_LOCK:
+        _QUOTA_STATS_CACHE["key"] = None
+        _QUOTA_STATS_CACHE["expires_at"] = 0.0
 
 try:
     _LA_TZ = zoneinfo.ZoneInfo("America/Los_Angeles")
@@ -247,16 +263,35 @@ def get_today_api_call_count() -> int:
         return count
 
 
-def get_today_translations_count() -> int:
-    """오늘(Gemini API 쿼터 초기화 16시/17시 KST 기준) 새로 번역된 총 문단 수를 반환합니다 (과거 회차의 단순 수정/재검수/복원 문단 및 검열 소설 영구 제외)."""
-    window_ts = get_current_quota_window_start_ts()
+def _get_today_translation_stats(window_ts: Optional[int] = None) -> tuple:
+    """
+    단일 DB 세션으로 오늘 신규 번역 문단 수와 회차(URL) 수를 동시 산출합니다.
+    (db_url, window_ts, max_id, max_ts, manual_count) 워터마크 + 3초 TTL 캐시로
+    반복 폴링 시 중복 풀스캔을 방지하면서도 테스트/실시간 반영 정확도를 유지합니다.
+    """
+    resolved_window_ts = window_ts if window_ts is not None else get_current_quota_window_start_ts()
     try:
-        with SessionLocal() as db:
+        session_factory = SessionLocal if SessionLocal is not _ORIG_SESSION_LOCAL else sdb.SessionLocal
+        with session_factory() as db:
+            bind = db.get_bind()
+            db_key = (str(getattr(bind, "url", "")), id(bind))
+            max_id, max_ts = db.query(
+                func.coalesce(func.max(Translation.id), 0),
+                func.coalesce(func.max(Translation.timestamp), 0),
+            ).one()
             manual_folders = {r[0] for r in db.query(ManualTranslationNovel.folderName).all() if r[0]}
+            cache_key = (db_key, resolved_window_ts, int(max_id or 0), int(max_ts or 0), len(manual_folders))
 
-            # 1. 오늘 timestamp를 가진 고유 회차 URL 목록 수집 (검열 소설 및 빈칸 레코드 제외)
+            now_mono = time.monotonic()
+            with _QUOTA_STATS_LOCK:
+                if (
+                    _QUOTA_STATS_CACHE["key"] == cache_key
+                    and now_mono < _QUOTA_STATS_CACHE["expires_at"]
+                ):
+                    return (_QUOTA_STATS_CACHE["trans_count"], _QUOTA_STATS_CACHE["episodes_count"])
+
             q = db.query(Translation.url).filter(
-                Translation.timestamp >= window_ts,
+                Translation.timestamp >= resolved_window_ts,
                 Translation.url.isnot(None),
                 Translation.translated.isnot(None),
                 Translation.translated != ""
@@ -265,64 +300,57 @@ def get_today_translations_count() -> int:
                 q = q.filter((Translation.folderName.is_(None)) | (Translation.folderName.notin_(manual_folders)))
             today_urls = [u[0] for u in q.distinct().all() if u[0]]
             if not today_urls:
-                return 0
+                trans_count, episodes_count = 0, 0
+            else:
+                past_urls = set()
+                for i in range(0, len(today_urls), 900):
+                    chunk = today_urls[i:i + 900]
+                    past_rows = db.query(Translation.url).filter(
+                        Translation.url.in_(chunk),
+                        Translation.timestamp < resolved_window_ts
+                    ).distinct().all()
+                    past_urls.update(row[0] for row in past_rows if row[0])
 
-            # 2. 과거(window_ts 이전)에 이미 번역된 이력이 있는 회차(재검수/수정/복원)는 오늘 신규 번역에서 제외
-            past_urls = set(
-                row[0] for row in db.query(Translation.url).filter(
-                    Translation.url.in_(today_urls),
-                    Translation.timestamp < window_ts
-                ).distinct().all()
-            )
-            pure_today_urls = [u for u in today_urls if u not in past_urls]
-            if not pure_today_urls:
-                return 0
+                pure_today_urls = [u for u in today_urls if u not in past_urls]
+                episodes_count = len(pure_today_urls)
+                if not pure_today_urls:
+                    trans_count = 0
+                else:
+                    trans_count = 0
+                    for i in range(0, len(pure_today_urls), 900):
+                        chunk = pure_today_urls[i:i + 900]
+                        count_q = db.query(func.count(Translation.id)).filter(
+                            Translation.timestamp >= resolved_window_ts,
+                            Translation.url.in_(chunk),
+                            Translation.translated.isnot(None),
+                            Translation.translated != ""
+                        )
+                        if manual_folders:
+                            count_q = count_q.filter((Translation.folderName.is_(None)) | (Translation.folderName.notin_(manual_folders)))
+                        trans_count += int(count_q.scalar() or 0)
 
-            count_q = db.query(Translation).filter(
-                Translation.timestamp >= window_ts,
-                Translation.url.in_(pure_today_urls),
-                Translation.translated.isnot(None),
-                Translation.translated != ""
-            )
-            if manual_folders:
-                count_q = count_q.filter((Translation.folderName.is_(None)) | (Translation.folderName.notin_(manual_folders)))
-            count = count_q.count()
-            return count or 0
+            with _QUOTA_STATS_LOCK:
+                _QUOTA_STATS_CACHE["key"] = cache_key
+                _QUOTA_STATS_CACHE["expires_at"] = time.monotonic() + 3.0
+                _QUOTA_STATS_CACHE["trans_count"] = trans_count
+                _QUOTA_STATS_CACHE["episodes_count"] = episodes_count
+
+            return (trans_count, episodes_count)
     except Exception as e:
-        logger.warning(f"[QuotaTracker] 오늘 번역 문단 수 조회 실패: {e}")
-        return 0
+        logger.warning(f"[QuotaTracker] 오늘 번역 통계 조회 실패: {e}")
+        return (0, 0)
+
+
+def get_today_translations_count() -> int:
+    """오늘(Gemini API 쿼터 초기화 16시/17시 KST 기준) 새로 번역된 총 문단 수를 반환합니다 (과거 회차의 단순 수정/재검수/복원 문단 및 검열 소설 영구 제외)."""
+    trans_count, _ = _get_today_translation_stats()
+    return trans_count
 
 
 def get_today_episodes_count() -> int:
     """오늘(Gemini API 쿼터 초기화 16시/17시 KST 기준) 번역된 총 신규 회차(distinct URL) 수를 반환합니다 (과거 회차의 단순 수정/재검수/복원 회차 및 검열 소설 영구 제외)."""
-    window_ts = get_current_quota_window_start_ts()
-    try:
-        with SessionLocal() as db:
-            manual_folders = {r[0] for r in db.query(ManualTranslationNovel.folderName).all() if r[0]}
-
-            q = db.query(Translation.url).filter(
-                Translation.timestamp >= window_ts,
-                Translation.url.isnot(None),
-                Translation.translated.isnot(None),
-                Translation.translated != ""
-            )
-            if manual_folders:
-                q = q.filter((Translation.folderName.is_(None)) | (Translation.folderName.notin_(manual_folders)))
-            today_urls = [u[0] for u in q.distinct().all() if u[0]]
-            if not today_urls:
-                return 0
-
-            past_urls = set(
-                row[0] for row in db.query(Translation.url).filter(
-                    Translation.url.in_(today_urls),
-                    Translation.timestamp < window_ts
-                ).distinct().all()
-            )
-            pure_today_urls = [u for u in today_urls if u not in past_urls]
-            return len(pure_today_urls)
-    except Exception as e:
-        logger.warning(f"[QuotaTracker] 오늘 번역 회차 수 조회 실패: {e}")
-        return 0
+    _, episodes_count = _get_today_translation_stats()
+    return episodes_count
 
 
 def get_quota_summary(quota_limit: int = DEFAULT_QUOTA_LIMIT) -> Dict[str, Any]:
@@ -350,8 +378,7 @@ def get_quota_summary(quota_limit: int = DEFAULT_QUOTA_LIMIT) -> Dict[str, Any]:
     next_reset_hour = next_reset_dt.hour
     next_reset_ts = int(next_reset_dt.timestamp())
     window_start_ts = get_current_quota_window_start_ts()
-    trans_count = get_today_translations_count()
-    episodes_count = get_today_episodes_count()
+    trans_count, episodes_count = _get_today_translation_stats(window_start_ts)
 
     return {
         "api_calls_today": calls,

@@ -226,6 +226,19 @@ async def periodic_bracket_restoration_task(interval_seconds: int = 1800):
         
         await asyncio.sleep(interval_seconds)
 
+async def periodic_novel_update_watcher_task(interval_seconds: int = 43200):
+    """구독 중인 연재작의 신규 회차를 12시간 주기로 안전하게 점검합니다."""
+    await asyncio.sleep(300)
+    while True:
+        try:
+            from server.services.update_watcher_service import check_all_watched_books
+            await asyncio.to_thread(check_all_watched_books)
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            logger.error(f"[연재 신간 워처] 태스크 오류: {e}")
+        await asyncio.sleep(interval_seconds)
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global APP_START_TIME, SERVER_METADATA
@@ -262,6 +275,7 @@ async def lifespan(app: FastAPI):
     remote_alert_task = asyncio.create_task(alert_monitor_loop())
     from server.routers.remote import queue_tick_loop
     queue_task = asyncio.create_task(queue_tick_loop())
+    watcher_task = asyncio.create_task(periodic_novel_update_watcher_task(interval_seconds=43200))
 
     Base.metadata.create_all(bind=engine)
     try:
@@ -278,9 +292,68 @@ async def lifespan(app: FastAPI):
                 logger.info("Migrating translations table: Adding updated_at column...")
                 connection.exec_driver_sql("ALTER TABLE translations ADD COLUMN updated_at INTEGER;")
                 connection.exec_driver_sql("UPDATE translations SET updated_at = timestamp WHERE updated_at IS NULL;")
+            connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_translations_timestamp ON translations (timestamp)")
             connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_translations_updated_at ON translations (updated_at)")
+            try:
+                connection.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS ix_translations_sync_ts ON translations (COALESCE(updated_at, timestamp), url)"
+                )
+            except Exception as expr_idx_err:
+                logger.warning(f"Skip expression index ix_translations_sync_ts: {expr_idx_err}")
             connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_deleted_records_deleted_at ON deleted_records (deleted_at)")
             connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_deleted_records_type_id ON deleted_records (entity_type, entity_id)")
+
+            # 휴지통/정리 알림 레거시 밀리초 타임스탬프를 초(s) 단위로 1회 정규화
+            try:
+                connection.exec_driver_sql(
+                    "UPDATE translation_trash SET deleted_at = deleted_at / 1000 WHERE deleted_at > 100000000000"
+                )
+                connection.exec_driver_sql(
+                    "UPDATE cleanup_notifications SET created_at = created_at / 1000 WHERE created_at > 100000000000"
+                )
+                connection.exec_driver_sql(
+                    "UPDATE cleanup_notifications SET dismissed_at = dismissed_at / 1000 WHERE dismissed_at > 100000000000"
+                )
+            except Exception as ts_norm_err:
+                logger.warning(f"Skip timestamp normalization: {ts_norm_err}")
+
+            # reading_logs NULL 보정 및 중복 안전 병합 후 UNIQUE 인덱스 보장
+            try:
+                connection.exec_driver_sql("UPDATE reading_logs SET book_title = '' WHERE book_title IS NULL")
+                connection.exec_driver_sql("""
+                    UPDATE reading_logs
+                    SET read_seconds = (
+                            SELECT MAX(r2.read_seconds) FROM reading_logs r2
+                            WHERE r2.date = reading_logs.date AND r2.book_title = reading_logs.book_title
+                        ),
+                        pages_count = (
+                            SELECT MAX(r2.pages_count) FROM reading_logs r2
+                            WHERE r2.date = reading_logs.date AND r2.book_title = reading_logs.book_title
+                        )
+                    WHERE id IN (SELECT MIN(id) FROM reading_logs GROUP BY date, book_title)
+                """)
+                connection.exec_driver_sql("""
+                    DELETE FROM reading_logs
+                    WHERE id NOT IN (SELECT MIN(id) FROM reading_logs GROUP BY date, book_title)
+                """)
+                connection.exec_driver_sql(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_reading_logs_date_book ON reading_logs (date, book_title)"
+                )
+            except Exception as rl_err:
+                logger.warning(f"Skip reading_logs deduplication: {rl_err}")
+
+            # book_activity 신간 워처 컬럼 additive 마이그레이션
+            ba_cols = [r[1] for r in connection.exec_driver_sql("PRAGMA table_info(book_activity)").fetchall()]
+            for col_name, col_def in (
+                ("watch_updates", "INTEGER DEFAULT 0"),
+                ("auto_enqueue", "INTEGER DEFAULT 0"),
+                ("overview_url", "TEXT"),
+                ("last_checked_at", "INTEGER"),
+                ("remote_episode_count", "INTEGER"),
+                ("new_episodes_count", "INTEGER DEFAULT 0"),
+            ):
+                if col_name not in ba_cols:
+                    connection.exec_driver_sql(f"ALTER TABLE book_activity ADD COLUMN {col_name} {col_def}")
 
             row = connection.exec_driver_sql("SELECT sql FROM sqlite_master WHERE type='table' AND name='translations_fts'").fetchone()
             need_recreate = True
@@ -353,8 +426,9 @@ async def lifespan(app: FastAPI):
     bracket_task.cancel()
     remote_alert_task.cancel()
     queue_task.cancel()
+    watcher_task.cancel()
     try:
-        await asyncio.gather(backup_task, bracket_task, remote_alert_task, queue_task, return_exceptions=True)
+        await asyncio.gather(backup_task, bracket_task, remote_alert_task, queue_task, watcher_task, return_exceptions=True)
     except Exception:
         pass
 

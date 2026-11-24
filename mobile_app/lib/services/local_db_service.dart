@@ -69,6 +69,7 @@ class LocalDbService {
     List<Map<String, dynamic>> backupQueue = [];
     List<Map<String, dynamic>> backupLogs = [];
     List<Map<String, dynamic>> backupGlossary = [];
+    List<Map<String, dynamic>> backupGlossaryUndo = [];
     List<Map<String, dynamic>> backupHighlights = [];
     List<String> backupPinned = [];
 
@@ -82,6 +83,9 @@ class LocalDbService {
         } catch (_) {}
         try {
           backupGlossary = await _database!.query('local_glossary');
+        } catch (_) {}
+        try {
+          backupGlossaryUndo = await _database!.query('glossary_undo_log');
         } catch (_) {}
         try {
           backupHighlights = await _database!.query('sentence_highlights');
@@ -127,6 +131,10 @@ class LocalDbService {
     for (var g in backupGlossary) {
       final map = Map<String, dynamic>.from(g)..remove('id');
       batch.insert('local_glossary', map);
+    }
+    for (var u in backupGlossaryUndo) {
+      final map = Map<String, dynamic>.from(u)..remove('id');
+      batch.insert('glossary_undo_log', map);
     }
     for (var h in backupHighlights) {
       final map = Map<String, dynamic>.from(h)..remove('id');
@@ -175,7 +183,9 @@ class LocalDbService {
             notes TEXT,
             summary TEXT,
             tags TEXT,
-            is_censored INTEGER DEFAULT 0
+            is_censored INTEGER DEFAULT 0,
+            watch_updates INTEGER DEFAULT 0,
+            new_episodes_count INTEGER DEFAULT 0
           );
         ''');
 
@@ -220,6 +230,22 @@ class LocalDbService {
         ''');
 
         await db.execute('''
+          CREATE TABLE IF NOT EXISTS glossary_undo_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            rule_id INTEGER NOT NULL,
+            chapter_id INTEGER NOT NULL,
+            book_name TEXT,
+            chapter_url TEXT,
+            chapter_title TEXT,
+            sentence_id INTEGER,
+            pid TEXT,
+            original TEXT,
+            before_translated TEXT NOT NULL
+          );
+        ''');
+        await db.execute('CREATE INDEX IF NOT EXISTS ix_glossary_undo_rule ON glossary_undo_log(rule_id);');
+
+        await db.execute('''
           CREATE TABLE IF NOT EXISTS offline_change_queue (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             change_type TEXT NOT NULL,
@@ -251,7 +277,30 @@ class LocalDbService {
       },
       onOpen: (db) async {
         try {
+          await db.execute('''
+            CREATE TABLE IF NOT EXISTS glossary_undo_log (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              rule_id INTEGER NOT NULL,
+              chapter_id INTEGER NOT NULL,
+              book_name TEXT,
+              chapter_url TEXT,
+              chapter_title TEXT,
+              sentence_id INTEGER,
+              pid TEXT,
+              original TEXT,
+              before_translated TEXT NOT NULL
+            );
+          ''');
+          await db.execute('CREATE INDEX IF NOT EXISTS ix_glossary_undo_rule ON glossary_undo_log(rule_id);');
+        } catch (_) {}
+        try {
           await db.execute('ALTER TABLE books ADD COLUMN is_censored INTEGER DEFAULT 0;');
+        } catch (_) {}
+        try {
+          await db.execute('ALTER TABLE books ADD COLUMN watch_updates INTEGER DEFAULT 0;');
+        } catch (_) {}
+        try {
+          await db.execute('ALTER TABLE books ADD COLUMN new_episodes_count INTEGER DEFAULT 0;');
         } catch (_) {}
         try {
           await db.execute('ALTER TABLE local_glossary ADD COLUMN condition_text TEXT;');
@@ -996,11 +1045,11 @@ class LocalDbService {
 
     List<Map<String, dynamic>> targetChapters;
     if (rule.folderScope == '__all__') {
-      targetChapters = await db.query('chapters', columns: ['id', 'compressed_content']);
+      targetChapters = await db.query('chapters', columns: ['id', 'book_name', 'url', 'title', 'compressed_content']);
     } else {
       targetChapters = await db.query(
         'chapters',
-        columns: ['id', 'compressed_content'],
+        columns: ['id', 'book_name', 'url', 'title', 'compressed_content'],
         where: 'book_name = ?',
         whereArgs: [rule.folderScope],
       );
@@ -1023,9 +1072,13 @@ class LocalDbService {
 
     final batch = db.batch();
     bool hasBatchUpdates = false;
+    final undoSnapshots = <Map<String, dynamic>>[];
 
     for (var chap in targetChapters) {
       final chapId = chap['id'] as int;
+      final bookName = chap['book_name'] as String? ?? '';
+      final chapUrl = chap['url'] as String? ?? '';
+      final chapTitle = chap['title'] as String? ?? '';
       final compressedBytes = chap['compressed_content'] as Uint8List?;
       if (compressedBytes == null) continue;
 
@@ -1051,6 +1104,16 @@ class LocalDbService {
 
           final replaced = translated.replaceAll(regExp, rule.replaceText);
           if (replaced != translated) {
+            undoSnapshots.add({
+              'chapter_id': chapId,
+              'book_name': bookName,
+              'chapter_url': chapUrl,
+              'chapter_title': chapTitle,
+              'sentence_id': item['id'] as int?,
+              'pid': item['pid']?.toString(),
+              'original': item['original']?.toString(),
+              'before_translated': translated,
+            });
             item['translated'] = replaced;
             chapterModified = true;
             totalReplacedCount++;
@@ -1078,7 +1141,7 @@ class LocalDbService {
       await batch.commit(noResult: true);
     }
 
-    // 룰 저장 & 동기화 큐 등록
+    // 룰 저장 & 스냅샷 저널 기록 & 동기화 큐 등록
     final savedRule = GlossaryRule(
       folderScope: rule.folderScope,
       findText: rule.findText,
@@ -1089,7 +1152,17 @@ class LocalDbService {
       appliedAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
       replacedCount: totalReplacedCount,
     );
-    await db.insert('local_glossary', savedRule.toMap());
+    final insertedRuleId = await db.insert('local_glossary', savedRule.toMap());
+    if (undoSnapshots.isNotEmpty) {
+      final undoBatch = db.batch();
+      for (final snap in undoSnapshots) {
+        undoBatch.insert('glossary_undo_log', {
+          'rule_id': insertedRuleId,
+          ...snap,
+        });
+      }
+      await undoBatch.commit(noResult: true);
+    }
     await _enqueueChange('glossary_rule', '${rule.findText}->${rule.replaceText}', savedRule.toMap());
 
     return totalReplacedCount;
@@ -1216,6 +1289,7 @@ class LocalDbService {
 
     final batch = db.batch();
     bool hasBatchUpdates = false;
+    final undoSnapshots = <Map<String, dynamic>>[];
 
     for (final entry in grouped.entries) {
       final chapId = entry.key;
@@ -1224,13 +1298,16 @@ class LocalDbService {
 
       final chapRows = await db.query(
         'chapters',
-        columns: ['compressed_content'],
+        columns: ['book_name', 'url', 'title', 'compressed_content'],
         where: 'id = ?',
         whereArgs: [chapId],
         limit: 1,
       );
       if (chapRows.isEmpty) continue;
 
+      final bookName = chapRows.first['book_name'] as String? ?? '';
+      final chapUrl = chapRows.first['url'] as String? ?? '';
+      final chapTitle = chapRows.first['title'] as String? ?? '';
       final compressedBytes = chapRows.first['compressed_content'] as Uint8List?;
       if (compressedBytes == null) continue;
 
@@ -1243,6 +1320,17 @@ class LocalDbService {
         for (final item in list) {
           final pid = item['pid'] as String? ?? '';
           if (targetPidMap.containsKey(pid)) {
+            final beforeText = item['translated'] as String? ?? '';
+            undoSnapshots.add({
+              'chapter_id': chapId,
+              'book_name': bookName,
+              'chapter_url': chapUrl,
+              'chapter_title': chapTitle,
+              'sentence_id': item['id'] as int?,
+              'pid': pid,
+              'original': item['original']?.toString(),
+              'before_translated': beforeText,
+            });
             item['translated'] = targetPidMap[pid];
             modified = true;
             totalReplacedCount++;
@@ -1266,7 +1354,7 @@ class LocalDbService {
       await batch.commit(noResult: true);
     }
 
-    // 룰 저장 & 동기화 큐 등록
+    // 룰 저장 & 스냅샷 저널 기록 & 동기화 큐 등록
     final savedRule = GlossaryRule(
       folderScope: rule.folderScope,
       findText: rule.findText,
@@ -1277,15 +1365,130 @@ class LocalDbService {
       appliedAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
       replacedCount: totalReplacedCount,
     );
-    await db.insert('local_glossary', savedRule.toMap());
+    final insertedRuleId = await db.insert('local_glossary', savedRule.toMap());
+    if (undoSnapshots.isNotEmpty) {
+      final undoBatch = db.batch();
+      for (final snap in undoSnapshots) {
+        undoBatch.insert('glossary_undo_log', {
+          'rule_id': insertedRuleId,
+          ...snap,
+        });
+      }
+      await undoBatch.commit(noResult: true);
+    }
     await _enqueueChange('glossary_rule', '${rule.findText}->${rule.replaceText}', savedRule.toMap());
 
     return totalReplacedCount;
   }
 
   // --- 규칙 되돌리기 (Undo / Rollback Engine) ---
-  /// 적용된 규칙의 바꿀 단어 -> 원래 단어로 역치환을 실행하여 롤백
+  /// 스냅샷 저널(glossary_undo_log)이 있으면 변경된 문단만 정확히 원복하고,
+  /// 구버전 규칙(저널 없음)만 기존 역치환 폴백으로 롤백합니다.
   static Future<int> rollbackGlossaryRule(GlossaryRule rule) async {
+    final db = await database;
+    if (rule.id != null) {
+      final logs = await db.query(
+        'glossary_undo_log',
+        where: 'rule_id = ?',
+        whereArgs: [rule.id],
+      );
+      if (logs.isNotEmpty) {
+        final byChapter = <int, List<Map<String, dynamic>>>{};
+        for (final row in logs) {
+          final chapId = (row['chapter_id'] as num?)?.toInt();
+          if (chapId != null) {
+            byChapter.putIfAbsent(chapId, () => []).add(row);
+          }
+        }
+
+        int restoredCount = 0;
+        final batch = db.batch();
+        bool hasBatchUpdates = false;
+        final nowTs = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+        for (final entry in byChapter.entries) {
+          final chapId = entry.key;
+          final snaps = entry.value;
+          final chapRows = await db.query(
+            'chapters',
+            columns: ['book_name', 'url', 'title', 'compressed_content'],
+            where: 'id = ?',
+            whereArgs: [chapId],
+            limit: 1,
+          );
+          if (chapRows.isEmpty) continue;
+          final compressedBytes = chapRows.first['compressed_content'] as Uint8List?;
+          if (compressedBytes == null) continue;
+
+          try {
+            final decompressed = const ZLibDecoder().decodeBytes(compressedBytes);
+            final List<dynamic> list = jsonDecode(utf8.decode(decompressed));
+            final byPid = <String, String>{};
+            final bySid = <int, String>{};
+            for (final s in snaps) {
+              final before = s['before_translated'] as String? ?? '';
+              final pid = s['pid']?.toString();
+              final sid = (s['sentence_id'] as num?)?.toInt();
+              if (pid != null && pid.isNotEmpty) byPid[pid] = before;
+              if (sid != null) bySid[sid] = before;
+            }
+
+            bool chapModified = false;
+            for (final item in list) {
+              final pid = item['pid']?.toString();
+              final sid = (item['id'] as num?)?.toInt();
+              String? restoreText;
+              if (pid != null && byPid.containsKey(pid)) {
+                restoreText = byPid[pid];
+              } else if (sid != null && bySid.containsKey(sid)) {
+                restoreText = bySid[sid];
+              }
+              if (restoreText != null) {
+                item['translated'] = restoreText;
+                chapModified = true;
+                restoredCount++;
+
+                final chapUrl = chapRows.first['url'] as String? ?? '';
+                final chapTitle = chapRows.first['title'] as String? ?? '';
+                final bookName = chapRows.first['book_name'] as String? ?? '';
+                final key = '${pid ?? sid ?? ''}';
+                final targetId = chapUrl.isNotEmpty ? '$chapUrl#$key' : key;
+                await _enqueueChange('translation_edit', targetId, {
+                  'id': sid,
+                  'pid': pid,
+                  'original': item['original'],
+                  'translated': restoreText,
+                  if (bookName.isNotEmpty) 'folderName': bookName,
+                  if (chapTitle.isNotEmpty) 'title': chapTitle,
+                  if (chapUrl.isNotEmpty) 'url': chapUrl,
+                  'force_overwrite': true,
+                  'timestamp': nowTs,
+                });
+              }
+            }
+
+            if (chapModified) {
+              final reEncoded = const ZLibEncoder().encode(utf8.encode(jsonEncode(list)));
+              batch.update(
+                'chapters',
+                {'compressed_content': reEncoded},
+                where: 'id = ?',
+                whereArgs: [chapId],
+              );
+              hasBatchUpdates = true;
+            }
+          } catch (_) {}
+        }
+
+        if (hasBatchUpdates) {
+          await batch.commit(noResult: true);
+        }
+        await db.delete('glossary_undo_log', where: 'rule_id = ?', whereArgs: [rule.id]);
+        await db.delete('local_glossary', where: 'id = ?', whereArgs: [rule.id]);
+        return restoredCount;
+      }
+    }
+
     final reverseRule = GlossaryRule(
       folderScope: rule.folderScope,
       findText: rule.replaceText,
@@ -1299,7 +1502,6 @@ class LocalDbService {
     final count = await applyGlossaryRule(reverseRule);
 
     if (rule.id != null) {
-      final db = await database;
       await db.delete('local_glossary', where: 'id = ?', whereArgs: [rule.id]);
     }
 

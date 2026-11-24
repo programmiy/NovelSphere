@@ -1,5 +1,6 @@
 // sidebar.ts: 번역 워크스페이스 사이드바 셸, 로그 콘솔 및 번역 테이블 행 렌더링 모듈
 import { state } from '../core/state';
+import { serverFetch } from '../core/api_client';
 import { TranslationRecord } from '../types/novel';
 import { detectCutoffInfo, calculateNextCutoffTimestamp } from '../core/turbo';
 import { checkIsVerbatimOrParaphrased } from '../core/filters';
@@ -7,18 +8,9 @@ import { saveSingleTranslation, retranslateSingleRow, excludeParagraphAndBefore,
 import { updateReviewCardTranslation } from './review_panel';
 import { bindSeparatorPanelEvents } from './separator_panel';
 import { toggleQuickJumpFromSidebar } from './toc_quick_jump';
+import { escapeHtml, renderNovelRubyHtml } from '../core/ruby_renderer';
 
-export function escapeHtml(text: string): string {
-  if (!text) return '';
-  const map: Record<string, string> = {
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#039;',
-  };
-  return text.replace(/[&<>"']/g, (m) => map[m]);
-}
+export { escapeHtml };
 
 export function logToSidebar(message: string, level: 'log' | 'log-error' | 'info' = 'log'): void {
   const consoleEl = document.getElementById('sidebar-log-console');
@@ -87,6 +79,7 @@ export function injectSidebar(): void {
       <h3>🗾 번역 워크스페이스</h3>
       <div class="sidebar-controls">
         <button id="sidebar-quick-jump-toggle-btn" title="미번역 회차 목록(퀵 점프 서랍) 띄우기/닫기">⚡</button>
+        <button id="sidebar-handoff-btn" title="모바일로 현재 읽는 위치 보내기">📱</button>
         <button id="sidebar-excluded-list-btn" title="제외된 단락 확인 및 복원">🛡️</button>
         <button id="separator-settings-btn" title="소설별 구분선 설정">⚙️</button>
         <button id="stop-translation-btn" title="번역 중지" style="display:none;">⏹️</button>
@@ -151,6 +144,16 @@ export function injectSidebar(): void {
         </label>
       </div>
     </div>
+    <div id="sidebar-decision-bar" class="sidebar-decision-bar">
+      <label class="decision-opt-label" title="실시간 구분선 감지(#1), 잡문단 제외(B-9), 번역 직후 오역감사(#4)·삽화/루비(A-5)를 활성화합니다">
+        <input type="checkbox" id="sidebar-realtime-decisions-toggle" checked>
+        <span>🤖 AI 실시간 보조</span>
+      </label>
+      <label class="decision-opt-label" id="sidebar-skip-nonstory-wrap" title="휴재 공지·단행본 홍보·Q&A 전용 회차를 번역 RPD 소모 없이 사전 스킵(B-8)">
+        <input type="checkbox" id="sidebar-skip-nonstory-toggle" checked>
+        <span>⏭️ 공지 화 스킵</span>
+      </label>
+    </div>
     <div id="sidebar-apply-banner" class="sidebar-apply-banner">
       <div class="apply-status-info">
         <span id="apply-status-dot" class="status-dot"></span>
@@ -210,6 +213,47 @@ export function injectSidebar(): void {
     toggleQuickJumpFromSidebar();
   });
 
+  document.getElementById('sidebar-handoff-btn')?.addEventListener('click', async () => {
+    try {
+      const cleanUrl = window.location.href.split('#')[0];
+      const bookTitle = document.getElementById('current-novel-title-display')?.textContent?.trim() || '';
+      const chapTitle = document.title || '';
+      let visiblePid = '';
+      const rows = document.querySelectorAll<HTMLTableRowElement>('tr[data-pid]');
+      for (const pEl of document.querySelectorAll<HTMLElement>('[id^="L"], [id^="p"], [data-pid]')) {
+        const pidAttr = pEl.getAttribute('data-pid') || pEl.id || '';
+        if (!/^[pLl]\d+$/.test(pidAttr)) continue;
+        const rect = pEl.getBoundingClientRect();
+        if (rect.bottom >= 0 && rect.top <= window.innerHeight * 0.65) {
+          visiblePid = pidAttr;
+          break;
+        }
+      }
+      if (!visiblePid && rows.length > 0) {
+        visiblePid = rows[0].getAttribute('data-pid') || '';
+      }
+      const res = await serverFetch('/api/remote/handoff', {
+        method: 'POST',
+        body: {
+          book_name: bookTitle === '소설 감지 중...' ? '' : bookTitle,
+          chapter_url: cleanUrl,
+          chapter_title: chapTitle,
+          pid: visiblePid,
+          device_name: 'PC Chrome',
+          source: 'extension',
+          open_on_pc: false,
+        },
+      });
+      if (res.ok) {
+        logToSidebar(`📱 모바일로 이어읽기 위치를 전송했습니다 (${visiblePid || '상단'})`);
+      } else {
+        logToSidebar(`⚠️ 핸드오프 전송 실패 (HTTP ${res.status})`, 'log-error');
+      }
+    } catch (e: any) {
+      logToSidebar(`⚠️ 핸드오프 전송 오류: ${e?.message || e}`, 'log-error');
+    }
+  });
+
   bindSeparatorPanelEvents();
 
   const editTitleBtn = document.getElementById('edit-novel-title-btn');
@@ -233,6 +277,49 @@ export function injectSidebar(): void {
       cycleTurboCutoff();
     });
   }
+
+  const realtimeToggle = document.getElementById('sidebar-realtime-decisions-toggle') as HTMLInputElement | null;
+  const skipNonStoryToggle = document.getElementById('sidebar-skip-nonstory-toggle') as HTMLInputElement | null;
+  const skipWrap = document.getElementById('sidebar-skip-nonstory-wrap');
+  const syncDecisionToggleUi = () => {
+    if (realtimeToggle) realtimeToggle.checked = state.enableRealtimeDecisions;
+    if (skipNonStoryToggle) {
+      skipNonStoryToggle.checked = state.enableSkipNonStoryEpisode;
+      skipNonStoryToggle.disabled = !state.enableRealtimeDecisions;
+    }
+    if (skipWrap) skipWrap.classList.toggle('is-disabled', !state.enableRealtimeDecisions);
+  };
+
+  try {
+    chrome.storage.local.get(
+      ['lanovel_realtime_decisions', 'lanovel_skip_nonstory_episode'],
+      (res) => {
+        if (typeof res?.lanovel_realtime_decisions === 'boolean') {
+          state.enableRealtimeDecisions = res.lanovel_realtime_decisions;
+        }
+        if (typeof res?.lanovel_skip_nonstory_episode === 'boolean') {
+          state.enableSkipNonStoryEpisode = res.lanovel_skip_nonstory_episode;
+        }
+        syncDecisionToggleUi();
+      }
+    );
+  } catch (_) {}
+  syncDecisionToggleUi();
+
+  realtimeToggle?.addEventListener('change', (e) => {
+    state.enableRealtimeDecisions = !!(e.target as HTMLInputElement).checked;
+    syncDecisionToggleUi();
+    try {
+      chrome.storage.local.set({ lanovel_realtime_decisions: state.enableRealtimeDecisions });
+    } catch (_) {}
+  });
+  skipNonStoryToggle?.addEventListener('change', (e) => {
+    state.enableSkipNonStoryEpisode = !!(e.target as HTMLInputElement).checked;
+    syncDecisionToggleUi();
+    try {
+      chrome.storage.local.set({ lanovel_skip_nonstory_episode: state.enableSkipNonStoryEpisode });
+    } catch (_) {}
+  });
 }
 
 export function updateEmptyState(): void {
@@ -380,6 +467,21 @@ function bindRowEvents(row: HTMLTableRowElement, pid: string, originalText: stri
       saveBtn.disabled = false;
     });
 
+    translatedCell.addEventListener('focus', () => {
+      if (translatedCell.querySelector('ruby.novel-ruby, span.novel-bouten')) {
+        translatedCell.textContent = translatedCell.textContent || '';
+      }
+    });
+
+    translatedCell.addEventListener('blur', () => {
+      if (translatedCell.getAttribute('contenteditable') === 'true') {
+        const raw = translatedCell.textContent || '';
+        if (raw.includes('・') || raw.includes('《') || raw.includes('<ruby') || raw.includes('<RUBY')) {
+          translatedCell.innerHTML = renderNovelRubyHtml(raw);
+        }
+      }
+    });
+
     saveBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       const newTranslatedText = translatedCell.textContent || '';
@@ -456,13 +558,13 @@ export function addEntryToSidebar(t: TranslationRecord): void {
   const existingRow = tableBody.querySelector<HTMLTableRowElement>(`tr[data-pid="${pid}"]`);
   const isReviewTarget = state.reviewTargetPids && state.reviewTargetPids.has(pid);
   const reviewBadgeHtml = isReviewTarget ? `<span class="review-badge">⚡재검수</span>` : '';
-  const displayTranslation = isAutoDeleted ? '' : escapeHtml(t.translated || '');
+  const displayTranslation = isAutoDeleted ? '' : renderNovelRubyHtml(t.translated || '');
 
   if (existingRow) {
     if (isReviewTarget) existingRow.classList.add('review-target-row');
     const oriCell = existingRow.querySelector('.original-text');
-    if (oriCell && isReviewTarget && !oriCell.querySelector('.review-badge')) {
-      oriCell.innerHTML = `${reviewBadgeHtml}${escapeHtml(t.original)}`;
+    if (oriCell) {
+      oriCell.innerHTML = `${isReviewTarget ? reviewBadgeHtml : ''}${renderNovelRubyHtml(t.original)}`;
     }
     const transCell = existingRow.querySelector('.translated-text');
     if (transCell) {
@@ -481,7 +583,7 @@ export function addEntryToSidebar(t: TranslationRecord): void {
   if (isReviewTarget) row.classList.add('review-target-row');
 
   row.innerHTML = `
-    <td class="original-text">${reviewBadgeHtml}${escapeHtml(t.original)}</td>
+    <td class="original-text">${reviewBadgeHtml}${renderNovelRubyHtml(t.original)}</td>
     <td class="translated-text" contenteditable="true">${displayTranslation}</td>
     <td>
       <div class="action-btns">
@@ -516,7 +618,7 @@ export function addPlaceholderRows(items: Array<{ id: string; text: string }>): 
     }
 
     row.innerHTML = `
-      <td class="original-text">${reviewBadgeHtml}${escapeHtml(item.text)}</td>
+      <td class="original-text">${reviewBadgeHtml}${renderNovelRubyHtml(item.text)}</td>
       <td class="translated-text"${isExcluded ? ' style="color:#ef4444;"' : ''}>${isExcluded ? '🚫 [번역 제외됨]' : '⏳ 번역 중...'}</td>
       <td>
         <div class="action-btns">
@@ -550,8 +652,8 @@ export function updateSidebarWithTranslations(
       if (isReviewTarget) row.classList.add('review-target-row');
       const isExcluded = state.manualExcludedPids.has(item.id) || state.exclusionSet.has(item.original);
       row.innerHTML = `
-        <td class="original-text">${reviewBadgeHtml}${escapeHtml(item.original)}</td>
-        <td class="translated-text" contenteditable="true">${escapeHtml(item.translated)}</td>
+        <td class="original-text">${reviewBadgeHtml}${renderNovelRubyHtml(item.original)}</td>
+        <td class="translated-text" contenteditable="true">${renderNovelRubyHtml(item.translated)}</td>
         <td>
           <div class="action-btns">
             <button class="save-btn" disabled title="수정한 번역 저장">저장</button>
@@ -565,7 +667,7 @@ export function updateSidebarWithTranslations(
     } else {
       const cell = row.querySelector('.translated-text');
       if (cell) {
-        cell.textContent = item.translated;
+        cell.innerHTML = renderNovelRubyHtml(item.translated);
         cell.setAttribute('contenteditable', 'true');
         (cell as HTMLElement).style.color = '';
       }

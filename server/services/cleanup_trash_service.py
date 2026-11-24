@@ -221,6 +221,7 @@ def delete_cleanup_queue_items(req: CleanupDeleteRequest, db: Session) -> Dict[s
 
         db.delete(t)
 
+    deleted_url_pairs = {(t.url, t.folderName) for t in target_translations if t.url}
     deleted_ids = [t.id for t in target_translations]
     db.query(CleanupQueuedItem).filter(CleanupQueuedItem.translation_id.in_(deleted_ids)).delete(synchronize_session=False)
 
@@ -239,7 +240,13 @@ def delete_cleanup_queue_items(req: CleanupDeleteRequest, db: Session) -> Dict[s
         db.add(notif)
         affected_episodes_list.append(info)
 
+    db.flush()
+    from server.services.sync_mutation_helper import notify_chapter_paragraphs_deleted
+    notify_chapter_paragraphs_deleted(db, deleted_url_pairs, now_ts=now)
+
     db.commit()
+    from server.backup_utils import record_legitimate_deletion
+    record_legitimate_deletion(len(target_translations), reason="cleanup_queue")
     return {
         "success": True,
         "batch_id": batch_id,
@@ -519,10 +526,10 @@ def get_cleanup_review_targets_data(
         (TranslationTrash.url == clean_url) |
         (TranslationTrash.url.startswith(clean_url + "#"))
     )
-    seven_days_ago_ms = int((time.time() - 7 * 86400) * 1000)
+    seven_days_ago_s = int(time.time()) - 7 * 86400
     trash_items = db.query(TranslationTrash).filter(
         trash_url_condition,
-        TranslationTrash.deleted_at >= seven_days_ago_ms
+        TranslationTrash.deleted_at >= seven_days_ago_s
     ).order_by(TranslationTrash.deleted_at.desc()).all()
 
     seen_pids = set()
@@ -565,7 +572,7 @@ def get_cleanup_review_targets_data(
             "pid": item.pid,
             "original": item.original,
             "reason_category": "empty",
-            "deleted_at": (item.timestamp * 1000) if item.timestamp else int(time.time() * 1000),
+            "deleted_at": item.timestamp if item.timestamp else int(time.time()),
             "batch_id": active_notif.batch_id if active_notif else "db_empty"
         })
 

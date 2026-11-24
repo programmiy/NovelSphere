@@ -327,9 +327,16 @@ async function handleBatchTranslate(
       throw new Error('Received invalid translation data from server.');
     }
 
+    const recommendedTurboDelayMs =
+      typeof data.recommended_turbo_delay_ms === 'number'
+        ? data.recommended_turbo_delay_ms
+        : (data.rpm_status && typeof data.rpm_status.recommended_turbo_delay === 'number'
+            ? Math.round(data.rpm_status.recommended_turbo_delay * 1000)
+            : 2000);
+
     return {
       translations: data.translations,
-      recommended_turbo_delay_ms: data.recommended_turbo_delay_ms || 2000,
+      recommended_turbo_delay_ms: recommendedTurboDelayMs,
       rpm_status: data.rpm_status || null,
     };
   } catch (error) {

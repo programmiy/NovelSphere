@@ -371,6 +371,8 @@ def batch_restore_brackets_in_db(db_conn) -> Tuple[int, int]:
     ''')
     rows = cursor.fetchall()
     
+    import time as _time
+    now_ts = int(_time.time())
     updated_items = []
     for row in rows:
         if isinstance(row, dict):
@@ -380,13 +382,20 @@ def batch_restore_brackets_in_db(db_conn) -> Tuple[int, int]:
             
         fixed = restore_brackets(orig, trans)
         if fixed != trans:
-            updated_items.append((fixed, r_id))
+            updated_items.append((fixed, now_ts, r_id))
             
     if updated_items:
-        cursor.executemany(
-            'UPDATE translations SET translated = ? WHERE id = ?',
-            updated_items
-        )
+        cols = {r[1] for r in cursor.execute("PRAGMA table_info(translations)").fetchall()}
+        if "updated_at" in cols:
+            cursor.executemany(
+                'UPDATE translations SET translated = ?, updated_at = ? WHERE id = ?',
+                updated_items
+            )
+        else:
+            cursor.executemany(
+                'UPDATE translations SET translated = ? WHERE id = ?',
+                [(fixed, r_id) for fixed, _, r_id in updated_items]
+            )
         db_conn.commit()
         
     return len(rows), len(updated_items)

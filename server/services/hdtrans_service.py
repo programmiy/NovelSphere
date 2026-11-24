@@ -23,10 +23,11 @@ def is_hdtrans_available() -> bool:
     return os.path.exists(HDTRANS_EXE) and os.path.isfile(HDTRANS_EXE)
 
 
-def translate_paragraphs(paragraphs: List[str]) -> List[str]:
+def translate_paragraphs(paragraphs: List[str], folder_name: Optional[str] = None) -> List[str]:
     """
     원문 문단 리스트를 hdTrans 엔진을 통해 일괄 번역.
     개행은 BR_TOKEN으로 보호하여 줄 수의 1:1 일치를 보장합니다.
+    folder_name이 주어지고 작품별 인명 사전(--names)이 존재하면 함께 주입합니다.
     """
     if not paragraphs:
         return []
@@ -53,10 +54,19 @@ def translate_paragraphs(paragraphs: List[str]) -> List[str]:
         return results
 
     input_payload = "\n".join(clean_lines)
+    cmd = [HDTRANS_EXE, "--each"]
+    if folder_name:
+        try:
+            from server.services.glossary_context_service import get_book_hdtrans_names_file
+            names_file = get_book_hdtrans_names_file(folder_name)
+            if names_file:
+                cmd.extend(["--names", names_file])
+        except Exception as e:
+            logger.debug(f"[hdTrans] 작품별 --names 조회 생략: {e}")
 
     try:
         proc = subprocess.Popen(
-            [HDTRANS_EXE, "--each"],
+            cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -116,7 +126,7 @@ def translate_episode_in_db(
         return 0
 
     originals = [r.original for r in target_rows]
-    translated_texts = translate_paragraphs(originals)
+    translated_texts = translate_paragraphs(originals, folder_name=folder_name)
 
     now_ts = int(time.time())
     for r, trans in zip(target_rows, translated_texts, strict=False):

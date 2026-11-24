@@ -44,37 +44,26 @@ def normalize_overview_url(raw: str) -> Tuple[str, str]:
     url = (raw or "").strip()
     if not url:
         raise QueueUrlError("빈 주소입니다.")
+
+    from server.platforms import normalize_overview_url as _platform_normalize
+    info = _platform_normalize(url)
+    if info and info.site in ("kakuyomu", "ncode", "nocturne", "novelup", "alphapolis"):
+        return info.overview_url, info.site
+
     if not re.match(r"^https?://", url, re.I):
         url = "https://" + url
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower()
-    segments = [s for s in parsed.path.split("/") if s]
-
     if host in ("kakuyomu.jp", "www.kakuyomu.jp"):
-        if len(segments) >= 2 and segments[0] == "works" and segments[1].isdigit():
-            return f"https://kakuyomu.jp/works/{segments[1]}", "kakuyomu"
         raise QueueUrlError("카쿠요무 소설 주소(https://kakuyomu.jp/works/숫자)가 아닙니다.")
-
     if host == "ncode.syosetu.com":
-        if segments and re.fullmatch(r"n\w+", segments[0], re.I):
-            return f"https://ncode.syosetu.com/{segments[0].lower()}", "ncode"
         raise QueueUrlError("ncode 소설 주소(https://ncode.syosetu.com/n1234ab)가 아닙니다.")
-
     if host in ("noc.syosetu.com", "novel18.syosetu.com"):
-        if segments and re.fullmatch(r"n\w+", segments[0], re.I):
-            return f"https://{host}/{segments[0].lower()}", "nocturne"
         raise QueueUrlError("녹턴노벨즈 소설 주소(https://noc.syosetu.com/n1234ab)가 아닙니다.")
-
     if host in ("novelup.plus", "www.novelup.plus"):
-        if len(segments) >= 2 and segments[0] == "story" and segments[1].isdigit():
-            return f"https://novelup.plus/story/{segments[1]}", "novelup"
         raise QueueUrlError("노벨업 소설 주소(https://novelup.plus/story/숫자)가 아닙니다.")
-
     if host in ("alphapolis.co.jp", "www.alphapolis.co.jp"):
-        if len(segments) >= 3 and segments[0] == "novel" and segments[1].isdigit() and segments[2].isdigit():
-            return f"https://www.alphapolis.co.jp/novel/{segments[1]}/{segments[2]}", "alphapolis"
         raise QueueUrlError("알파폴리스 소설 주소(https://www.alphapolis.co.jp/novel/작가ID/소설ID)가 아닙니다.")
-
     raise QueueUrlError("지원하지 않는 사이트입니다. (카쿠요무, ncode, 녹턴노벨즈, 노벨업플러스, 알파폴리스만 가능)")
 
 
@@ -152,9 +141,8 @@ def default_translated_keys(urls: List[str]) -> Set[str]:
 
 
 def default_notify(title: str, message: str, event_type: str) -> None:
-    from server.notifications import record_notification, send_ntfy
+    from server.notifications import record_notification
     record_notification(title=title, message=message, event_type=event_type, priority="high")
-    send_ntfy(title=title, message=message, priority="high", tags=["books"])
 
 
 # ---------------------------------------------------------------------------

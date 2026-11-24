@@ -17,6 +17,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from server.database import get_db, get_sqlite_conn
@@ -439,6 +440,10 @@ def upsert_translations(items: List[TranslationItem], db: Session = Depends(get_
         from server.backup_utils import record_legitimate_deletion
         record_legitimate_deletion(deleted_existing_count, reason="upsert_filtered_exclusion")
 
+    if inserted_count > 0 or updated_count > 0 or deleted_existing_count > 0:
+        from server.quota import invalidate_quota_cache
+        invalidate_quota_cache()
+
     if items:
         latest_item = items[-1]
         t_title = target_title or latest_item.title
@@ -532,11 +537,14 @@ def delete_translations(req: DeleteRequest):
             cursor.execute(query, chunk)
             deleted_count += cursor.rowcount
             cursor.execute(f"DELETE FROM cleanup_queued_items WHERE translation_id IN ({placeholders})", chunk)
+
+        from server.services.sync_mutation_helper import notify_chapter_paragraphs_deleted
+        notify_chapter_paragraphs_deleted(conn, deleted_urls)
         conn.commit()
-        from server.backup_utils import record_legitimate_deletion, record_tombstone
+        from server.backup_utils import record_legitimate_deletion
         record_legitimate_deletion(deleted_count, reason="data_crud_delete_translations")
-        for d_url, d_folder in deleted_urls:
-            record_tombstone("chapter", d_url, parent_scope=d_folder)
+        from server.quota import invalidate_quota_cache
+        invalidate_quota_cache()
     finally:
         conn.close()
 
@@ -674,6 +682,205 @@ def get_translations_by_folder(
         "Expires": "0",
     }
     return JSONResponse(content=final_response, headers=headers)
+
+
+@router.get(
+    "/api/admin/tree_summary",
+    tags=["Data CRUD"],
+    summary="관리자 대시보드 3-Tier 지연 로딩용 경량 폴더·회차 요약 트리",
+    description="160만+ 단락 원문/번역문 본문 없이 폴더·회차 메타데이터와 전체 집계 통계만 ~2~3MB 경량 JSON으로 반환합니다."
+)
+def get_admin_tree_summary(
+    folder: Optional[str] = None,
+    search: Optional[str] = None,
+    db: Session = Depends(get_db)
+):
+    clean_search = (search or "").strip()
+    clean_folder = (folder or "").strip() or None
+
+    raw_rows = []
+    if clean_search:
+        used_fts = False
+        if len(clean_search) >= 3:
+            try:
+                escaped_q = '"' + clean_search.replace('"', '""') + '"'
+                fts_sql = """
+                    SELECT t.folderName, t.url,
+                           MIN(t.title) AS title,
+                           COUNT(*) AS item_count,
+                           MIN(t.toc_sort_order) AS toc_sort_order,
+                           MIN(t.id) AS min_id,
+                           0 AS trans_len
+                    FROM translations_fts f
+                    JOIN translations t ON f.rowid = t.id
+                    WHERE translations_fts MATCH :fts_q
+                      AND t.folderName IS NOT NULL AND t.folderName != ''
+                      AND t.url IS NOT NULL AND t.url != ''
+                """
+                fts_params = {"fts_q": escaped_q}
+                if clean_folder:
+                    fts_sql += " AND t.folderName = :folder_name"
+                    fts_params["folder_name"] = clean_folder
+                fts_sql += " GROUP BY t.folderName, t.url"
+                raw_rows = db.execute(text(fts_sql), fts_params).fetchall()
+                used_fts = True
+            except Exception:
+                used_fts = False
+
+        if not used_fts:
+            like_pat = f"%{clean_search}%"
+            like_sql = """
+                SELECT folderName, url,
+                       MIN(title) AS title,
+                       COUNT(*) AS item_count,
+                       MIN(toc_sort_order) AS toc_sort_order,
+                       MIN(id) AS min_id,
+                       0 AS trans_len
+                FROM translations
+                WHERE folderName IS NOT NULL AND folderName != ''
+                  AND url IS NOT NULL AND url != ''
+                  AND (original LIKE :like_pat OR translated LIKE :like_pat)
+            """
+            like_params = {"like_pat": like_pat}
+            if clean_folder:
+                like_sql += " AND folderName = :folder_name"
+                like_params["folder_name"] = clean_folder
+            like_sql += " GROUP BY folderName, url"
+            raw_rows = db.execute(text(like_sql), like_params).fetchall()
+    else:
+        base_sql = """
+            SELECT folderName, url,
+                   MIN(title) AS title,
+                   COUNT(*) AS item_count,
+                   MIN(toc_sort_order) AS toc_sort_order,
+                   MIN(id) AS min_id,
+                   SUM(LENGTH(COALESCE(translated, ''))) AS trans_len
+            FROM translations
+            WHERE folderName IS NOT NULL AND folderName != ''
+              AND url IS NOT NULL AND url != ''
+        """
+        base_params = {}
+        if clean_folder:
+            base_sql += " AND folderName = :folder_name"
+            base_params["folder_name"] = clean_folder
+        base_sql += " GROUP BY folderName, url"
+        raw_rows = db.execute(text(base_sql), base_params).fetchall()
+
+    grouped = defaultdict(list)
+    total_episodes = 0
+    total_count = 0
+    total_length = 0
+    for r in raw_rows:
+        fn = r[0]
+        url = r[1]
+        if not fn or not url:
+            continue
+        cnt = int(r[3] or 0)
+        tlen = int(r[6] or 0)
+        total_episodes += 1
+        total_count += cnt
+        total_length += tlen
+        grouped[fn].append({
+            "url": url,
+            "title": r[2] or url,
+            "item_count": cnt,
+            "toc_sort_order": r[4],
+            "min_id": int(r[5] or 0),
+            "items": None,
+        })
+
+    folders_out = {}
+    for fn, url_group_list in grouped.items():
+        url_group_list.sort(key=lambda x: (
+            x["toc_sort_order"] is None,
+            x["toc_sort_order"] if x["toc_sort_order"] is not None else 0,
+            x.get("min_id", 0),
+            natural_sort_key(x["url"])
+        ))
+        folders_out[fn] = url_group_list
+
+    applied_urls_set = {row.url for row in db.query(AppliedUrl).all()}
+
+    headers = {
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+        "Pragma": "no-cache",
+        "Expires": "0",
+    }
+    return JSONResponse(
+        content={
+            "folders": folders_out,
+            "_applied_urls": list(applied_urls_set),
+            "stats": None if clean_search else {
+                "total_books": len(folders_out),
+                "total_episodes": total_episodes,
+                "total_count": total_count,
+                "total_length": total_length,
+            },
+            "search_active": bool(clean_search),
+            "search_query": clean_search,
+        },
+        headers=headers,
+    )
+
+
+@router.get(
+    "/api/admin/episode_items",
+    tags=["Data CRUD"],
+    summary="관리자 대시보드 단일 회차 단락 온디맨드 조회",
+    description="회차 아코디언 클릭 시 해당 URL의 번역 단락 목록만 인덱스 히트로 즉시 반환합니다."
+)
+def get_admin_episode_items(
+    url: str,
+    folder: Optional[str] = None,
+    db: Session = Depends(get_db)
+):
+    q = db.query(
+        Translation.id,
+        Translation.url,
+        Translation.pid,
+        Translation.original,
+        Translation.translated,
+        Translation.timestamp,
+        Translation.folderName,
+        Translation.title,
+        Translation.toc_sort_order,
+    ).filter(Translation.url == url)
+    if folder:
+        q = q.filter(Translation.folderName == folder)
+
+    rows = q.all()
+    row_ids = [r.id for r in rows]
+    queued_ids = set()
+    if row_ids:
+        queued_ids = {
+            r[0]
+            for r in db.query(CleanupQueuedItem.translation_id)
+            .filter(CleanupQueuedItem.translation_id.in_(row_ids))
+            .all()
+        }
+
+    items = [
+        {
+            "id": r.id,
+            "url": r.url,
+            "pid": r.pid,
+            "original": r.original,
+            "translated": r.translated,
+            "timestamp": r.timestamp,
+            "folderName": r.folderName,
+            "title": r.title,
+            "toc_sort_order": r.toc_sort_order,
+            "is_queued_for_cleanup": r.id in queued_ids,
+        }
+        for r in rows
+    ]
+
+    headers = {
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+        "Pragma": "no-cache",
+        "Expires": "0",
+    }
+    return JSONResponse(content={"url": url, "folder": folder, "items": items}, headers=headers)
 
 
 # =========================================================================

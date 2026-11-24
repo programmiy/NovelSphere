@@ -33,7 +33,7 @@ def test_notify_translation_complete_includes_viewer_link():
     assert "120개 문장" in item["message"]
     assert item["priority"] == "high"
     assert item["type"] == "complete"
-    assert item["click_url"] == f"http://127.0.0.1:{settings.server_port}/viewer?url=https://kakuyomu.jp/works/123/episodes/456"
+    assert item["click_url"] == "/viewer?url=https://kakuyomu.jp/works/123/episodes/456"
 
 def test_notify_api_error_sets_urgent_priority():
     """API 오류 알림 시 긴급(urgent) 우선순위로 기록되는지 검증"""

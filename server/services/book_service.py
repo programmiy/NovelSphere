@@ -44,7 +44,7 @@ def get_all_folders(include_hidden: bool = False) -> List[Dict[str, Any]]:
         if not include_hidden:
             all_folders_set = {f for f in all_folders_set if f not in hidden_folders}
 
-        cursor.execute("SELECT folderName, COUNT(DISTINCT title) as chapter_count FROM translations WHERE folderName IS NOT NULL AND title IS NOT NULL GROUP BY folderName")
+        cursor.execute("SELECT folderName, COUNT(DISTINCT url) as chapter_count FROM translations WHERE folderName IS NOT NULL AND url IS NOT NULL AND url != '' GROUP BY folderName")
         chapter_counts = {row['folderName']: row['chapter_count'] for row in cursor.fetchall()}
 
         from server.services.reviewed_service import reviewed_service

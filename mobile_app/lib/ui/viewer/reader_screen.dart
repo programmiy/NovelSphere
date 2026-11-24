@@ -14,6 +14,7 @@ import '../../services/device_utils.dart';
 import '../../services/illustration_cache_service.dart';
 import '../../services/local_db_service.dart';
 import '../../services/preferences_service.dart';
+import '../../services/remote_control_service.dart';
 import '../../services/sync_service.dart';
 import '../themes/reader_themes.dart';
 import '../themes/hyper_aesthetic_theme.dart';
@@ -283,8 +284,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
     });
   }
 
-  void _saveCurrentPosition() {
-    if (_sentences.isEmpty || _chapters.isEmpty || _currentChapterIndex >= _chapters.length) return;
+  String? _getCurrentTopVisiblePid() {
+    if (_sentences.isEmpty) return null;
     final perPage = _sentencesPerPage;
     String? pid;
 
@@ -320,6 +321,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
         pid = _sentences.first.pid;
       }
     }
+    return pid;
+  }
+
+  void _saveCurrentPosition() {
+    if (_sentences.isEmpty || _chapters.isEmpty || _currentChapterIndex >= _chapters.length) return;
+    final pid = _getCurrentTopVisiblePid();
 
     final targetChapter = _chapters[_currentChapterIndex];
     LocalDbService.updateReadingProgress(
@@ -918,8 +925,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              sentence.translated.isNotEmpty ? sentence.translated : '(빈 번역문)',
+                            NovelRubyText(
+                              text: sentence.translated.isNotEmpty ? sentence.translated : '(빈 번역문)',
                               style: TextStyle(
                                 color: theme.textColor,
                                 fontSize: 15,
@@ -931,12 +938,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
                             ),
                             if (sentence.original.isNotEmpty) ...[
                               const SizedBox(height: 6),
-                              Text(
-                                sentence.original,
+                              NovelRubyText(
+                                text: sentence.original,
                                 style: TextStyle(
                                   color: theme.originalTextColor,
                                   fontSize: 13,
-                                  height: 1.35,
+                                  height: 1.5,
                                 ),
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
@@ -1488,6 +1495,33 @@ class _ReaderScreenState extends State<ReaderScreen> {
                       ),
                     ),
                   ],
+                  IconButton(
+                    icon: Icon(Icons.send_to_mobile_rounded, color: theme.textColor, size: 20),
+                    tooltip: 'PC 브라우저로 현재 위치 보내기',
+                    constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+                    padding: const EdgeInsets.all(6),
+                    onPressed: () async {
+                      HapticFeedback.lightImpact();
+                      final chap = _chapters[_currentChapterIndex];
+                      final pid = _getCurrentTopVisiblePid() ?? '';
+                      final ok = await RemoteControlService.sendHandoff(
+                        bookName: widget.bookName,
+                        chapterUrl: chap.url,
+                        chapterTitle: chap.title,
+                        pid: pid,
+                        deviceName: 'Mobile Reader',
+                        source: 'mobile',
+                        openOnPc: true,
+                      );
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(ok ? 'PC 브라우저로 현재 위치를 전송했습니다.' : 'PC 서버 연결 실패'),
+                          duration: const Duration(seconds: 2),
+                        ),
+                      );
+                    },
+                  ),
                   IconButton(
                     icon: Icon(Icons.list_rounded, color: theme.textColor, size: 22),
                     tooltip: '목차',
@@ -2361,13 +2395,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
                           ],
                         ),
                         const SizedBox(height: 4),
-                        Text(
-                          sentence.original,
+                        NovelRubyText(
+                          text: sentence.original,
                           style: FontHelper.getJapaneseStyle(
                             baseStyle: TextStyle(
                               color: theme.originalTextColor,
                               fontSize: PreferencesService.fontSize * 0.88,
-                              height: 1.45,
+                              height: 1.75,
                             ),
                             fontName: PreferencesService.japaneseFont,
                           ),

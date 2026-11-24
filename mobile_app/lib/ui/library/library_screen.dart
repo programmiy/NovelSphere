@@ -8,8 +8,10 @@ import '../../models/sentence_highlight.dart';
 import '../../services/device_utils.dart';
 import '../../services/local_db_service.dart';
 import '../../services/preferences_service.dart';
+import '../../services/remote_control_service.dart';
 import '../../services/sync_service.dart';
 import '../sync/pending_changes_sheet.dart';
+import '../sync/sync_conflict_dialog.dart';
 import '../themes/reader_themes.dart';
 import '../themes/hyper_aesthetic_theme.dart';
 import '../viewer/reader_screen.dart';
@@ -106,6 +108,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
     if (trusted) {
       serverOnline = await SyncService.pingServer();
       if (serverOnline && mounted) {
+        RemoteControlService.fetchHandoff();
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) {
             AppUpdateService.checkForUpdate(silent: true, context: context);
@@ -499,6 +502,18 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
         await _loadLibrary();
         await _loadHighlightCounts();
         await SyncService.refreshUnpushedCount();
+      }
+      if (res.conflicts.isNotEmpty && mounted) {
+        final theme = ReaderThemes.getTheme(PreferencesService.theme);
+        await SyncConflictDialog.show(
+          context,
+          res.conflicts,
+          theme,
+          onResolvedAll: () {
+            _loadLibrary();
+            SyncService.refreshUnpushedCount();
+          },
+        );
       }
     } finally {
       if (mounted) {
@@ -904,6 +919,80 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                         builder: (_) => const AiReviewScreen(),
                       ),
                     );
+                  },
+                ),
+                ListTile(
+                  leading: Container(
+                    padding: const EdgeInsets.all(9),
+                    decoration: BoxDecoration(
+                      color: Colors.teal.withOpacity(0.16),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Icon(Icons.menu_book_outlined, color: Colors.teal, size: 20),
+                  ),
+                  title: Text(
+                    'EPUB 3.0 내보내기 (PC 서버)',
+                    style: TextStyle(color: theme.textColor, fontWeight: FontWeight.bold, fontSize: 14),
+                  ),
+                  subtitle: Text(
+                    '루비·인라인 삽화가 포함된 표준 EPUB 파일 생성 및 저장',
+                    style: TextStyle(color: theme.subTextColor, fontSize: 11),
+                  ),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text("'${book.folderName}' EPUB 생성 중...")),
+                    );
+                    try {
+                      final savedPath = await SyncService.downloadBookEpub(book.folderName);
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('EPUB 저장 완료: $savedPath')),
+                      );
+                    } catch (e) {
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('EPUB 내보내기 실패: $e')),
+                      );
+                    }
+                  },
+                ),
+                ListTile(
+                  leading: Container(
+                    padding: const EdgeInsets.all(9),
+                    decoration: BoxDecoration(
+                      color: (book.watchUpdates ? Colors.blue : theme.subTextColor).withOpacity(0.15),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      book.watchUpdates ? Icons.notifications_active_rounded : Icons.notifications_none_rounded,
+                      color: book.watchUpdates ? Colors.blue : theme.subTextColor,
+                      size: 20,
+                    ),
+                  ),
+                  title: Text(
+                    book.watchUpdates ? '연재 신간 알림 구독 해제' : '연재 신간 알림 구독',
+                    style: TextStyle(color: theme.textColor, fontWeight: FontWeight.bold, fontSize: 14),
+                  ),
+                  subtitle: Text(
+                    book.newEpisodesCount > 0 ? '미번역 신간 ${book.newEpisodesCount}화 감지됨' : 'PC 서버가 12시간마다 신간을 확인합니다',
+                    style: TextStyle(color: theme.subTextColor, fontSize: 11),
+                  ),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    final nextVal = !book.watchUpdates;
+                    final ok = await SyncService.updateBookWatchOnServer(book.folderName, nextVal);
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          ok
+                              ? (nextVal ? '연재 신간 알림을 구독했습니다.' : '연재 신간 알림 구독을 해제했습니다.')
+                              : 'PC 서버 연결 실패: 신간 구독 변경에 실패했습니다.',
+                        ),
+                      ),
+                    );
+                    if (ok) _loadLibrary();
                   },
                 ),
                 ListTile(
@@ -1695,9 +1784,12 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
               child: _buildTabletBentoDashboard(theme, totalHighlights),
             ),
 
-            // 1.5 실시간 번역 진행 배너
+            // 1.5 실시간 번역 진행 배너 + 핸드오프 이어읽기 배너
             SliverToBoxAdapter(
               child: _buildLiveTranslationBanner(theme),
+            ),
+            SliverToBoxAdapter(
+              child: _buildHandoffBanner(theme),
             ),
 
             // 2. 태블릿 통합 컨트롤 바 (검색 · 정렬 · 그리드/와이드 리스트 토글)
@@ -2421,6 +2513,26 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                               ),
                             ),
                           ),
+                        if (book.newEpisodesCount > 0)
+                          Positioned(
+                            top: 8,
+                            left: 14,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF10B981),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                'NEW +${book.newEpisodesCount}',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ),
                         // 수정 대기 하이라이트 골드 뱃지 (탭 시 마킹 모아보기 시트 오픈)
                         if (hlCount > 0)
                           Positioned(
@@ -2783,9 +2895,12 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
               child: _buildSearchAndModeDock(theme),
             ),
 
-            // 2.5 실시간 번역 진행 배너 (서버 작업 중일 때 동적 활성화)
+            // 2.5 실시간 번역 진행 배너 + 핸드오프 이어읽기 배너
             SliverToBoxAdapter(
               child: _buildLiveTranslationBanner(theme),
+            ),
+            SliverToBoxAdapter(
+              child: _buildHandoffBanner(theme),
             ),
 
             // 3. Hero 앰비언트 쇼케이스 카드 (최근 읽던 소설)
@@ -3582,6 +3697,26 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                                       ),
                                     ),
                                   ),
+                                if (book.newEpisodesCount > 0)
+                                  Positioned(
+                                    bottom: 10,
+                                    left: 10,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFF10B981),
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Text(
+                                        'NEW +${book.newEpisodesCount}',
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 9,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                                 // 즐겨찾기 별 뱃지 (안전한 터치 타깃)
                                 Positioned(
                                   top: 4,
@@ -3813,6 +3948,84 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
           childCount: _books.length,
         ),
       ),
+    );
+  }
+
+  /// ============================================================================
+  /// PC ↔ 모바일 이어읽기 핸드오프 배너
+  /// ============================================================================
+  Widget _buildHandoffBanner(ReaderThemeData theme) {
+    return ValueListenableBuilder<ReadingHandoff?>(
+      valueListenable: RemoteControlService.activeHandoff,
+      builder: (context, handoff, _) {
+        if (handoff == null || handoff.bookName.isEmpty) {
+          return const SizedBox.shrink();
+        }
+        final primary = HyperAestheticTheme.getAmbientPrimary(theme);
+        final pidLabel = handoff.pid.isNotEmpty ? ' · ${handoff.pid}' : '';
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 6),
+          child: Material(
+            color: primary.withOpacity(0.12),
+            borderRadius: BorderRadius.circular(14),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: () {
+                final targetBook = handoff.bookName;
+                final targetChap = handoff.chapterTitle.isNotEmpty ? handoff.chapterTitle : null;
+                final targetPid = handoff.pid.isNotEmpty ? handoff.pid : null;
+                RemoteControlService.dismissHandoff();
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => ReaderScreen(
+                      bookName: targetBook,
+                      initialChapterTitle: targetChap,
+                      initialPid: targetPid,
+                    ),
+                  ),
+                );
+              },
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: primary.withOpacity(0.35)),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.devices_rounded, color: primary, size: 20),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${handoff.deviceName}에서 이어읽기 도착',
+                            style: TextStyle(color: primary, fontSize: 11, fontWeight: FontWeight.bold),
+                          ),
+                          Text(
+                            '${handoff.bookName}${handoff.chapterTitle.isNotEmpty ? " · ${handoff.chapterTitle}" : ""}$pidLabel',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: theme.textColor, fontSize: 12.5, fontWeight: FontWeight.w600),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      icon: Icon(Icons.close_rounded, color: theme.subTextColor, size: 18),
+                      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                      padding: EdgeInsets.zero,
+                      onPressed: RemoteControlService.dismissHandoff,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 

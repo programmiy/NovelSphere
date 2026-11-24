@@ -59,6 +59,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // Dictionary & Corpus Study Drawer Elements
     const dictStudyBtn = document.getElementById('dict-study-btn');
+    const handoffSendBtn = document.getElementById('handoff-send-btn');
     const dictSidebar = document.getElementById('dict-sidebar');
     const closeDictSidebarBtn = document.getElementById('close-dict-sidebar-btn');
     const dictSearchInput = document.getElementById('dict-search-input');
@@ -144,22 +145,51 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     // --- Ruby & Bouten Parser (Publisher Style) ---
+    const _BOUTEN_PURE_RE = /^\s*[・·•丶﹅][・·•丶﹅\s]*$/;
+
+    function _splitGroupedBoutenBase(base, dotCount) {
+        const chars = Array.from(base);
+        if (chars.length <= dotCount || (/[가-힣]/.test(base) && chars.length <= dotCount + 1)) {
+            return { prefix: '', emph: base };
+        }
+        return {
+            prefix: chars.slice(0, chars.length - dotCount).join(''),
+            emph: chars.slice(chars.length - dotCount).join(''),
+        };
+    }
+
+    function _isLikelyNonRubyAnglePrefix(base) {
+        if (!base) return true;
+        const clean = base.trim();
+        if (!clean) return true;
+        if (/^(?:【[^【】]+】|\[[^\[\]]+\]|『[^『』]+』)$/.test(clean)) {
+            return clean.length > 32;
+        }
+        if (clean.length > 16) return true;
+        if (/(?:에서의|에게서|으로부터|로부터|한테서|까지도|까지는|부터는|이라고|이라는|라며|라고)$/.test(clean)) {
+            return true;
+        }
+        return false;
+    }
+
     function renderNovelRubyHtml(text) {
-        if (!text) return '';
-        if (!text.includes('・') && !text.includes('《')) {
-            return escapeHtml(text);
+        if (text === null || text === undefined) return '';
+        const str = String(text);
+        if (!str) return '';
+        if (!/[・·•丶﹅《（(<]/.test(str)) {
+            return escapeHtml(str);
         }
 
-        const combinedRegex = /((?:[^\s(（]\s*[（(]・[）)]\s*)+)|(?:([|｜]?[가-힣a-zA-Z0-9_\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF]+)《([^》]+)》)/g;
-        const boutenCharRegex = /([^\s(（])\s*[（(]・[）)](\s*)/g;
+        const combinedRegex = /((?:[^\s(（]\s*[（(][・·•丶﹅][）)]\s*)+)|(?:((?:【[^|｜《》【】\r\n]{1,20}】|\[[^|｜《》\[\]\r\n]{1,20}\]|『[^|｜《》『』\r\n]{1,20}』|[가-힣a-zA-Z0-9_\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ・·]{1,20}))([（(][・·•丶﹅]{2,20}[）)]))|(?:[|｜]((?:【[^|｜《》【】\r\n]{1,40}?】?|\[[^|｜《》\[\]\r\n]{1,40}?\]?|『[^|｜《》『』\r\n]{1,40}?』?|「[^|｜《》「」\r\n]{1,40}?」?|[〈＜<][^|｜《》〈〉＜＞<>\r\n]{1,40}?[〉＞>]?|[（(][^|｜《》（）()\r\n]{1,40}?[）)]?|[^|｜《》\[\]【】「」『』()\r\n]{1,40}?))[ \t]*《([^《》\r\n]+)》)|(?:((?:【[^|｜《》【】\r\n]{1,30}】|\[[^|｜《》\[\]\r\n]{1,30}\]|『[^|｜《》『』\r\n]{1,30}』|(?:[가-힣]{1,10}의[ \t]+)?[가-힣a-zA-Z0-9_\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ]+(?:[・·][가-힣a-zA-Z0-9_\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ]+)*))《([^《》\r\n]+)》)|(?:((?:【[\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ\u3040-\u309F\u30A0-\u30FFー・]{1,20}】|『[\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ\u3040-\u309F\u30A0-\u30FFー・]{1,20}』|[\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ]{1,10}(?:[の・][\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ]{1,10})*))([（(])([\u3040-\u309F\u30A0-\u30FFー・]{1,24})([）)]))|(?:<ruby[^>]*>\s*(?:<rb[^>]*>)?([^<]+?)(?:<\/rb>)?\s*(?:<rp[^>]*>[^<]*<\/rp>\s*)?<rt[^>]*>([^<]+?)<\/rt>\s*(?:<rp[^>]*>[^<]*<\/rp>\s*)?<\/ruby>)/gi;
+        const boutenCharRegex = /([^\s(（])\s*([（(][・·•丶﹅][）)])(\s*)/g;
 
         let result = '';
         let lastIndex = 0;
         let match;
 
-        while ((match = combinedRegex.exec(text)) !== null) {
+        while ((match = combinedRegex.exec(str)) !== null) {
             if (match.index > lastIndex) {
-                result += escapeHtml(text.substring(lastIndex, match.index));
+                result += escapeHtml(str.substring(lastIndex, match.index));
             }
 
             if (match[1]) {
@@ -168,23 +198,51 @@ document.addEventListener('DOMContentLoaded', async () => {
                 boutenCharRegex.lastIndex = 0;
                 while ((bMatch = boutenCharRegex.exec(boutenBlock)) !== null) {
                     const char = bMatch[1];
-                    const trailingSpace = bMatch[2] || '';
-                    result += `<span class="novel-bouten">${escapeHtml(char)}</span>${escapeHtml(trailingSpace)}`;
+                    const parenDot = bMatch[2];
+                    const trailingSpace = bMatch[3] || '';
+                    result += `<span class="novel-bouten">${escapeHtml(char)}<rp>${escapeHtml(parenDot)}</rp></span>${escapeHtml(trailingSpace)}`;
                 }
             } else if (match[2] && match[3]) {
-                let base = match[2];
-                if (base.startsWith('|') || base.startsWith('｜')) {
-                    base = base.substring(1);
+                const dotCount = Array.from(match[3]).length - 2;
+                const { prefix, emph } = _splitGroupedBoutenBase(match[2], dotCount);
+                result += `${escapeHtml(prefix)}<span class="novel-bouten">${escapeHtml(emph)}<rp>${escapeHtml(match[3])}</rp></span>`;
+            } else if (match[4] && match[5]) {
+                const base = match[4].trim();
+                const rt = match[5].trim();
+                if (_BOUTEN_PURE_RE.test(match[5])) {
+                    result += `<span class="novel-bouten"><rp>｜</rp>${escapeHtml(base)}<rp>《${escapeHtml(rt)}》</rp></span>`;
+                } else {
+                    result += `<ruby class="novel-ruby"><rp>｜</rp>${escapeHtml(base)}<rp>《</rp><rt>${escapeHtml(rt)}</rt><rp>》</rp></ruby>`;
                 }
-                const ruby = match[3];
-                result += `<ruby class="novel-ruby">${escapeHtml(base)}<rt>${escapeHtml(ruby)}</rt></ruby>`;
+            } else if (match[6] && match[7]) {
+                if (_BOUTEN_PURE_RE.test(match[7])) {
+                    result += `<span class="novel-bouten">${escapeHtml(match[6])}<rp>《${escapeHtml(match[7])}》</rp></span>`;
+                } else if (_isLikelyNonRubyAnglePrefix(match[6])) {
+                    result += escapeHtml(match[0]);
+                } else {
+                    result += `<ruby class="novel-ruby">${escapeHtml(match[6])}<rp>《</rp><rt>${escapeHtml(match[7])}</rt><rp>》</rp></ruby>`;
+                }
+            } else if (match[8] && match[10]) {
+                if (!/[\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ]/.test(match[8]) || !/[\u3040-\u309F\u30A0-\u30FF]/.test(match[10])) {
+                    result += escapeHtml(match[0]);
+                } else {
+                    result += `<ruby class="novel-ruby">${escapeHtml(match[8])}<rp>${escapeHtml(match[9])}</rp><rt>${escapeHtml(match[10])}</rt><rp>${escapeHtml(match[11])}</rp></ruby>`;
+                }
+            } else if (match[12] && match[13]) {
+                const base = match[12].trim();
+                const rt = match[13].trim();
+                if (_BOUTEN_PURE_RE.test(match[13])) {
+                    result += `<span class="novel-bouten"><rp>｜</rp>${escapeHtml(base)}<rp>《${escapeHtml(rt)}》</rp></span>`;
+                } else {
+                    result += `<ruby class="novel-ruby"><rp>｜</rp>${escapeHtml(base)}<rp>《</rp><rt>${escapeHtml(rt)}</rt><rp>》</rp></ruby>`;
+                }
             }
 
             lastIndex = combinedRegex.lastIndex;
         }
 
-        if (lastIndex < text.length) {
-            result += escapeHtml(text.substring(lastIndex));
+        if (lastIndex < str.length) {
+            result += escapeHtml(str.substring(lastIndex));
         }
 
         return result;
@@ -796,7 +854,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
 
         if (prefs.showOriginal && hasOriginal) {
-            itemHtml += `<p class="original-text">${escapeHtml(item.original)}</p>`;
+            itemHtml += `<p class="original-text">${renderNovelRubyHtml(item.original)}</p>`;
         }
         itemHtml += `<p class="translated-text">${formatDialogueText(item.translated)}</p></div>`;
         return itemHtml;
@@ -1911,6 +1969,40 @@ document.addEventListener('DOMContentLoaded', async () => {
     tocBtn.addEventListener('click', openSidebar);
     readerSettingsBtn.addEventListener('click', openSettingsDrawer);
     if (dictStudyBtn) dictStudyBtn.addEventListener('click', toggleDictDrawer);
+    if (handoffSendBtn) {
+        handoffSendBtn.addEventListener('click', async () => {
+            try {
+                const chapterTitle = (chapterTitles && currentChapterIndex >= 0) ? (chapterTitles[currentChapterIndex] || '') : '';
+                const chapterUrl = (currentChapterItems && currentChapterItems[0]?.url) ? currentChapterItems[0].url : '';
+                let visiblePid = '';
+                const paras = document.querySelectorAll('#content-area [data-pid]');
+                for (const p of paras) {
+                    const rect = p.getBoundingClientRect();
+                    if (rect.bottom >= 60 && rect.top <= window.innerHeight * 0.6) {
+                        visiblePid = p.getAttribute('data-pid') || '';
+                        break;
+                    }
+                }
+                const res = await fetch('/api/remote/handoff', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        book_name: bookName || '',
+                        chapter_url: chapterUrl,
+                        chapter_title: chapterTitle,
+                        pid: visiblePid,
+                        device_name: 'PC Web Viewer',
+                        source: 'viewer',
+                        open_on_pc: false
+                    })
+                });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                showToast('모바일로 현재 읽는 위치를 보냈습니다.');
+            } catch (e) {
+                showToast(`위치 전송 실패: ${e.message || e}`);
+            }
+        });
+    }
     focusModeBtn.addEventListener('click', toggleFocusMode);
     nightModeBtn.addEventListener('click', () => {
         if (prefs.theme === 'amber') {

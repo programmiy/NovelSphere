@@ -36,6 +36,7 @@ COMMAND_TYPES = {
     "turbo_off",
     "retranslate",     # 현재 화 재번역
     "go_next_site",    # [예약] 사이트 목록의 다음 항목으로 이동 (SiteQueueProvider 필요)
+    "refresh_separators",  # 구분선 규칙 갱신 브로드캐스트 (열린 탭 즉시 동기화)
 }
 
 # 확장이 보고하는 phase 값
@@ -126,6 +127,37 @@ class RemoteHub:
         self.site_queue: SiteQueueProvider = NullSiteQueueProvider()
         self._stall_alerted = False
         self._offline_alerted = False
+        self.last_handoff: Optional[Dict[str, Any]] = None
+
+    def set_handoff(
+        self,
+        book_name: str = "",
+        chapter_url: str = "",
+        chapter_title: str = "",
+        pid: str = "",
+        device_name: str = "PC",
+        source: str = "pc",
+    ) -> Dict[str, Any]:
+        with self._lock:
+            payload = {
+                "book_name": (book_name or "").strip(),
+                "chapter_url": (chapter_url or "").split("#")[0].strip(),
+                "chapter_title": (chapter_title or "").strip(),
+                "pid": (pid or "").strip(),
+                "device_name": (device_name or "PC").strip(),
+                "source": (source or "pc").strip(),
+                "timestamp": int(time.time()),
+            }
+            self.last_handoff = payload
+            return dict(payload)
+
+    def get_handoff(self, max_age_sec: int = 1800) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            if not self.last_handoff:
+                return None
+            if max_age_sec > 0 and (time.time() - float(self.last_handoff.get("timestamp", 0))) > max_age_sec:
+                return None
+            return dict(self.last_handoff)
 
     # --- 명령 ---
     def enqueue(self, cmd_type: str, params: Optional[Dict[str, Any]] = None) -> RemoteCommand:
@@ -272,6 +304,7 @@ class RemoteHub:
             "last_progress_ago_sec": int(now - s.last_progress_at) if s.last_progress_at else None,
             "site_queue_supported": bool(getattr(self.site_queue, "supported", True)),
             "recent_commands": self.recent_commands(5),
+            "handoff": self.get_handoff(),
         }
 
     # --- 멈춤 감지 ---

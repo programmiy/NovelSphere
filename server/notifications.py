@@ -205,7 +205,8 @@ def record_notification(
     book_title: Optional[str] = None,
     chapter_title: Optional[str] = None,
     click_url: Optional[str] = None,
-    priority: str = "default"
+    priority: str = "default",
+    extra: Optional[Dict[str, Any]] = None,
 ):
     """모바일 앱 및 웹 인앱 알림 센터 조회를 위한 알림 기록 함수."""
     with _HISTORY_LOCK:
@@ -221,6 +222,8 @@ def record_notification(
             "priority": priority,
             "timestamp": int(time.time())
         }
+        if extra:
+            item.update(extra)
         _NOTIFICATION_HISTORY.appendleft(item)
     broadcast_notification(item)
 
@@ -281,10 +284,10 @@ def notify_translation_complete(
     detail = f"(총 {episode_count}개 화) " if episode_count and episode_count > 1 else ""
     message = f"{ep_info}{detail}총 {total_count}개 문장 번역이 완료되었습니다!"
     
-    # 뷰어 직접 이동 링크 구성
+    # 뷰어 직접 이동 상대 경로 구성 (원격 모바일/태블릿에서도 serverUrl 기준 해석 가능)
     click_url = None
     if url:
-        click_url = f"http://127.0.0.1:{settings.server_port}/viewer?url={url}"
+        click_url = f"/viewer?url={url}"
 
     update_translation_status(
         book_title=novel_title,
@@ -318,7 +321,7 @@ def notify_episode_progress(
     
     click_url = None
     if url:
-        click_url = f"http://127.0.0.1:{settings.server_port}/viewer?url={url}"
+        click_url = f"/viewer?url={url}"
 
     update_translation_status(
         book_title=novel_title,
@@ -372,7 +375,7 @@ def notify_verbatim_cleanup(
     ep_info = f"[{episode_title}] " if episode_title else ""
     message = f"{ep_info}미번역 원문 복사 {count}개 단락이 감지되어 휴지통 및 알림 센터(배치: {batch_id or 'auto'})로 안전하게 격리되었습니다."
     
-    click_url = f"http://127.0.0.1:{settings.server_port}/"
+    click_url = "/"
     record_notification(
         title=title,
         message=message,

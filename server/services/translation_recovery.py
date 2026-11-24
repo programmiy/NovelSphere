@@ -86,8 +86,8 @@ def handle_verbatim_cleanup_items(
     target_pids = {str(item.get("id")) for item in verbatim_items if item.get("id")}
     target_origs = {item.get("original") for item in verbatim_items if item.get("original")}
 
-    now_ms = int(time.time() * 1000)
-    batch_id = f"verbatim_auto_{now_ms}"
+    now_s = int(time.time())
+    batch_id = f"verbatim_auto_{int(time.time() * 1000)}"
 
     # 기존 DB에 해당 원문 또는 pid가 이미 적재되어 있는 경우 휴지통으로 이동 후 삭제
     existing_targets = db.query(Translation).filter(
@@ -97,12 +97,15 @@ def handle_verbatim_cleanup_items(
 
     existing_pid_set = set()
     existing_orig_set = set()
+    deleted_url_pairs = set()
 
     for t in existing_targets:
         if t.pid:
             existing_pid_set.add(str(t.pid))
         if t.original:
             existing_orig_set.add(t.original)
+        if t.url:
+            deleted_url_pairs.add((t.url, t.folderName))
 
         matched_item = next(
             (x for x in verbatim_items if str(x.get("id")) == str(t.pid) or x.get("original") == t.original),
@@ -121,7 +124,7 @@ def handle_verbatim_cleanup_items(
             title=t.title,
             toc_sort_order=t.toc_sort_order,
             reason_category=item_cat,
-            deleted_at=now_ms,
+            deleted_at=now_s,
             cleanup_batch_id=batch_id
         )
         db.add(trash_item)
@@ -141,12 +144,12 @@ def handle_verbatim_cleanup_items(
             pid=pid,
             original=orig,
             translated=item.get("translated") or "",
-            timestamp=now_ms // 1000,
+            timestamp=now_s,
             folderName=novel_title,
             title=episode_title,
             toc_sort_order=None,
             reason_category=item_cat,
-            deleted_at=now_ms,
+            deleted_at=now_s,
             cleanup_batch_id=batch_id
         )
         db.add(trash_item)
@@ -171,7 +174,7 @@ def handle_verbatim_cleanup_items(
         if episode_title and episode_title != clean_url:
             existing_notif.episode_title = episode_title
         existing_notif.deleted_count = trash_count
-        existing_notif.created_at = now_ms
+        existing_notif.created_at = now_s
         notif = existing_notif
 
         # 동일 회차에 남아있던 과거 중복 활성 알림들은 대표 1건을 제외하고 모두 자동 정리
@@ -182,7 +185,7 @@ def handle_verbatim_cleanup_items(
         ).all()
         for o_notif in other_active_notifs:
             o_notif.is_dismissed = 1
-            o_notif.dismissed_at = now_ms // 1000
+            o_notif.dismissed_at = now_s
 
         # 해당 회차의 기존 TranslationTrash 항목들의 cleanup_batch_id도 이번 batch_id로 동기화
         db.query(TranslationTrash).filter(
@@ -197,11 +200,21 @@ def handle_verbatim_cleanup_items(
             url=clean_url,
             deleted_count=trash_count,
             is_dismissed=0,
-            created_at=now_ms,
+            created_at=now_s,
             dismissed_at=None
         )
         db.add(notif)
+
+    if deleted_url_pairs:
+        db.flush()
+        from server.services.sync_mutation_helper import notify_chapter_paragraphs_deleted
+        notify_chapter_paragraphs_deleted(db, deleted_url_pairs, now_ts=now_s)
+
     db.commit()
+
+    if existing_targets:
+        from server.backup_utils import record_legitimate_deletion
+        record_legitimate_deletion(len(existing_targets), reason="verbatim_auto_cleanup")
 
     logger.warning(
         f"[원문 복사 즉시 삭제] URL: '{clean_url}'에서 {len(verbatim_items)}개 원문 복붙 문장을 "

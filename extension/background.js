@@ -173,6 +173,31 @@
     }
   }
   async function remoteExecute(cmd) {
+    if (cmd.type === "refresh_separators") {
+      let notified = 0;
+      try {
+        const tabs = await chrome.tabs.query({});
+        await Promise.all(
+          tabs.map(async (tab) => {
+            if (tab.id == null || !tab.url || !/^https?:\/\//.test(tab.url)) return;
+            try {
+              const res = await remoteWithTimeout(
+                chrome.tabs.sendMessage(tab.id, {
+                  action: "remoteCommand",
+                  type: "refresh_separators",
+                  params: cmd.params || {}
+                }),
+                2e3
+              );
+              if (res && res.ok) notified++;
+            } catch (_) {
+            }
+          })
+        );
+      } catch (_) {
+      }
+      return { ok: true, message: `${notified}\uAC1C \uD0ED\uC5D0 \uAD6C\uBD84\uC120 \uAC31\uC2E0 \uC2E0\uD638 \uC804\uB2EC \uC644\uB8CC` };
+    }
     const tabId = remoteTargetTabId ?? (remotePickTarget() || {}).tabId;
     if (cmd.type === "goto" && cmd.params && cmd.params.queue_session) {
       return remoteQueueGoto(cmd, tabId ?? null);
@@ -633,9 +658,10 @@
         console.error("Mismatched response length from server", data);
         throw new Error("Received invalid translation data from server.");
       }
+      const recommendedTurboDelayMs = typeof data.recommended_turbo_delay_ms === "number" ? data.recommended_turbo_delay_ms : data.rpm_status && typeof data.rpm_status.recommended_turbo_delay === "number" ? Math.round(data.rpm_status.recommended_turbo_delay * 1e3) : 2e3;
       return {
         translations: data.translations,
-        recommended_turbo_delay_ms: data.recommended_turbo_delay_ms || 2e3,
+        recommended_turbo_delay_ms: recommendedTurboDelayMs,
         rpm_status: data.rpm_status || null
       };
     } catch (error) {

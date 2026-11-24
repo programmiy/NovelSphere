@@ -368,6 +368,34 @@
                             <span class="slider"></span>
                         </label>
                     </div>
+
+                    <!-- 연재 신간 자동 감지 구독 토글 -->
+                    <div class="setting-toggle-row">
+                        <div class="toggle-info">
+                            <div class="toggle-title-wrap">
+                                <label for="book-watch-updates-toggle" class="toggle-title">연재 신간 알림 구독</label>
+                                <button type="button" id="check-book-watch-now-btn" class="btn btn-outline btn-sm" style="margin-left: 8px; padding: 2px 8px; font-size: 11px;">지금 확인</button>
+                            </div>
+                            <span class="toggle-desc">12시간마다 원문 목차를 대조하여 미번역 신규 회차를 감지하고 알림을 보냅니다.</span>
+                        </div>
+                        <label class="toggle-switch">
+                            <input type="checkbox" id="book-watch-updates-toggle">
+                            <span class="slider"></span>
+                        </label>
+                    </div>
+
+                    <div class="setting-toggle-row">
+                        <div class="toggle-info">
+                            <div class="toggle-title-wrap">
+                                <label for="book-auto-enqueue-toggle" class="toggle-title">신간 감지 시 자동 번역 대기열 추가</label>
+                            </div>
+                            <span class="toggle-desc">일일 API 쿼터 여유가 있을 때 신규 회차를 원격 연속 번역 큐에 자동 등록합니다.</span>
+                        </div>
+                        <label class="toggle-switch">
+                            <input type="checkbox" id="book-auto-enqueue-toggle">
+                            <span class="slider"></span>
+                        </label>
+                    </div>
                 </div>
 
                 <!-- 탭 2: 분류 태그 -->
@@ -605,6 +633,9 @@
                                     </button>
                                     <button class="btn btn-outline" id="tomeEditBtn">
                                         <span class="material-icons">settings</span> 설정
+                                    </button>
+                                    <button class="btn btn-outline" id="tomeEpubBtn" title="루비·삽화가 포함된 EPUB 3.0 전자책으로 내보내기">
+                                        <span class="material-icons">book</span> EPUB
                                     </button>
                                 </div>
                             </div>

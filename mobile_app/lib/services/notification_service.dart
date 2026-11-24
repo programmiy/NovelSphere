@@ -6,6 +6,7 @@ import '../models/app_notification.dart';
 import 'app_update_service.dart';
 import 'local_notification_service.dart';
 import 'preferences_service.dart';
+import 'remote_control_service.dart';
 import 'status_dashboard_service.dart';
 import 'sync_service.dart';
 
@@ -107,6 +108,13 @@ class NotificationService {
                   } else if (data['type'] == 'backup_sync_ready') {
                     // PC 서버 안전 백업 확정 신호 수신 시 무음 자동 다운로드 가동
                     SyncService.triggerSilentDownloadIfAllowed();
+                  } else if (data['type'] == 'reading_handoff') {
+                    final handoffRaw = data['handoff'];
+                    if (handoffRaw is Map) {
+                      RemoteControlService.updateHandoffFromJson(
+                        Map<String, dynamic>.from(handoffRaw),
+                      );
+                    }
                   } else {
                     final itemType = data['type'] as String? ?? 'server';
                     final itemTitle = data['title'] as String? ?? 'LANOVEL 작업 알림';

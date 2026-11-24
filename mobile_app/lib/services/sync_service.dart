@@ -4,6 +4,8 @@ import 'package:archive/archive.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:network_info_plus/network_info_plus.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import 'preferences_service.dart';
 import 'local_db_service.dart';
@@ -21,17 +23,58 @@ enum SyncStatus {
   failed,
 }
 
+class SyncConflict {
+  final int? queueId;
+  final int? translationId;
+  final String url;
+  final String pid;
+  final String folderName;
+  final String chapterTitle;
+  final String original;
+  final String beforeText;
+  final String serverText;
+  final String mobileText;
+
+  SyncConflict({
+    this.queueId,
+    this.translationId,
+    required this.url,
+    required this.pid,
+    required this.folderName,
+    required this.chapterTitle,
+    required this.original,
+    required this.beforeText,
+    required this.serverText,
+    required this.mobileText,
+  });
+
+  factory SyncConflict.fromJson(Map<String, dynamic> j) => SyncConflict(
+        queueId: (j['queue_id'] as num?)?.toInt(),
+        translationId: (j['id'] as num?)?.toInt(),
+        url: j['url']?.toString() ?? '',
+        pid: j['pid']?.toString() ?? '',
+        folderName: j['folderName']?.toString() ?? '',
+        chapterTitle: j['title']?.toString() ?? '',
+        original: j['original']?.toString() ?? '',
+        beforeText: j['before_text']?.toString() ?? '',
+        serverText: j['server_text']?.toString() ?? '',
+        mobileText: j['mobile_text']?.toString() ?? '',
+      );
+}
+
 class SyncResult {
   final bool success;
   final String message;
   final int updatedTranslations;
   final int updatedActivities;
+  final List<SyncConflict> conflicts;
 
   SyncResult({
     required this.success,
     required this.message,
     this.updatedTranslations = 0,
     this.updatedActivities = 0,
+    this.conflicts = const [],
   });
 }
 
@@ -397,8 +440,8 @@ class SyncService {
             actBatch.rawInsert('''
               INSERT INTO books (
                 folder_name, last_read_timestamp, last_read_pid, last_read_chapter_title,
-                is_completed, is_visible, is_bookmarked, notes, summary
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                is_completed, is_visible, is_bookmarked, notes, summary, watch_updates, new_episodes_count
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
               ON CONFLICT(folder_name) DO UPDATE SET
                 last_read_timestamp = COALESCE(excluded.last_read_timestamp, books.last_read_timestamp),
                 last_read_pid = COALESCE(excluded.last_read_pid, books.last_read_pid),
@@ -407,7 +450,9 @@ class SyncService {
                 is_visible = COALESCE(excluded.is_visible, books.is_visible, 1),
                 is_bookmarked = COALESCE(excluded.is_bookmarked, books.is_bookmarked, 0),
                 notes = COALESCE(excluded.notes, books.notes),
-                summary = COALESCE(excluded.summary, books.summary);
+                summary = COALESCE(excluded.summary, books.summary),
+                watch_updates = COALESCE(excluded.watch_updates, books.watch_updates, 0),
+                new_episodes_count = COALESCE(excluded.new_episodes_count, books.new_episodes_count, 0);
             ''', [
               fName,
               act['last_read_timestamp'],
@@ -418,6 +463,8 @@ class SyncService {
               act['is_bookmarked'] ?? 0,
               act['notes'],
               act['summary'],
+              act['watch_updates'] ?? 0,
+              act['new_episodes_count'] ?? 0,
             ]);
           }
           await actBatch.commit(noResult: true);
@@ -555,7 +602,7 @@ class SyncService {
             : Map<String, dynamic>.from(decoded as Map);
 
         if (type == 'translation_edit') {
-          payload.remove('before_translated');
+          payload['queue_id'] = qId;
           modifiedTrans.add(payload);
         } else if (type == 'activity') {
           payload.remove('change_reasons');
@@ -643,8 +690,20 @@ class SyncService {
       final pushedRulesCount = (pushData['applied_glossary_rules'] as num?)?.toInt() ?? 0;
       final pushedHlCount = (pushData['applied_highlights'] as num?)?.toInt() ?? 0;
       final deletedHlCount = (pushData['deleted_highlights'] as num?)?.toInt() ?? 0;
+      final rawConflicts = (pushData['conflicts'] as List?) ?? [];
+      final conflicts = rawConflicts
+          .whereType<Map>()
+          .map((e) => SyncConflict.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+      final conflictQueueIds = conflicts
+          .map((c) => c.queueId)
+          .whereType<int>()
+          .toSet();
+      final clearedQueueIds = processedQueueIds
+          .where((id) => !conflictQueueIds.contains(id))
+          .toList();
 
-      await LocalDbService.clearPendingChanges(processedQueueIds);
+      await LocalDbService.clearPendingChanges(clearedQueueIds);
       await refreshUnpushedCount();
 
       final resultParts = <String>[];
@@ -655,13 +714,17 @@ class SyncService {
       if (pinnedPayload != null) resultParts.add('상단고정 ${pinnedPayload.length}권 반영');
       if (pushedHlCount > 0) resultParts.add('마킹 추가 $pushedHlCount건');
       if (deletedHlCount > 0) resultParts.add('마킹 해제 $deletedHlCount건');
+      if (conflicts.isNotEmpty) resultParts.add('충돌 감지 ${conflicts.length}건');
       final detailMsg = resultParts.isEmpty ? '서버와 이미 동일함' : resultParts.join(', ');
 
       return SyncResult(
         success: true,
-        message: '모바일 변경사항 업로드 완료! ($detailMsg)',
+        message: conflicts.isNotEmpty
+            ? '부분 업로드 완료 (편집 충돌 ${conflicts.length}건 선택 필요)'
+            : '모바일 변경사항 업로드 완료! ($detailMsg)',
         updatedTranslations: pushedTransCount,
         updatedActivities: pushedActCount,
+        conflicts: conflicts,
       );
     } catch (e) {
       return SyncResult(success: false, message: '업로드 동기화 실패: $e');
@@ -694,6 +757,7 @@ class SyncService {
       message: '${upResult.message} | ${downResult.message}',
       updatedTranslations: upResult.updatedTranslations + downResult.updatedTranslations,
       updatedActivities: upResult.updatedActivities + downResult.updatedActivities,
+      conflicts: upResult.conflicts,
     );
   }
 
@@ -720,6 +784,37 @@ class SyncService {
           )
           .timeout(const Duration(seconds: 5));
       return res.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 연재작 신간 알림 구독 상태를 PC 서버 및 로컬 DB에 반영합니다.
+  static Future<bool> updateBookWatchOnServer(String folderName, bool watchUpdates) async {
+    final serverUrl = PreferencesService.normalizeServerUrl(PreferencesService.serverUrl);
+    final encodedName = Uri.encodeComponent(folderName);
+    try {
+      final res = await http
+          .put(
+            Uri.parse('$serverUrl/api/books/$encodedName/watch'),
+            headers: {
+              'Content-Type': 'application/json',
+              ...PreferencesService.authHeaders,
+            },
+            body: jsonEncode({'watch_updates': watchUpdates}),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode == 200) {
+        final db = await LocalDbService.database;
+        await db.update(
+          'books',
+          {'watch_updates': watchUpdates ? 1 : 0},
+          where: 'folder_name = ?',
+          whereArgs: [folderName],
+        );
+        return true;
+      }
+      return false;
     } catch (_) {
       return false;
     }
@@ -820,5 +915,115 @@ class SyncService {
         'message': '서버 복구 실패 (HTTP ${res.statusCode}): ${res.body}',
       };
     }
+  }
+
+  /// 3-Way Diff 충돌 해소 ('keep_pc', 'keep_mobile', 'custom')
+  static Future<bool> resolveSyncConflict({
+    required SyncConflict conflict,
+    required String resolution,
+    String? customText,
+  }) async {
+    final finalText = resolution == 'keep_pc'
+        ? conflict.serverText
+        : (resolution == 'custom' ? (customText ?? conflict.mobileText) : conflict.mobileText);
+
+    if (resolution != 'keep_pc') {
+      final serverUrl = PreferencesService.normalizeServerUrl(PreferencesService.serverUrl);
+      final payload = {
+        'push_timestamp': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        'modified_translations': [
+          {
+            if (conflict.translationId != null) 'id': conflict.translationId,
+            if (conflict.queueId != null) 'queue_id': conflict.queueId,
+            'url': conflict.url,
+            'pid': conflict.pid,
+            'original': conflict.original,
+            'translated': finalText,
+            'force_overwrite': true,
+            'timestamp': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+            if (conflict.folderName.isNotEmpty) 'folderName': conflict.folderName,
+            if (conflict.chapterTitle.isNotEmpty) 'title': conflict.chapterTitle,
+          }
+        ],
+      };
+      final compressedBytes = GZipEncoder().encode(utf8.encode(jsonEncode(payload)));
+      final res = await http
+          .post(
+            Uri.parse('$serverUrl/api/sync/push'),
+            headers: {
+              'Content-Type': 'application/json',
+              'Content-Encoding': 'gzip',
+              ...PreferencesService.authHeaders,
+            },
+            body: compressedBytes,
+          )
+          .timeout(const Duration(seconds: 20));
+      if (res.statusCode != 200) {
+        return false;
+      }
+    }
+
+    // 로컬 챕터 DB 문단 텍스트 최신화 (오프라인 큐 재적재 없이 직접 반영)
+    await _applyResolvedTextLocally(conflict, finalText);
+    if (conflict.queueId != null) {
+      await LocalDbService.clearPendingChanges([conflict.queueId!]);
+      await refreshUnpushedCount();
+    }
+    return true;
+  }
+
+  static Future<void> _applyResolvedTextLocally(SyncConflict conflict, String finalText) async {
+    try {
+      final db = await LocalDbService.database;
+      final rows = await db.query(
+        'chapters',
+        columns: ['id', 'compressed_content'],
+        where: conflict.url.isNotEmpty ? 'url = ?' : 'book_name = ? AND title = ?',
+        whereArgs: conflict.url.isNotEmpty ? [conflict.url] : [conflict.folderName, conflict.chapterTitle],
+        limit: 1,
+      );
+      if (rows.isEmpty) return;
+      final chapId = rows.first['id'] as int;
+      final bytes = rows.first['compressed_content'] as Uint8List?;
+      if (bytes == null) return;
+      final list = jsonDecode(utf8.decode(const ZLibDecoder().decodeBytes(bytes))) as List<dynamic>;
+      bool changed = false;
+      for (final item in list) {
+        final pidMatch = conflict.pid.isNotEmpty && item['pid']?.toString() == conflict.pid;
+        final idMatch = conflict.translationId != null && item['id'] == conflict.translationId;
+        if (pidMatch || idMatch) {
+          item['translated'] = finalText;
+          changed = true;
+          break;
+        }
+      }
+      if (changed) {
+        final reEncoded = const ZLibEncoder().encode(utf8.encode(jsonEncode(list)));
+        await db.update('chapters', {'compressed_content': reEncoded}, where: 'id = ?', whereArgs: [chapId]);
+      }
+    } catch (_) {}
+  }
+
+  /// PC 서버로부터 EPUB 3.0 전자책을 생성·다운로드하여 앱 문서 폴더(exports/)에 저장합니다.
+  static Future<String> downloadBookEpub(String folderName) async {
+    final serverUrl = PreferencesService.normalizeServerUrl(PreferencesService.serverUrl);
+    final encoded = Uri.encodeComponent(folderName);
+    final uri = Uri.parse('$serverUrl/api/books/$encoded/export/epub');
+    final res = await http
+        .get(uri, headers: PreferencesService.authHeaders)
+        .timeout(const Duration(seconds: 120));
+    if (res.statusCode != 200) {
+      throw Exception('EPUB 생성 실패 (HTTP ${res.statusCode})');
+    }
+    final docsDir = await getApplicationDocumentsDirectory();
+    final exportDir = Directory(p.join(docsDir.path, 'exports'));
+    if (!await exportDir.exists()) {
+      await exportDir.create(recursive: true);
+    }
+    final safeName = folderName.replaceAll(RegExp(r'[\\/:*?"<>|]+'), '_').trim();
+    final outPath = p.join(exportDir.path, '${safeName.isEmpty ? "lanovel_book" : safeName}.epub');
+    final file = File(outPath);
+    await file.writeAsBytes(res.bodyBytes, flush: true);
+    return outPath;
   }
 }

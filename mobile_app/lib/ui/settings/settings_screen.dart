@@ -10,6 +10,7 @@ import '../../services/preferences_service.dart';
 import '../../services/status_dashboard_service.dart';
 import '../../services/sync_service.dart';
 import '../sync/pending_changes_sheet.dart';
+import '../sync/sync_conflict_dialog.dart';
 import '../themes/reader_themes.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -331,6 +332,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
         duration: const Duration(seconds: 4),
       ),
     );
+
+    if (result.conflicts.isNotEmpty && mounted) {
+      final theme = ReaderThemes.getTheme(PreferencesService.theme);
+      await SyncConflictDialog.show(
+        context,
+        result.conflicts,
+        theme,
+        onResolvedAll: () => SyncService.refreshUnpushedCount(),
+      );
+    }
   }
 
   Future<void> _runManualUploadOnly() async {

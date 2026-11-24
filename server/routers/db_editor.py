@@ -2,6 +2,7 @@ import os
 import json
 import re
 import logging
+import threading
 import ahocorasick
 from datetime import datetime
 from typing import List, Optional, Dict, Any, Tuple
@@ -26,6 +27,7 @@ templates = Jinja2Templates(directory=settings.templates_dir)
 
 RULES_FILE_PATH = os.path.join(settings.data_dir, "character_rules.json")
 RULES_META_FILE_PATH = os.path.join(settings.data_dir, "character_rules_meta.json")
+_RULES_IO_LOCK = threading.RLock()
 
 DEFAULT_RULES = {
     "누나가 마 니 선생이라고 느그 좋아하면 안되나?": [
@@ -104,15 +106,28 @@ def load_character_rules() -> Dict[str, List[Dict[str, Any]]]:
 
 
 def save_character_rules(data: Dict[str, List[Dict[str, Any]]]) -> bool:
-    """Save character rules to character_rules.json."""
+    """Save character rules atomically to character_rules.json and sync glossary/hdTrans caches."""
     os.makedirs(settings.data_dir, exist_ok=True)
+    with _RULES_IO_LOCK:
+        try:
+            tmp_path = f"{RULES_FILE_PATH}.tmp.{os.getpid()}"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            os.replace(tmp_path, RULES_FILE_PATH)
+        except Exception as e:
+            logger.error(f"Error saving character rules: {e}")
+            return False
+
     try:
-        with open(RULES_FILE_PATH, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        return True
-    except Exception as e:
-        logger.error(f"Error saving character rules: {e}")
-        return False
+        from server.services.glossary_context_service import (
+            invalidate_cache,
+            sync_hdtrans_names_dict,
+        )
+        invalidate_cache()
+        sync_hdtrans_names_dict(data)
+    except Exception as sync_err:
+        logger.warning(f"Failed to sync glossary/hdTrans cache after rule save: {sync_err}")
+    return True
 
 
 def load_character_rules_meta() -> Dict[str, Any]:

@@ -41,6 +41,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const tomeTocBtn = document.getElementById('tomeTocBtn');
     const tomePinBtn = document.getElementById('tomePinBtn');
     const tomeEditBtn = document.getElementById('tomeEditBtn');
+    const tomeEpubBtn = document.getElementById('tomeEpubBtn');
     let currentTomeBook = null;
 
     // Stats Elements
@@ -76,6 +77,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const isVisibleToggle = document.getElementById('book-is-visible-toggle');
     const isCompletedToggle = document.getElementById('book-is-completed-toggle');
     const isReviewedToggle = document.getElementById('book-is-reviewed-toggle');
+    const watchUpdatesToggle = document.getElementById('book-watch-updates-toggle');
+    const autoEnqueueToggle = document.getElementById('book-auto-enqueue-toggle');
+    const checkBookWatchNowBtn = document.getElementById('check-book-watch-now-btn');
     const completedStatusBadge = document.getElementById('completed-status-badge');
     const reviewedStatusBadge = document.getElementById('reviewed-status-badge');
     const visibleStatusBadge = document.getElementById('visible-status-badge');
@@ -624,6 +628,7 @@ document.addEventListener('DOMContentLoaded', () => {
             <div class="card-top-bar">
                 <div class="badge-group">
                     <span class="status-badge ${badgeClass}">${badgeText}</span>
+                    ${(book.activity?.new_episodes_count > 0) ? `<span class="status-badge font-typewriter" style="background: rgba(16, 185, 129, 0.2); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.45);" title="미번역 신간 ${book.activity.new_episodes_count}화 감지됨">🆕 +${book.activity.new_episodes_count}화</span>` : ''}
                     ${book.is_censored ? `<span class="status-badge censored font-typewriter" title="번역 관리에서 검열 소설로 분류됨">🛡️ 검열</span>` : ''}
                     ${book.is_reviewed ? `<span class="status-badge reviewed font-typewriter" title="원문 및 번역문 수정 잠금 완료">✅ 검수완료</span>` : ''}
                     <span class="chapter-count-badge font-typewriter">VOL.${chapter_count}</span>
@@ -950,6 +955,19 @@ document.addEventListener('DOMContentLoaded', () => {
             };
         }
 
+        if (tomeEpubBtn) {
+            tomeEpubBtn.onclick = () => {
+                const url = `/api/books/${encodeURIComponent(name)}/export/epub`;
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `${name}.epub`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                showToast(`'${name}' EPUB 3.0 내보내기를 시작합니다.`);
+            };
+        }
+
         // Open animation with tactile page flip sound
         if (window.SteampunkSound && typeof window.SteampunkSound.playPageFlip === 'function') {
             window.SteampunkSound.playPageFlip();
@@ -1082,6 +1100,33 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const isVisibleFlag = currentEditingBook.is_visible !== 0 && activity?.is_visible !== 0;
         if (isVisibleToggle) isVisibleToggle.checked = isVisibleFlag;
+        if (watchUpdatesToggle) watchUpdatesToggle.checked = Boolean(activity?.watch_updates === 1 || activity?.watch_updates === true);
+        if (autoEnqueueToggle) autoEnqueueToggle.checked = Boolean(activity?.auto_enqueue === 1 || activity?.auto_enqueue === true);
+        if (checkBookWatchNowBtn) {
+            checkBookWatchNowBtn.onclick = async () => {
+                checkBookWatchNowBtn.disabled = true;
+                checkBookWatchNowBtn.textContent = '확인 중...';
+                try {
+                    const res = await fetch('/api/watcher/check', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ folder_name: name }),
+                    });
+                    const data = await res.json();
+                    if (data.checked) {
+                        showToast(`'${name}' 확인 완료: 신간 ${data.new_episodes_count || 0}화`);
+                        await fetchBooks();
+                    } else {
+                        showToast(`신간 확인 불가: ${data.reason || '개요 URL 없음'}`);
+                    }
+                } catch (e) {
+                    showToast(`신간 확인 실패: ${e.message || e}`);
+                } finally {
+                    checkBookWatchNowBtn.disabled = false;
+                    checkBookWatchNowBtn.textContent = '지금 확인';
+                }
+            };
+        }
 
         updateModalStatusBadges();
 
@@ -1115,6 +1160,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 isCompleted: isCompletedToggle.checked,
                 isReviewed: isReviewedToggle ? isReviewedToggle.checked : false,
                 isVisible: isVisibleToggle ? isVisibleToggle.checked : true,
+                watchUpdates: watchUpdatesToggle ? watchUpdatesToggle.checked : false,
+                autoEnqueue: autoEnqueueToggle ? autoEnqueueToggle.checked : false,
                 summary: currentSummary,
                 sourceUrl: currentSourceUrl,
             };
@@ -1215,6 +1262,25 @@ document.addEventListener('DOMContentLoaded', () => {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ is_reviewed: is_reviewed }),
+                })
+            );
+        }
+
+        const watchUpdates = watchUpdatesToggle ? watchUpdatesToggle.checked : false;
+        const autoEnqueue = autoEnqueueToggle ? autoEnqueueToggle.checked : false;
+        const watchChanged =
+            (watchUpdatesToggle && initialModalState.watchUpdates !== watchUpdates) ||
+            (autoEnqueueToggle && initialModalState.autoEnqueue !== autoEnqueue);
+        if (watchChanged) {
+            updatePromises.push(
+                fetch(`/api/books/${encodeURIComponent(currentEditingBook.name)}/watch`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        watch_updates: watchUpdates,
+                        auto_enqueue: autoEnqueue,
+                        overview_url: summary_source_url || null,
+                    }),
                 })
             );
         }

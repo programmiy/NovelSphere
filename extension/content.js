@@ -355,6 +355,9 @@
         turboAbortedOnLoad = false;
         currentDelayResolver = null;
         currentDelayStart = 0;
+        // 🤖 실시간 디시전 AI 보조 상태 (#1, #4, A-5, B-8, B-9)
+        enableRealtimeDecisions = true;
+        enableSkipNonStoryEpisode = true;
         // 원격 제어 및 관찰 상태
         inflight = 0;
         remoteNextPending = false;
@@ -372,6 +375,7 @@
         onStartTranslation = null;
         onToggleTurboMode = null;
         onExtractEpisodeTitle = null;
+        onRefreshSeparators = null;
         reportIntervalTimer = null;
         constructor() {
           this.startStatusReporting();
@@ -547,6 +551,17 @@
                 return { ok: true, message: "\uD604\uC7AC \uD654 \uC804\uCCB4 \uC7AC\uBC88\uC5ED\uC744 \uC2DC\uC791\uD569\uB2C8\uB2E4." };
               }
               return { ok: false, message: "\uC7AC\uBC88\uC5ED \uBC84\uD2BC\uC744 \uCC3E\uC744 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." };
+            case "refresh_separators": {
+              const reqTitle = String(_params && _params.novel_title || "").trim();
+              if (reqTitle && this.currentNovelTitle && reqTitle !== this.currentNovelTitle) {
+                return { ok: true, message: "\uB2E4\uB978 \uC791\uD488 \uD0ED\uC774\uBBC0\uB85C \uAD6C\uBD84\uC120 \uB3D9\uAE30\uD654\uB97C \uAC74\uB108\uB701\uB2C8\uB2E4." };
+              }
+              if (this.onRefreshSeparators) {
+                void this.onRefreshSeparators(reqTitle || void 0);
+                return { ok: true, message: "\uC0C8 \uAD6C\uBD84\uC120 \uC124\uC815\uC744 \uD604\uC7AC \uD398\uC774\uC9C0\uC5D0 \uBC18\uC601\uD569\uB2C8\uB2E4." };
+              }
+              return { ok: false, message: "\uAD6C\uBD84\uC120 \uAC31\uC2E0 \uD578\uB4E4\uB7EC\uAC00 \uC900\uBE44\uB418\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4." };
+            }
             default:
               return { ok: false, message: `\uC774 \uD0ED\uC5D0\uC11C \uCC98\uB9AC\uD558\uC9C0 \uC54A\uB294 \uBA85\uB839: ${type}` };
           }
@@ -1589,6 +1604,50 @@
   });
 
   // src/core/filters.ts
+  function toCharBoutenMarkup(text) {
+    return Array.from(text).map((ch) => /\s/.test(ch) ? ch : `${ch}(\u30FB)`).join("");
+  }
+  function extractRubyMarkedTextFromHtml(rawHtml) {
+    if (!rawHtml) return "";
+    const withEmphasis = String(rawHtml).replace(
+      /<(em|span)\b[^>]*class=["'][^"']*(?:emphasisDots|emphasis)[^"']*["'][^>]*>([\s\S]*?)<\/\1>/gi,
+      (_full, _tag, inner) => {
+        const plain = inner.replace(/<[^>]*>/g, "").trim();
+        return plain ? toCharBoutenMarkup(plain) : "";
+      }
+    );
+    const withRuby = withEmphasis.replace(
+      /<ruby\b[^>]*>([\s\S]*?)<\/ruby>/gi,
+      (_full, inner) => {
+        const noRp = inner.replace(/<rp\b[^>]*>[\s\S]*?<\/rp>/gi, "");
+        const rtMatches = [...noRp.matchAll(/<rt\b[^>]*>([\s\S]*?)<\/rt>/gi)];
+        const rtText = rtMatches.map((m) => String(m[1] || "").replace(/<[^>]*>/g, "")).join("").trim();
+        const baseText = noRp.replace(/<rt\b[^>]*>[\s\S]*?<\/rt>/gi, "").replace(/<[^>]*>/g, "").trim();
+        if (!baseText && !rtText) return "";
+        if (rtText && EMPHASIS_DOT_ONLY_RE.test(rtText)) {
+          return baseText ? toCharBoutenMarkup(baseText) : "";
+        }
+        if (baseText && rtText) {
+          return `\uFF5C${baseText}\u300A${rtText}\u300B`;
+        }
+        return baseText || rtText;
+      }
+    );
+    return withRuby.replace(/<br\s*\/?>/gi, " ").replace(/<[^>]*>/g, "").trim();
+  }
+  function extractParagraphTextWithRuby(p) {
+    if (!p) return "";
+    const sourceHtml = p.dataset?.lanovelOriginalHtml || p.innerHTML || "";
+    return extractRubyMarkedTextFromHtml(sourceHtml);
+  }
+  function stripRubyPipeSyntax(text) {
+    if (!text || !text.includes("\uFF5C") && !text.includes("\u300A")) {
+      return { withParens: text, baseOnly: text };
+    }
+    const withParens = text.replace(/[|｜]([^《\n]+)《([^》\n]+)》/g, "$1($2)");
+    const baseOnly = text.replace(/[|｜]([^《\n]+)《([^》\n]+)》/g, "$1");
+    return { withParens, baseOnly };
+  }
   function updateBracketDepth(currentDepth, text) {
     if (!text) return currentDepth;
     const opens = (text.match(/[「『（(【《〈〔“]/g) || []).length;
@@ -1751,12 +1810,13 @@
     }
     return pending;
   }
-  var JAPANESE_REGEX, PID_REGEX, SIMPLIFIED_CHINESE_CHARS, CHINESE_INDICATOR_CHARS;
+  var JAPANESE_REGEX, PID_REGEX, EMPHASIS_DOT_ONLY_RE, SIMPLIFIED_CHINESE_CHARS, CHINESE_INDICATOR_CHARS;
   var init_filters = __esm({
     "src/core/filters.ts"() {
       "use strict";
       JAPANESE_REGEX = /[\u3040-\u309f\u30a0-\u30fa\u30fd-\u30ff\u4e00-\u9faf\u3400-\u4dbf]/;
       PID_REGEX = /^[a-zA-Z][a-zA-Z0-9]*$/;
+      EMPHASIS_DOT_ONLY_RE = /^[・·•丶﹅、●○◦◉▲△※.\s]+$/;
       SIMPLIFIED_CHINESE_CHARS = new Set(
         "\u4F24\u4F53\u56FD\u7231\u65F6\u95E8\u5B66\u4E66\u7535\u89C1\u540E\u53D1\u957F\u6C14\u8F66\u5F00\u4E3A\u8FC7\u4E48\u8FD9\u5934\u7ECF\u52A8\u95EE\u5E94\u73B0\u5B9E\u5173\u70B9\u8FDB\u4ECE\u603B\u5C06\u5185\u95F4\u6765\u8BF4\u8BDD\u5BF9\u7ED9\u4F1A\u628A\u6CA1\u8BA9\u6837\u600E\u4E48\u53BB\u91CC\u4E24\u8D77\u5E26\u542C\u8BF4\u53D8\u4EEC\u8FD9\u4E3A\u4E48\u7740\u8BF4\u5BF9\u8BA9\u7ED9\u6837\u600E\u4E24\u5E26\u542C\u53D8\u5934\u7ECF\u52A8\u95EE\u5E94\u5173\u8FDB\u4ECE\u95F4\u957F\u8F66\u95E8\u89C1\u4E66\u7535\u4F24\u53D1\u8FC7\u65F6\u8FD8\u5F00\u5199\u8BDD\u8FB9\u4E1C\u5904\u529E\u5E2E\u5B9D\u5907\u7B14\u4EA7\u573A\u89C6\u8BA4\u673A\u4E1A\u5F20\u8282\u8BED\u867D\u968F\u5C81\u5B59\u635F\u7F29\u9501\u6001\u644A\u8D2A\u6EE9\u575B\u53F9\u6C64\u70EB\u6D9B\u8BA8\u817E\u94C1\u5385\u94DC\u7EDF\u56FE\u6D82\u56E2\u9893\u817F\u6258\u8131\u6D3C\u889C\u7F51\u4F2A\u8FDD\u56F4\u7EAC\u4F1F\u536B\u6E29\u95FB\u7A33\u6DA1\u7A9D\u545C\u575E\u59A9\u96FE\u52A1\u8BEF\u9521\u727A\u88AD\u4E60\u620F\u7EC6\u867E\u5413\u663E\u9669\u7EBF\u5BAA\u53BF\u54CD\u9879\u9500\u6653\u4E9B\u6CC4\u8C22\u950C\u5174\u6C79\u7EE3\u9508\u987B\u865A\u5618\u8BB8\u53D9\u7EEA\u7EED\u8F69\u60AC\u9009\u8BE2\u5BFB\u8BAD\u8BAF\u900A\u538B\u9E26\u9E2D\u54D1\u4E9A\u8BB6\u4E25\u5CA9\u76D0\u538C\u626C\u9633\u517B\u7476\u6447\u5C27\u9065\u7A91\u836F\u7237\u9875\u53F6\u533B\u4EBF\u4E49\u827A\u8BAE\u8BD1\u5F02\u836B\u9634\u94F6\u996E\u9690\u9E70\u5A74\u83B9\u8425\u8367\u8747\u8D62\u9896\u54DF\u62E5\u4F63\u548F\u8E0A\u6D8C\u75C8\u4F18\u72B9\u6CB9\u90AE\u94C0\u6E38\u8BF1\u9C7C\u6E14\u5A31\u4E0E\u5C7F\u5401\u9A6D\u72F1\u8A89\u9884\u6E0A\u5458\u5706\u56ED\u8F95\u8FDC\u6028\u613F\u7EA6\u8DC3\u94A5\u5CB3\u7CA4\u60A6\u9605\u4E91\u5300\u9668\u8FD0\u8574\u915D\u6655\u97F5\u6742\u707E\u8F7D\u6512\u6682\u8D5E\u51FF\u7076\u5219\u62E9\u6CFD\u8D23\u8D3C\u95F8\u624E\u658B\u503A\u6BE1\u6218\u6808\u5360\u7C98\u6DA8\u5E10\u8D26\u80C0\u8D75\u7167\u6298\u54F2\u9488\u4FA6\u73CD\u771F\u8BCA\u9547\u9635\u4E89\u5F81\u6323\u7741\u72F0\u8BC1\u652F\u53EA\u7EC7\u804C\u6267\u7EB8\u6307\u63B7\u5E1C\u8D28\u949F\u7EC8\u79CD\u80BF\u91CD\u5468\u6D32\u663C\u6731\u732A\u8BF8\u8BDB\u70DB\u77A9\u5C5E\u8457\u52A9\u94F8\u7B51\u6293\u62FD\u4E13\u7816\u8F6C\u8D5A\u5E84\u6869\u88C5\u58EE\u72B6\u9525\u8FFD\u51C6\u6D4A\u7EB5\u90B9\u963B\u7EC4\u94BB\u522B\u6CA1\u4E48\u4E3A\u4EC0\u4E48\u600E\u4E48\u5982\u679C\u56E0\u4E3A\u6240\u4EE5\u4F46\u662F\u800C\u4E14\u7136\u540E\u77E5\u9053\u770B\u89C1\u89C9\u5F97"
       );
@@ -2756,6 +2816,114 @@
     }
   });
 
+  // src/core/ruby_renderer.ts
+  function escapeHtml(text) {
+    if (!text) return "";
+    const map = {
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#039;"
+    };
+    return text.replace(/[&<>"']/g, (m) => map[m]);
+  }
+  function splitGroupedBoutenBase(base, dotCount) {
+    const chars = Array.from(base);
+    if (chars.length <= dotCount || /[가-힣]/.test(base) && chars.length <= dotCount + 1) {
+      return { prefix: "", emph: base };
+    }
+    return {
+      prefix: chars.slice(0, chars.length - dotCount).join(""),
+      emph: chars.slice(chars.length - dotCount).join("")
+    };
+  }
+  function isLikelyNonRubyAnglePrefix(base) {
+    if (!base) return true;
+    const clean = base.trim();
+    if (!clean) return true;
+    if (/^(?:【[^【】]+】|\[[^\[\]]+\]|『[^『』]+』)$/.test(clean)) {
+      return clean.length > 32;
+    }
+    if (clean.length > 16) return true;
+    return /(?:에서의|에게서|으로부터|로부터|한테서|까지도|까지는|부터는|이라고|이라는|라며|라고)$/.test(clean);
+  }
+  function renderNovelRubyHtml(text) {
+    if (text === null || text === void 0) return "";
+    const str = String(text);
+    if (!str) return "";
+    if (!/[・·•丶﹅《（(<]/.test(str)) {
+      return escapeHtml(str);
+    }
+    const combinedRegex = /((?:[^\s(（]\s*[（(][・·•丶﹅][）)]\s*)+)|(?:((?:【[^|｜《》【】\r\n]{1,20}】|\[[^|｜《》\[\]\r\n]{1,20}\]|『[^|｜《》『』\r\n]{1,20}』|[가-힣a-zA-Z0-9_\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ・·]{1,20}))([（(][・·•丶﹅]{2,20}[）)]))|(?:[|｜]((?:【[^|｜《》【】\r\n]{1,40}?】?|\[[^|｜《》\[\]\r\n]{1,40}?\]?|『[^|｜《》『』\r\n]{1,40}?』?|「[^|｜《》「」\r\n]{1,40}?」?|[〈＜<][^|｜《》〈〉＜＞<>\r\n]{1,40}?[〉＞>]?|[（(][^|｜《》（）()\r\n]{1,40}?[）)]?|[^|｜《》\[\]【】「」『』()\r\n]{1,40}?))[ \t]*《([^《》\r\n]+)》)|(?:((?:【[^|｜《》【】\r\n]{1,30}】|\[[^|｜《》\[\]\r\n]{1,30}\]|『[^|｜《》『』\r\n]{1,30}』|(?:[가-힣]{1,10}의[ \t]+)?[가-힣a-zA-Z0-9_\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ]+(?:[・·][가-힣a-zA-Z0-9_\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ]+)*))《([^《》\r\n]+)》)|(?:((?:【[\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ\u3040-\u309F\u30A0-\u30FFー・]{1,20}】|『[\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ\u3040-\u309F\u30A0-\u30FFー・]{1,20}』|[\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ]{1,10}(?:[の・][\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ]{1,10})*))([（(])([\u3040-\u309F\u30A0-\u30FFー・]{1,24})([）)]))|(?:<ruby[^>]*>\s*(?:<rb[^>]*>)?([^<]+?)(?:<\/rb>)?\s*(?:<rp[^>]*>[^<]*<\/rp>\s*)?<rt[^>]*>([^<]+?)<\/rt>\s*(?:<rp[^>]*>[^<]*<\/rp>\s*)?<\/ruby>)/gi;
+    const boutenCharRegex = /([^\s(（])\s*([（(][・·•丶﹅][）)])(\s*)/g;
+    let result = "";
+    let lastIndex = 0;
+    let match;
+    while ((match = combinedRegex.exec(str)) !== null) {
+      if (match.index > lastIndex) {
+        result += escapeHtml(str.substring(lastIndex, match.index));
+      }
+      if (match[1]) {
+        const boutenBlock = match[1];
+        let bMatch;
+        boutenCharRegex.lastIndex = 0;
+        while ((bMatch = boutenCharRegex.exec(boutenBlock)) !== null) {
+          const char = bMatch[1];
+          const parenDot = bMatch[2];
+          const trailingSpace = bMatch[3] || "";
+          result += `<span class="novel-bouten">${escapeHtml(char)}<rp>${escapeHtml(parenDot)}</rp></span>${escapeHtml(trailingSpace)}`;
+        }
+      } else if (match[2] && match[3]) {
+        const dotCount = Array.from(match[3]).length - 2;
+        const { prefix, emph } = splitGroupedBoutenBase(match[2], dotCount);
+        result += `${escapeHtml(prefix)}<span class="novel-bouten">${escapeHtml(emph)}<rp>${escapeHtml(match[3])}</rp></span>`;
+      } else if (match[4] && match[5]) {
+        const base = match[4].trim();
+        const rt = match[5].trim();
+        if (BOUTEN_PURE_RE.test(match[5])) {
+          result += `<span class="novel-bouten"><rp>\uFF5C</rp>${escapeHtml(base)}<rp>\u300A${escapeHtml(rt)}\u300B</rp></span>`;
+        } else {
+          result += `<ruby class="novel-ruby"><rp>\uFF5C</rp>${escapeHtml(base)}<rp>\u300A</rp><rt>${escapeHtml(rt)}</rt><rp>\u300B</rp></ruby>`;
+        }
+      } else if (match[6] && match[7]) {
+        if (BOUTEN_PURE_RE.test(match[7])) {
+          result += `<span class="novel-bouten">${escapeHtml(match[6])}<rp>\u300A${escapeHtml(match[7])}\u300B</rp></span>`;
+        } else if (isLikelyNonRubyAnglePrefix(match[6])) {
+          result += escapeHtml(match[0]);
+        } else {
+          result += `<ruby class="novel-ruby">${escapeHtml(match[6])}<rp>\u300A</rp><rt>${escapeHtml(match[7])}</rt><rp>\u300B</rp></ruby>`;
+        }
+      } else if (match[8] && match[10]) {
+        if (!/[\u4E00-\u9FFF\u3400-\u4DBF々ヶヵ]/.test(match[8]) || !/[\u3040-\u309F\u30A0-\u30FF]/.test(match[10])) {
+          result += escapeHtml(match[0]);
+        } else {
+          result += `<ruby class="novel-ruby">${escapeHtml(match[8])}<rp>${escapeHtml(match[9])}</rp><rt>${escapeHtml(match[10])}</rt><rp>${escapeHtml(match[11])}</rp></ruby>`;
+        }
+      } else if (match[12] && match[13]) {
+        const base = match[12].trim();
+        const rt = match[13].trim();
+        if (BOUTEN_PURE_RE.test(match[13])) {
+          result += `<span class="novel-bouten"><rp>\uFF5C</rp>${escapeHtml(base)}<rp>\u300A${escapeHtml(rt)}\u300B</rp></span>`;
+        } else {
+          result += `<ruby class="novel-ruby"><rp>\uFF5C</rp>${escapeHtml(base)}<rp>\u300A</rp><rt>${escapeHtml(rt)}</rt><rp>\u300B</rp></ruby>`;
+        }
+      }
+      lastIndex = combinedRegex.lastIndex;
+    }
+    if (lastIndex < str.length) {
+      result += escapeHtml(str.substring(lastIndex));
+    }
+    return result;
+  }
+  var BOUTEN_PURE_RE;
+  var init_ruby_renderer = __esm({
+    "src/core/ruby_renderer.ts"() {
+      "use strict";
+      BOUTEN_PURE_RE = /^\s*[・·•丶﹅][・·•丶﹅\s]*$/;
+    }
+  });
+
   // src/core/dom_applier.ts
   function getCleanUrl() {
     return window.location.href.split("#")[0].trim();
@@ -2777,7 +2945,7 @@
             p.dataset.lanovelOriginalHtml = p.innerHTML;
             p.dataset.lanovelOriginalStyle = p.getAttribute("style") || "";
           }
-          p.innerHTML = translatedText;
+          p.innerHTML = renderNovelRubyHtml(translatedText);
           p.classList.add("lanovel-applied-text");
           const appliedStyle = { color: "#E2E8F0", fontFamily: "TwoCon" };
           Object.assign(p.style, appliedStyle);
@@ -3046,6 +3214,7 @@
       init_api_client();
       init_state();
       init_filters();
+      init_ruby_renderer();
       init_sidebar();
       pillElement = null;
       currentHoverPid = null;
@@ -3259,7 +3428,7 @@
       targetPids.push(pid);
       state.manualExcludedPids.add(pid);
       state.userDeletedTranslationPids.add(pid);
-      const rawText = p.innerHTML.replace(/<br\s*\/?>/gi, " ").replace(/<[^>]*>/g, "").trim();
+      const rawText = extractParagraphTextWithRuby(p);
       const cached = state.translationCache.get(pid);
       const originalText = cached && cached.original || rawText;
       if (originalText) {
@@ -3377,7 +3546,7 @@
       const pid = p.id;
       state.manualExcludedPids.delete(pid);
       state.userDeletedTranslationPids.delete(pid);
-      const rawText = p.innerHTML.replace(/<br\s*\/?>/gi, " ").replace(/<[^>]*>/g, "").trim();
+      const rawText = extractParagraphTextWithRuby(p);
       if (rawText) {
         const cleanedText = rawText.replace(/([あアいイうウえエおオ])\1{2,}/g, "$1\u30FC");
         state.exclusionSet.delete(cleanedText);
@@ -4499,17 +4668,6 @@
   });
 
   // src/ui/sidebar.ts
-  function escapeHtml(text) {
-    if (!text) return "";
-    const map = {
-      "&": "&amp;",
-      "<": "&lt;",
-      ">": "&gt;",
-      '"': "&quot;",
-      "'": "&#039;"
-    };
-    return text.replace(/[&<>"']/g, (m) => map[m]);
-  }
   function logToSidebar(message, level = "log") {
     const consoleEl = document.getElementById("sidebar-log-console");
     if (!consoleEl) return;
@@ -4562,6 +4720,7 @@
       <h3>\u{1F5FE} \uBC88\uC5ED \uC6CC\uD06C\uC2A4\uD398\uC774\uC2A4</h3>
       <div class="sidebar-controls">
         <button id="sidebar-quick-jump-toggle-btn" title="\uBBF8\uBC88\uC5ED \uD68C\uCC28 \uBAA9\uB85D(\uD035 \uC810\uD504 \uC11C\uB78D) \uB744\uC6B0\uAE30/\uB2EB\uAE30">\u26A1</button>
+        <button id="sidebar-handoff-btn" title="\uBAA8\uBC14\uC77C\uB85C \uD604\uC7AC \uC77D\uB294 \uC704\uCE58 \uBCF4\uB0B4\uAE30">\u{1F4F1}</button>
         <button id="sidebar-excluded-list-btn" title="\uC81C\uC678\uB41C \uB2E8\uB77D \uD655\uC778 \uBC0F \uBCF5\uC6D0">\u{1F6E1}\uFE0F</button>
         <button id="separator-settings-btn" title="\uC18C\uC124\uBCC4 \uAD6C\uBD84\uC120 \uC124\uC815">\u2699\uFE0F</button>
         <button id="stop-translation-btn" title="\uBC88\uC5ED \uC911\uC9C0" style="display:none;">\u23F9\uFE0F</button>
@@ -4626,6 +4785,16 @@
         </label>
       </div>
     </div>
+    <div id="sidebar-decision-bar" class="sidebar-decision-bar">
+      <label class="decision-opt-label" title="\uC2E4\uC2DC\uAC04 \uAD6C\uBD84\uC120 \uAC10\uC9C0(#1), \uC7A1\uBB38\uB2E8 \uC81C\uC678(B-9), \uBC88\uC5ED \uC9C1\uD6C4 \uC624\uC5ED\uAC10\uC0AC(#4)\xB7\uC0BD\uD654/\uB8E8\uBE44(A-5)\uB97C \uD65C\uC131\uD654\uD569\uB2C8\uB2E4">
+        <input type="checkbox" id="sidebar-realtime-decisions-toggle" checked>
+        <span>\u{1F916} AI \uC2E4\uC2DC\uAC04 \uBCF4\uC870</span>
+      </label>
+      <label class="decision-opt-label" id="sidebar-skip-nonstory-wrap" title="\uD734\uC7AC \uACF5\uC9C0\xB7\uB2E8\uD589\uBCF8 \uD64D\uBCF4\xB7Q&A \uC804\uC6A9 \uD68C\uCC28\uB97C \uBC88\uC5ED RPD \uC18C\uBAA8 \uC5C6\uC774 \uC0AC\uC804 \uC2A4\uD0B5(B-8)">
+        <input type="checkbox" id="sidebar-skip-nonstory-toggle" checked>
+        <span>\u23ED\uFE0F \uACF5\uC9C0 \uD654 \uC2A4\uD0B5</span>
+      </label>
+    </div>
     <div id="sidebar-apply-banner" class="sidebar-apply-banner">
       <div class="apply-status-info">
         <span id="apply-status-dot" class="status-dot"></span>
@@ -4679,6 +4848,46 @@
     document.getElementById("banner-quick-jump-btn")?.addEventListener("click", () => {
       toggleQuickJumpFromSidebar();
     });
+    document.getElementById("sidebar-handoff-btn")?.addEventListener("click", async () => {
+      try {
+        const cleanUrl = window.location.href.split("#")[0];
+        const bookTitle = document.getElementById("current-novel-title-display")?.textContent?.trim() || "";
+        const chapTitle = document.title || "";
+        let visiblePid = "";
+        const rows = document.querySelectorAll("tr[data-pid]");
+        for (const pEl of document.querySelectorAll('[id^="L"], [id^="p"], [data-pid]')) {
+          const pidAttr = pEl.getAttribute("data-pid") || pEl.id || "";
+          if (!/^[pLl]\d+$/.test(pidAttr)) continue;
+          const rect = pEl.getBoundingClientRect();
+          if (rect.bottom >= 0 && rect.top <= window.innerHeight * 0.65) {
+            visiblePid = pidAttr;
+            break;
+          }
+        }
+        if (!visiblePid && rows.length > 0) {
+          visiblePid = rows[0].getAttribute("data-pid") || "";
+        }
+        const res = await serverFetch("/api/remote/handoff", {
+          method: "POST",
+          body: {
+            book_name: bookTitle === "\uC18C\uC124 \uAC10\uC9C0 \uC911..." ? "" : bookTitle,
+            chapter_url: cleanUrl,
+            chapter_title: chapTitle,
+            pid: visiblePid,
+            device_name: "PC Chrome",
+            source: "extension",
+            open_on_pc: false
+          }
+        });
+        if (res.ok) {
+          logToSidebar(`\u{1F4F1} \uBAA8\uBC14\uC77C\uB85C \uC774\uC5B4\uC77D\uAE30 \uC704\uCE58\uB97C \uC804\uC1A1\uD588\uC2B5\uB2C8\uB2E4 (${visiblePid || "\uC0C1\uB2E8"})`);
+        } else {
+          logToSidebar(`\u26A0\uFE0F \uD578\uB4DC\uC624\uD504 \uC804\uC1A1 \uC2E4\uD328 (HTTP ${res.status})`, "log-error");
+        }
+      } catch (e) {
+        logToSidebar(`\u26A0\uFE0F \uD578\uB4DC\uC624\uD504 \uC804\uC1A1 \uC624\uB958: ${e?.message || e}`, "log-error");
+      }
+    });
     bindSeparatorPanelEvents();
     const editTitleBtn = document.getElementById("edit-novel-title-btn");
     const titleDisplay = document.getElementById("current-novel-title-display");
@@ -4699,6 +4908,49 @@
         cycleTurboCutoff();
       });
     }
+    const realtimeToggle = document.getElementById("sidebar-realtime-decisions-toggle");
+    const skipNonStoryToggle = document.getElementById("sidebar-skip-nonstory-toggle");
+    const skipWrap = document.getElementById("sidebar-skip-nonstory-wrap");
+    const syncDecisionToggleUi = () => {
+      if (realtimeToggle) realtimeToggle.checked = state.enableRealtimeDecisions;
+      if (skipNonStoryToggle) {
+        skipNonStoryToggle.checked = state.enableSkipNonStoryEpisode;
+        skipNonStoryToggle.disabled = !state.enableRealtimeDecisions;
+      }
+      if (skipWrap) skipWrap.classList.toggle("is-disabled", !state.enableRealtimeDecisions);
+    };
+    try {
+      chrome.storage.local.get(
+        ["lanovel_realtime_decisions", "lanovel_skip_nonstory_episode"],
+        (res) => {
+          if (typeof res?.lanovel_realtime_decisions === "boolean") {
+            state.enableRealtimeDecisions = res.lanovel_realtime_decisions;
+          }
+          if (typeof res?.lanovel_skip_nonstory_episode === "boolean") {
+            state.enableSkipNonStoryEpisode = res.lanovel_skip_nonstory_episode;
+          }
+          syncDecisionToggleUi();
+        }
+      );
+    } catch (_) {
+    }
+    syncDecisionToggleUi();
+    realtimeToggle?.addEventListener("change", (e) => {
+      state.enableRealtimeDecisions = !!e.target.checked;
+      syncDecisionToggleUi();
+      try {
+        chrome.storage.local.set({ lanovel_realtime_decisions: state.enableRealtimeDecisions });
+      } catch (_) {
+      }
+    });
+    skipNonStoryToggle?.addEventListener("change", (e) => {
+      state.enableSkipNonStoryEpisode = !!e.target.checked;
+      syncDecisionToggleUi();
+      try {
+        chrome.storage.local.set({ lanovel_skip_nonstory_episode: state.enableSkipNonStoryEpisode });
+      } catch (_) {
+      }
+    });
   }
   function updateEmptyState() {
     const tableBody = document.getElementById("translation-table-body");
@@ -4825,6 +5077,19 @@
       translatedCell.addEventListener("input", () => {
         saveBtn.disabled = false;
       });
+      translatedCell.addEventListener("focus", () => {
+        if (translatedCell.querySelector("ruby.novel-ruby, span.novel-bouten")) {
+          translatedCell.textContent = translatedCell.textContent || "";
+        }
+      });
+      translatedCell.addEventListener("blur", () => {
+        if (translatedCell.getAttribute("contenteditable") === "true") {
+          const raw = translatedCell.textContent || "";
+          if (raw.includes("\u30FB") || raw.includes("\u300A") || raw.includes("<ruby") || raw.includes("<RUBY")) {
+            translatedCell.innerHTML = renderNovelRubyHtml(raw);
+          }
+        }
+      });
       saveBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         const newTranslatedText = translatedCell.textContent || "";
@@ -4891,12 +5156,12 @@
     const existingRow = tableBody.querySelector(`tr[data-pid="${pid}"]`);
     const isReviewTarget = state.reviewTargetPids && state.reviewTargetPids.has(pid);
     const reviewBadgeHtml = isReviewTarget ? `<span class="review-badge">\u26A1\uC7AC\uAC80\uC218</span>` : "";
-    const displayTranslation = isAutoDeleted ? "" : escapeHtml(t.translated || "");
+    const displayTranslation = isAutoDeleted ? "" : renderNovelRubyHtml(t.translated || "");
     if (existingRow) {
       if (isReviewTarget) existingRow.classList.add("review-target-row");
       const oriCell = existingRow.querySelector(".original-text");
-      if (oriCell && isReviewTarget && !oriCell.querySelector(".review-badge")) {
-        oriCell.innerHTML = `${reviewBadgeHtml}${escapeHtml(t.original)}`;
+      if (oriCell) {
+        oriCell.innerHTML = `${isReviewTarget ? reviewBadgeHtml : ""}${renderNovelRubyHtml(t.original)}`;
       }
       const transCell = existingRow.querySelector(".translated-text");
       if (transCell) {
@@ -4913,7 +5178,7 @@
     row.dataset.pid = pid;
     if (isReviewTarget) row.classList.add("review-target-row");
     row.innerHTML = `
-    <td class="original-text">${reviewBadgeHtml}${escapeHtml(t.original)}</td>
+    <td class="original-text">${reviewBadgeHtml}${renderNovelRubyHtml(t.original)}</td>
     <td class="translated-text" contenteditable="true">${displayTranslation}</td>
     <td>
       <div class="action-btns">
@@ -4942,7 +5207,7 @@
         row.dataset.userDeleted = "true";
       }
       row.innerHTML = `
-      <td class="original-text">${reviewBadgeHtml}${escapeHtml(item.text)}</td>
+      <td class="original-text">${reviewBadgeHtml}${renderNovelRubyHtml(item.text)}</td>
       <td class="translated-text"${isExcluded ? ' style="color:#ef4444;"' : ""}>${isExcluded ? "\u{1F6AB} [\uBC88\uC5ED \uC81C\uC678\uB428]" : "\u23F3 \uBC88\uC5ED \uC911..."}</td>
       <td>
         <div class="action-btns">
@@ -4970,8 +5235,8 @@
         if (isReviewTarget) row.classList.add("review-target-row");
         const isExcluded = state.manualExcludedPids.has(item.id) || state.exclusionSet.has(item.original);
         row.innerHTML = `
-        <td class="original-text">${reviewBadgeHtml}${escapeHtml(item.original)}</td>
-        <td class="translated-text" contenteditable="true">${escapeHtml(item.translated)}</td>
+        <td class="original-text">${reviewBadgeHtml}${renderNovelRubyHtml(item.original)}</td>
+        <td class="translated-text" contenteditable="true">${renderNovelRubyHtml(item.translated)}</td>
         <td>
           <div class="action-btns">
             <button class="save-btn" disabled title="\uC218\uC815\uD55C \uBC88\uC5ED \uC800\uC7A5">\uC800\uC7A5</button>
@@ -4985,7 +5250,7 @@
       } else {
         const cell = row.querySelector(".translated-text");
         if (cell) {
-          cell.textContent = item.translated;
+          cell.innerHTML = renderNovelRubyHtml(item.translated);
           cell.setAttribute("contenteditable", "true");
           cell.style.color = "";
         }
@@ -5085,12 +5350,14 @@
     "src/ui/sidebar.ts"() {
       "use strict";
       init_state();
+      init_api_client();
       init_turbo();
       init_filters();
       init_row_actions();
       init_review_panel();
       init_separator_panel();
       init_toc_quick_jump();
+      init_ruby_renderer();
     }
   });
 
@@ -5180,6 +5447,33 @@
         window.location.href = link.href;
       } else {
         reportNovelFinished("\uB9C8\uC9C0\uB9C9 \uD654");
+      }
+    }, delay);
+    return true;
+  }
+  function onNonStoryEpisodeSkipped(reason) {
+    if (!session) return false;
+    if (skipScheduled || reportedEnd) return true;
+    skipScheduled = true;
+    decided = true;
+    const scraper = getScraper();
+    const delay = 1500 + Math.floor(Math.random() * 1500);
+    logToSidebar(`[\uBAA9\uB85D] \uBE44\uBCF8\uBB38 \uACF5\uC9C0 \uD68C\uCC28 \uC2A4\uD0B5 (${reason}). \uB2E4\uC74C \uD654\uB85C \uAC74\uB108\uB701\uB2C8\uB2E4.`);
+    setTimeout(async () => {
+      if (state.isTranslationCancelled) {
+        skipScheduled = false;
+        return;
+      }
+      let link = scraper.findNextEpisodeLink();
+      if (!link) {
+        await new Promise((r) => setTimeout(r, 300));
+        link = scraper.findNextEpisodeLink();
+      }
+      if (link && link.href) {
+        showLanovelHud("\uBAA9\uB85D: \uACF5\uC9C0 \uD68C\uCC28 \uAC74\uB108\uB6F0\uAE30", "\u23ED\uFE0F", 1500);
+        window.location.href = link.href;
+      } else {
+        reportNovelFinished("\uB9C8\uC9C0\uB9C9 \uD654 (\uACF5\uC9C0 \uC2A4\uD0B5 \uD6C4 \uC885\uB8CC)");
       }
     }, delay);
     return true;
@@ -5358,11 +5652,26 @@
       const stored = await chrome.storage.local.get([
         "lanovel_turbo_mode",
         "lanovel_turbo_cutoff",
-        "lanovel_turbo_target"
+        "lanovel_turbo_target",
+        "lanovel_realtime_decisions",
+        "lanovel_skip_nonstory_episode"
       ]);
       state.isTurboMode = !!stored.lanovel_turbo_mode;
       state.turboCutoffHour = stored.lanovel_turbo_cutoff || null;
       state.turboTargetTimestamp = stored.lanovel_turbo_target || 0;
+      if (typeof stored.lanovel_realtime_decisions === "boolean") {
+        state.enableRealtimeDecisions = stored.lanovel_realtime_decisions;
+      }
+      if (typeof stored.lanovel_skip_nonstory_episode === "boolean") {
+        state.enableSkipNonStoryEpisode = stored.lanovel_skip_nonstory_episode;
+      }
+      const rtToggle = document.getElementById("sidebar-realtime-decisions-toggle");
+      const skipToggle = document.getElementById("sidebar-skip-nonstory-toggle");
+      if (rtToggle) rtToggle.checked = state.enableRealtimeDecisions;
+      if (skipToggle) {
+        skipToggle.checked = state.enableSkipNonStoryEpisode;
+        skipToggle.disabled = !state.enableRealtimeDecisions;
+      }
       if (state.isTurboMode) {
         if (!state.turboTargetTimestamp || Date.now() >= state.turboTargetTimestamp) {
           state.turboAbortedOnLoad = true;
@@ -5501,12 +5810,47 @@
     })();
     return state.translationsLoadedPromise;
   }
+  function isExcludedByOriginalText(cleanedText) {
+    if (!cleanedText) return false;
+    if (state.exclusionSet.has(cleanedText)) return true;
+    if (cleanedText.includes("\uFF5C") || cleanedText.includes("\u300A")) {
+      const stripped = stripRubyPipeSyntax(cleanedText);
+      if (state.exclusionSet.has(stripped.withParens) || state.exclusionSet.has(stripped.baseOnly)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  function captureLightweightDomSnapshot() {
+    if (typeof document === "undefined") return { html: null, hasRubyOrImages: false };
+    const container = document.querySelector(
+      ".p-novel__body, #novel_honbun, .widget-episodeBody, #episode_content, #honbun, #novelBoby, #novelBody, .novel-body, .p-novel-episode__text, article, main, .content"
+    );
+    if (!container) return { html: null, hasRubyOrImages: false };
+    const clone = container.cloneNode(true);
+    clone.querySelectorAll("p[id]").forEach((pEl) => {
+      const origEl = document.getElementById(pEl.id);
+      if (origEl?.dataset?.lanovelOriginalHtml) {
+        pEl.innerHTML = origEl.dataset.lanovelOriginalHtml;
+      }
+    });
+    const hasRuby = !!clone.querySelector("ruby");
+    const hasImages = !!clone.querySelector("img");
+    if (!hasRuby && !hasImages) {
+      return { html: null, hasRubyOrImages: false };
+    }
+    const serialized = clone.outerHTML;
+    return {
+      html: serialized.length <= 35e4 ? serialized : null,
+      hasRubyOrImages: true
+    };
+  }
   function hasUntranslatedParagraphs() {
     const allParagraphs = getTargetParagraphs();
     const validParagraphs = [];
     allParagraphs.forEach((p) => {
       if (!p || p.id === "tagCount" || /^(la|lp)\d+$/i.test(p.id)) return;
-      const text = p.innerHTML.replace(/<br\s*\/?>/gi, " ").replace(/<[^>]*>/g, "").trim();
+      const text = extractParagraphTextWithRuby(p);
       if (text) {
         validParagraphs.push({ element: p, text, pid: p.id });
       }
@@ -5535,7 +5879,7 @@
       if (cached && cached.translated && cached.translated.trim()) {
         continue;
       }
-      if (state.exclusionSet.has(cleanedText)) continue;
+      if (isExcludedByOriginalText(cleanedText)) continue;
       if (isTranslatableText(cleanedText, inBracket)) {
         return true;
       }
@@ -5610,20 +5954,131 @@
         state.manualExcludedPids.clear();
         await ensureTranslationsLoaded();
       }
+      if (state.currentNovelTitle) {
+        try {
+          const latestSepConfig = await loadNovelSeparators(state.currentNovelTitle);
+          state.separatorConfig = latestSepConfig;
+          state.activeSeparators = latestSepConfig.effectiveSeparators;
+        } catch (_) {
+        }
+      }
       const prepScraper = getScraper();
       if (prepScraper.prepareContent) {
         prepScraper.prepareContent();
       }
+      const domSnap = captureLightweightDomSnapshot();
       const allParagraphs = getTargetParagraphs();
       const validParagraphs = [];
       allParagraphs.forEach((p) => {
         if (!p || p.id === "tagCount" || /^(la|lp)\d+$/i.test(p.id)) return;
-        const text = p.innerHTML.replace(/<br\s*\/?>/gi, " ").replace(/<[^>]*>/g, "").trim();
+        const text = extractParagraphTextWithRuby(p);
         if (text) {
           validParagraphs.push({ element: p, text, pid: p.id });
         }
       });
-      const sepAnalysis = analyzeSeparatorSections(validParagraphs, state.activeSeparators);
+      let sepAnalysis = analyzeSeparatorSections(validParagraphs, state.activeSeparators);
+      const hasPendingToTranslate = validParagraphs.some((item) => {
+        if (sepAnalysis.prefacePids.has(item.pid) || sepAnalysis.afterwordPids.has(item.pid) || sepAnalysis.separatorPids.has(item.pid)) {
+          return false;
+        }
+        const cleaned = item.text.replace(/([あアいイうウえエおオ])\1{2,}/g, "$1\u30FC");
+        const cached = state.translationCache.get(item.pid);
+        if (cached && cached.translated && cached.translated.trim()) return false;
+        if (isExcludedByOriginalText(cleaned)) return false;
+        return isTranslatableText(cleaned, false);
+      });
+      const realtimeExcludedPids = /* @__PURE__ */ new Set();
+      if (!isRetranslation && state.enableRealtimeDecisions && hasPendingToTranslate) {
+        try {
+          const preUrl = getCleanUrl();
+          const epTitleForPre = prepScraper.extractEpisodeTitle() || document.title || "";
+          const preController = new AbortController();
+          const preTimer = setTimeout(() => preController.abort(), 14e3);
+          const preResp = await serverFetch("http://127.0.0.1:8001/api/decisions/realtime/precheck", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: preController.signal,
+            body: JSON.stringify({
+              url: preUrl,
+              novel_title: state.currentNovelTitle || "",
+              episode_title: epTitleForPre,
+              paragraphs: validParagraphs.map((v) => ({ pid: v.pid, text: v.text })),
+              has_saved_separators: (state.separatorConfig?.customSeparators?.length || 0) > 0,
+              top_sep_matched: Boolean(sepAnalysis.topSeparator),
+              bottom_sep_matched: Boolean(sepAnalysis.bottomSeparator),
+              enable_separator_detect: true,
+              enable_skip_non_story: !!state.enableSkipNonStoryEpisode,
+              enable_inline_noise_filter: true
+            })
+          });
+          clearTimeout(preTimer);
+          if (preResp.ok) {
+            const pre = await preResp.json();
+            if (pre.skip_episode) {
+              const pct = Math.round((pre.skip_confidence || 0) * 100);
+              logToSidebar(
+                `\u23ED\uFE0F [AI \uC0AC\uC804 \uD310\uBCC4 B-8] ${pre.skip_reason || "\uBE44\uBCF8\uBB38 \uACF5\uC9C0 \uD68C\uCC28"} (${pct}%) \u2192 500 RPD \uC0AC\uC6A9 \uC5C6\uC774 \uAC74\uB108\uB701\uB2C8\uB2E4.`
+              );
+              showLanovelHud("\uBE44\uBCF8\uBB38 \uACF5\uC9C0 \uD68C\uCC28 \uAC10\uC9C0 \u2014 \uBC88\uC5ED \uC2A4\uD0B5 (500 RPD \uBCF4\uD638)", "\u23ED\uFE0F", 2800);
+              if (onNonStoryEpisodeSkipped(pre.skip_reason || "\uACF5\uC9C0/\uD64D\uBCF4 \uD68C\uCC28")) {
+                return;
+              }
+              if (state.isTurboMode) {
+                const nextLink = prepScraper.findNextEpisodeLink();
+                if (nextLink && nextLink.href) {
+                  sessionStorage.setItem("lanovel_auto_translate_next", "1");
+                  setTimeout(() => {
+                    if (!state.isTranslationCancelled) {
+                      window.location.href = nextLink.href;
+                    }
+                  }, 1600);
+                } else {
+                  logToSidebar("\uB2E4\uC74C \uD398\uC774\uC9C0 \uBC84\uD2BC\uC744 \uCC3E\uC744 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4. (\uACF5\uC9C0 \uC2A4\uD0B5 \uD6C4 \uC5F0\uC18D \uBC88\uC5ED \uC885\uB8CC)");
+                  reportNovelFinished("\uB9C8\uC9C0\uB9C9 \uD654 (\uACF5\uC9C0 \uC2A4\uD0B5)");
+                }
+              }
+              return;
+            }
+            if (Array.isArray(pre.detected_separators) && pre.detected_separators.length > 0) {
+              const newlyAdded = [];
+              for (const s of pre.detected_separators) {
+                if (s && !state.activeSeparators.includes(s)) {
+                  state.activeSeparators.push(s);
+                  newlyAdded.push(s);
+                }
+              }
+              if (newlyAdded.length > 0) {
+                if (state.separatorConfig) {
+                  state.separatorConfig.customSeparators = [
+                    ...state.separatorConfig.customSeparators || [],
+                    ...newlyAdded.filter((s) => !state.separatorConfig.customSeparators.includes(s))
+                  ];
+                  state.separatorConfig.effectiveSeparators = [...state.activeSeparators];
+                }
+                sepAnalysis = analyzeSeparatorSections(validParagraphs, state.activeSeparators);
+                logToSidebar(`\u{1F6E1}\uFE0F [AI \uAD6C\uBD84\uC120 \uAC10\uC9C0 #1] \uC0C8 \uAD6C\uBD84\uC120 \uC790\uB3D9 \uC800\uC7A5\xB7\uC801\uC6A9: ${newlyAdded.join(", ")}`);
+              }
+            }
+            if (Array.isArray(pre.preface_pids)) {
+              pre.preface_pids.forEach((pid) => sepAnalysis.prefacePids.add(String(pid)));
+            }
+            if (Array.isArray(pre.afterword_pids)) {
+              pre.afterword_pids.forEach((pid) => sepAnalysis.afterwordPids.add(String(pid)));
+            }
+            if (Array.isArray(pre.separator_pids)) {
+              pre.separator_pids.forEach((pid) => sepAnalysis.separatorPids.add(String(pid)));
+            }
+            if (Array.isArray(pre.excluded_pids) && pre.excluded_pids.length > 0) {
+              pre.excluded_pids.forEach((pid) => realtimeExcludedPids.add(String(pid)));
+              logToSidebar(
+                `\u{1F9F9} [AI \uC7A1\uBB38\uB2E8 \uC81C\uC678 B-9] \uACF5\uC9C0\xB7\uD64D\uBCF4\xB7\uB9C1\uD06C ${pre.excluded_pids.length}\uAC1C \uBB38\uB2E8\uC744 \uBC88\uC5ED\uC5D0\uC11C \uC81C\uC678\uD569\uB2C8\uB2E4.`
+              );
+            }
+          }
+        } catch (preErr) {
+          console.warn("[LANOVEL] \uC2E4\uC2DC\uAC04 AI \uC0AC\uC804 \uAC80\uC218 \uC2E4\uD328(\uC77C\uBC18 \uBC88\uC5ED\uC73C\uB85C \uC989\uC2DC \uD3F4\uBC31):", preErr);
+        }
+      }
       if (sepAnalysis.topSeparator) {
         logToSidebar(
           `[\uC0C1\uB2E8 \uAD6C\uBD84\uC120 \uAC10\uC9C0] '${sepAnalysis.topSeparator.sep}' \uC774\uC804 \uC7A1\uAE00 ${sepAnalysis.prefacePids.size}\uAC1C \uBB38\uB2E8(\uAD6C\uBD84\uC120 \uD3EC\uD568)\uC744 \uBC88\uC5ED\uC5D0\uC11C \uC790\uB3D9 \uC81C\uC678\uD569\uB2C8\uB2E4.`
@@ -5642,6 +6097,7 @@
         if (sepAnalysis.prefacePids.has(item.pid)) return;
         if (sepAnalysis.afterwordPids.has(item.pid)) return;
         if (sepAnalysis.separatorPids.has(item.pid)) return;
+        if (realtimeExcludedPids.has(item.pid)) return;
         const cleanedText = item.text.replace(/([あアいイうウえエおオ])\1{2,}/g, "$1\u30FC");
         const wasInBracket = bracketDepth > 0;
         bracketDepth = updateBracketDepth(bracketDepth, cleanedText);
@@ -5659,7 +6115,7 @@
         if (cached && cached.translated && cached.translated.trim()) {
           return;
         }
-        if (state.exclusionSet.has(cleanedText)) return;
+        if (isExcludedByOriginalText(cleanedText)) return;
         if (cleanedText && isTranslatableText(cleanedText, inBracket)) {
           if (isPureMathOrPunctuation(cleanedText)) {
             instantPunctuationItems.push({ id: item.pid, original: cleanedText, translated: cleanedText });
@@ -6146,13 +6602,32 @@
       sortSidebar(allParagraphs.map((p) => p.id));
       logToSidebar("\uBAA8\uB4E0 \uBC88\uC5ED \uC791\uC5C5\uC774 \uC644\uB8CC\uB418\uC5C8\uC2B5\uB2C8\uB2E4.");
       if (!state.isTranslationCancelled) {
+        const currentUrl = getCleanUrl();
+        const scraper = getScraper();
+        const episodeTitle = scraper.extractEpisodeTitle() || document.title || "";
+        if (!isRetranslation && !state.isReviewSession && state.enableRealtimeDecisions && textsToTranslate.length > 0) {
+          try {
+            void serverFetch("http://127.0.0.1:8001/api/decisions/realtime/postcheck", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                url: currentUrl,
+                folder_name: state.currentNovelTitle || "",
+                episode_title: episodeTitle,
+                dom_body_html: domSnap.html,
+                has_ruby_or_images: domSnap.hasRubyOrImages,
+                enable_semantic_audit: true,
+                enable_web_ruby_illustration: true
+              })
+            }).catch(() => {
+            });
+          } catch (_) {
+          }
+        }
         if (state.isReviewSession || window.location.hash.includes("lanovel_review") || state.reviewTargetPids && state.reviewTargetPids.size > 0) {
           logToSidebar("\u{1F514} [\uC54C\uB9BC \uC13C\uD130 \uAC80\uC218 \uBAA8\uB4DC] \uC7AC\uBC88\uC5ED \uAC80\uC218 \uD68C\uCC28\uC774\uBBC0\uB85C \uB2E4\uC74C \uD398\uC774\uC9C0 \uC790\uB3D9 \uB118\uAE30\uAE30\uAC00 \uBE44\uD65C\uC131\uD654\uB418\uC5C8\uC2B5\uB2C8\uB2E4.");
           return;
         }
-        const currentUrl = getCleanUrl();
-        const scraper = getScraper();
-        const episodeTitle = scraper.extractEpisodeTitle() || document.title || "";
         const batchStats = await updateAndGetBatchCount(
           currentUrl,
           logToSidebar,
@@ -6693,9 +7168,88 @@
       }
       await initTocPageFeatures(scraper);
       handleParagraphJumpFromHash();
+      state.onRefreshSeparators = async () => {
+        await syncLiveSeparatorsFromServer(true);
+      };
     } catch (error) {
       console.error("[LANOVEL] \uD655\uC7A5 \uD504\uB85C\uADF8\uB7A8 \uCD08\uAE30\uD654 \uC624\uB958:", error);
     }
+  }
+  var lastLiveSepSyncAt = 0;
+  var isSyncingLiveSeparators = false;
+  async function syncLiveSeparatorsFromServer(forceRefresh = false) {
+    if (isSyncingLiveSeparators || !state.currentNovelTitle) return;
+    const now = Date.now();
+    if (!forceRefresh && now - lastLiveSepSyncAt < 3e3) return;
+    isSyncingLiveSeparators = true;
+    lastLiveSepSyncAt = now;
+    try {
+      const latestConfig = await loadNovelSeparators(state.currentNovelTitle);
+      const prevKey = JSON.stringify(state.activeSeparators || []);
+      const nextKey = JSON.stringify(latestConfig.effectiveSeparators || []);
+      if (!forceRefresh && prevKey === nextKey) return;
+      state.separatorConfig = latestConfig;
+      state.activeSeparators = latestConfig.effectiveSeparators;
+      renderSeparatorSettingsPanel();
+      const cleanUrl = getCleanUrl();
+      const [freshTrans, freshExcl] = await Promise.all([
+        fetchTranslationsForUrl(cleanUrl),
+        fetchExclusionsForUrl(cleanUrl)
+      ]);
+      if (freshExcl) {
+        state.exclusionSet = new Set(freshExcl);
+      }
+      if (freshTrans && Array.isArray(freshTrans)) {
+        state.translationsLoadedPromise = Promise.resolve(freshTrans);
+        state.translationCache.clear();
+        const activePidSet = /* @__PURE__ */ new Set();
+        freshTrans.forEach((t) => {
+          if (t.pid && t.translated && t.translated.trim()) {
+            state.translationCache.set(String(t.pid), t);
+            activePidSet.add(String(t.pid));
+          }
+        });
+        document.querySelectorAll("p.lanovel-applied-text[id]").forEach((pTag) => {
+          if (!activePidSet.has(pTag.id)) {
+            state.userDeletedTranslationPids.add(pTag.id);
+            if (pTag.dataset.lanovelOriginalHtml) {
+              pTag.innerHTML = pTag.dataset.lanovelOriginalHtml;
+            }
+            pTag.classList.remove("lanovel-applied-text");
+            if (pTag.dataset.lanovelOriginalStyle) {
+              pTag.setAttribute("style", pTag.dataset.lanovelOriginalStyle);
+            } else {
+              pTag.removeAttribute("style");
+            }
+          }
+        });
+        document.querySelectorAll("#translation-table-body tr[data-pid]").forEach((row) => {
+          const rpid = row.dataset.pid || "";
+          if (rpid && !activePidSet.has(rpid)) {
+            row.remove();
+          }
+        });
+        populateSidebar(freshTrans);
+        await checkAndExcludeSeparatorTranslations(freshTrans);
+        updateApplyButtonUI(state.isPageApplied);
+        if (state.isPageApplied && freshTrans.length > 0) {
+          applyTranslationsToPage(freshTrans, false);
+        }
+      }
+      logToSidebar(
+        `\u{1F6E1}\uFE0F [\uAD6C\uBD84\uC120 \uC790\uB3D9 \uBC18\uC601] '${state.currentNovelTitle}' \uCD5C\uC2E0 \uAD6C\uBD84\uC120(${state.activeSeparators.length}\uAC1C)\uC744 \uC0C8\uB85C\uACE0\uCE68 \uC5C6\uC774 \uC989\uC2DC \uB3D9\uAE30\uD654\uD588\uC2B5\uB2C8\uB2E4.`
+      );
+    } catch (_) {
+    } finally {
+      isSyncingLiveSeparators = false;
+    }
+  }
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && state.inflight === 0 && state.currentNovelTitle) {
+        void syncLiveSeparatorsFromServer(false);
+      }
+    });
   }
   chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
     if (request && request.action === "remoteCommand") {

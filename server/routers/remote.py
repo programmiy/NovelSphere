@@ -82,6 +82,16 @@ class AckRequest(BaseModel):
     message: str = ""
 
 
+class HandoffRequest(BaseModel):
+    book_name: str = ""
+    chapter_url: str = ""
+    chapter_title: str = ""
+    pid: str = ""
+    device_name: str = "PC"
+    source: str = "pc"
+    open_on_pc: bool = False
+
+
 # ----------------------------- 앱용 -----------------------------
 @router.post("/command")
 async def send_command(req: CommandRequest, _: None = Depends(require_token)):
@@ -101,6 +111,52 @@ async def send_command(req: CommandRequest, _: None = Depends(require_token)):
     delivered_ws = await _push_pending_to_ws()
     return {"ok": True, "command": cmd.to_dict(), "delivered_via_ws": delivered_ws,
             "extension_online": hub.is_extension_online()}
+
+
+@router.post("/handoff")
+async def post_reading_handoff(req: HandoffRequest, _: None = Depends(require_token)):
+    """PC ↔ 모바일 간 실시간 독서 위치(회차·문단 PID) 핸드오프 브로드캐스트."""
+    handoff = hub.set_handoff(
+        book_name=req.book_name,
+        chapter_url=req.chapter_url,
+        chapter_title=req.chapter_title,
+        pid=req.pid,
+        device_name=req.device_name,
+        source=req.source,
+    )
+
+    delivered_ws = False
+    if req.open_on_pc and handoff["chapter_url"].startswith(("http://", "https://")):
+        target_url = f"{handoff['chapter_url']}#{handoff['pid']}" if handoff["pid"] else handoff["chapter_url"]
+        hub.enqueue("goto", {"url": target_url, "from_handoff": True})
+        delivered_ws = await _push_pending_to_ws()
+
+    if not req.open_on_pc:
+        try:
+            from server.notifications import record_notification
+            title_label = handoff["book_name"] or handoff["chapter_title"] or "독서 위치"
+            ep_label = handoff["chapter_title"] or handoff["chapter_url"]
+            pid_suffix = f" ({handoff['pid']})" if handoff["pid"] else ""
+            record_notification(
+                title=f"📱 이어읽기 도착: {title_label}",
+                message=f"{ep_label}{pid_suffix} — {handoff['device_name']}에서 보냄",
+                event_type="reading_handoff",
+                book_title=handoff["book_name"] or None,
+                chapter_title=handoff["chapter_title"] or None,
+                click_url=f"/viewer?url={handoff['chapter_url']}" if handoff["chapter_url"] else "/",
+                priority="default",
+                extra={"handoff": handoff},
+            )
+        except Exception as ne:
+            logger.warning(f"[remote] 핸드오프 SSE 알림 전송 실패: {ne}")
+
+    return {"ok": True, "handoff": handoff, "delivered_via_ws": delivered_ws}
+
+
+@router.get("/handoff")
+async def get_reading_handoff(_: None = Depends(require_token)):
+    """최근 30분 이내 수신된 독서 핸드오프 위치를 조회합니다."""
+    return {"handoff": hub.get_handoff()}
 
 
 @router.get("/status")
@@ -265,14 +321,35 @@ async def _push_pending_to_ws() -> bool:
     return sent_any
 
 
+_ws_loop: Optional[asyncio.AbstractEventLoop] = None
+
+
+def broadcast_remote_command_if_online(cmd_type: str, params: Optional[Dict[str, Any]] = None) -> bool:
+    """연결된 확장이 온라인/WebSocket 상태일 때만 동기 명령을 즉시 푸시합니다."""
+    if not (hub.ws_clients or hub.is_extension_online()):
+        return False
+    try:
+        hub.enqueue(cmd_type, params or {})
+    except ValueError:
+        return False
+    if _ws_loop and _ws_loop.is_running() and hub.ws_clients:
+        try:
+            asyncio.run_coroutine_threadsafe(_push_pending_to_ws(), _ws_loop)
+        except Exception:
+            pass
+    return True
+
+
 @router.websocket("/ws")
 async def extension_ws(ws: WebSocket):
+    global _ws_loop
     host = ws.client.host if ws.client else ""
     origin = ws.headers.get("origin", "")
     # 확장은 항상 PC 안에서만 접속한다. 외부 기기는 /command·/status 만 사용.
     if host not in LOOPBACK_HOSTS or not (not origin or origin.startswith("chrome-extension://")):
         await ws.close(code=4403)
         return
+    _ws_loop = asyncio.get_running_loop()
     await ws.accept()
     hub.ws_clients.add(ws)
     hub.touch("ws")

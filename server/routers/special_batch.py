@@ -268,7 +268,9 @@ def approve_staged_item(req: ApproveRequest, db: Session = Depends(get_db)):
     if existing_trans:
         existing_trans.translated = final_text
         existing_trans.original = item.original_text
-        existing_trans.timestamp = now
+        if not existing_trans.timestamp:
+            existing_trans.timestamp = now
+        existing_trans.updated_at = now
         # 기존 번역의 folderName이 없거나 'Unknown'인 경우에만 상속받고, 이미 정상 폴더명이 있으면 보존
         if not existing_trans.folderName or existing_trans.folderName.strip() in ("", "Unknown"):
             existing_trans.folderName = resolved_folder
@@ -281,6 +283,7 @@ def approve_staged_item(req: ApproveRequest, db: Session = Depends(get_db)):
             original=item.original_text,
             translated=final_text,
             timestamp=now,
+            updated_at=now,
             folderName=resolved_folder,
             title=item.chapter_title or f"제 {item.chapter_index}화",
         )
@@ -394,7 +397,9 @@ def batch_approve_staged(req: BatchApproveRequest, db: Session = Depends(get_db)
             t = trans_map[key]
             t.translated = t_text
             t.original = item.original_text
-            t.timestamp = now
+            if not t.timestamp:
+                t.timestamp = now
+            t.updated_at = now
             if not t.folderName or t.folderName.strip() in ("", "Unknown"):
                 t.folderName = resolved_folder
         else:
@@ -404,6 +409,7 @@ def batch_approve_staged(req: BatchApproveRequest, db: Session = Depends(get_db)
                 original=item.original_text,
                 translated=t_text,
                 timestamp=now,
+                updated_at=now,
                 folderName=resolved_folder,
                 title=item.chapter_title or f"제 {item.chapter_index}화",
             )

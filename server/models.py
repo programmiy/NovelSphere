@@ -26,6 +26,7 @@ class Translation(Base):
         Index('ix_title', 'title'),
         Index('ix_folder_title', 'folderName', 'title'),
         Index('ix_folder_url', 'folderName', 'url'),
+        Index('ix_translations_timestamp', 'timestamp'),
         Index('ix_translations_updated_at', 'updated_at'),
     )
 
@@ -78,9 +79,31 @@ class BookActivity(Base):
     notes = Column(Text)
     summary = Column(Text)
     summary_source_url = Column(Text)
+    watch_updates = Column(Integer, default=0)
+    auto_enqueue = Column(Integer, default=0)
+    overview_url = Column(Text, nullable=True)
+    last_checked_at = Column(Integer, nullable=True)
+    remote_episode_count = Column(Integer, nullable=True)
+    new_episodes_count = Column(Integer, default=0)
 
     __table_args__ = (
         Index('ix_book_activity_is_visible', 'is_visible'),
+    )
+
+
+class ReadingLog(Base):
+    __tablename__ = 'reading_logs'
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    date = Column(Text, nullable=False)
+    read_seconds = Column(Integer, default=0)
+    pages_count = Column(Integer, default=0)
+    book_title = Column(Text, nullable=False, default='')
+    chapter_title = Column(Text, nullable=True)
+    created_at = Column(Integer, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint('date', 'book_title', name='uq_reading_logs_date_book'),
+        Index('ix_reading_logs_date', 'date'),
     )
 
 class AppliedUrl(Base):

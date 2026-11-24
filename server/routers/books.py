@@ -1,3 +1,4 @@
+import asyncio
 import sqlite3
 import os
 import json
@@ -7,7 +8,7 @@ import logging
 import time
 from datetime import datetime
 from fastapi import APIRouter, HTTPException, BackgroundTasks
-from fastapi.responses import JSONResponse, HTMLResponse
+from fastapi.responses import JSONResponse, HTMLResponse, Response
 from pydantic import BaseModel
 from typing import List, Optional
 from urllib.parse import unquote
@@ -71,6 +72,16 @@ class TocUrlUpdate(BaseModel):
 
 class CheckUrlsRequest(BaseModel):
     urls: List[str]
+
+
+class BookWatchUpdate(BaseModel):
+    watch_updates: bool
+    auto_enqueue: Optional[bool] = None
+    overview_url: Optional[str] = None
+
+
+class WatcherCheckRequest(BaseModel):
+    folder_name: Optional[str] = None
 
 from server.services.book_service import get_all_folders, update_book_toc_order
 from server.services.reviewed_service import reviewed_service
@@ -457,6 +468,47 @@ async def export_book_as_html(folder_name: str):
     }
     return HTMLResponse(content=html_content, headers=headers)
 
+
+@router.get(
+    "/api/books/{folder_name}/export/epub",
+    tags=["Books"],
+    summary="책을 표준 EPUB 3.0으로 내보내기",
+    description="루비/방점, 본문 인라인 삽화, 표지를 통합한 EPUB 3.0 전자책 파일을 생성하여 반환합니다."
+)
+async def export_book_as_epub(
+    folder_name: str,
+    start_ep: Optional[int] = None,
+    end_ep: Optional[int] = None,
+    include_illustrations: bool = True,
+    include_original: bool = False,
+):
+    from urllib.parse import quote
+    from server.services.epub_builder_service import build_epub_bytes
+
+    decoded_folder_name = unquote(folder_name)
+    try:
+        epub_bytes, filename = await asyncio.to_thread(
+            build_epub_bytes,
+            decoded_folder_name,
+            start_ep=start_ep,
+            end_ep=end_ep,
+            include_illustrations=include_illustrations,
+            include_original=include_original,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"EPUB 생성 중 오류: {e}")
+
+    ascii_fallback = "".join(c for c in filename if ord(c) < 128 and (c.isalnum() or c in (' ', '_', '-', '.'))).strip()
+    if not ascii_fallback or not ascii_fallback.lower().endswith(".epub"):
+        ascii_fallback = "lanovel_book.epub"
+    encoded_name = quote(filename)
+    headers = {
+        "Content-Disposition": f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded_name}"
+    }
+    return Response(content=epub_bytes, media_type="application/epub+zip", headers=headers)
+
 @router.put(
     "/api/books/{folder_name}/tags",
     tags=["Books"],
@@ -510,10 +562,20 @@ def update_book_activity(folder_name: str, req: BookActivityUpdate):
         is_visible_int = 1
 
     cursor.execute("""
-        INSERT OR REPLACE INTO book_activity (
+        INSERT INTO book_activity (
             folderName, last_read_timestamp, last_read_pid, last_read_chapter_title, 
             is_completed, is_visible, is_bookmarked, notes, summary, summary_source_url
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(folderName) DO UPDATE SET
+            last_read_timestamp = excluded.last_read_timestamp,
+            last_read_pid = excluded.last_read_pid,
+            last_read_chapter_title = excluded.last_read_chapter_title,
+            is_completed = excluded.is_completed,
+            is_visible = excluded.is_visible,
+            is_bookmarked = excluded.is_bookmarked,
+            notes = excluded.notes,
+            summary = excluded.summary,
+            summary_source_url = excluded.summary_source_url
     """, (
         decoded_folder_name, 
         activity.get('last_read_timestamp'), 
@@ -879,3 +941,89 @@ def update_chapter_review_status(req: ChapterReviewUpdate):
         all_book_urls=all_book_urls
     )
     return res
+
+
+@router.put(
+    "/api/books/{folder_name}/watch",
+    tags=["Books"],
+    summary="연재작 신간 알림 구독 설정",
+    description="작품의 연재 신간 자동 감지 및 자동 큐 등록 여부를 설정합니다."
+)
+def update_book_watch_setting(folder_name: str, req: BookWatchUpdate):
+    from server.services.update_watcher_service import infer_overview_url_for_book
+    from server.platforms import normalize_overview_url
+
+    decoded_folder_name = unquote(folder_name)
+    conn = get_sqlite_conn(as_dict=True)
+    cursor = conn.cursor()
+    try:
+        resolved_overview = (req.overview_url or "").strip()
+        if resolved_overview:
+            info = normalize_overview_url(resolved_overview)
+            if not info:
+                raise HTTPException(status_code=400, detail="지원되는 소설 개요 페이지 URL이 아닙니다.")
+            resolved_overview = info.overview_url
+        else:
+            resolved_overview = infer_overview_url_for_book(conn, decoded_folder_name) or ""
+
+        cursor.execute(
+            "SELECT auto_enqueue, overview_url FROM book_activity WHERE folderName = ?",
+            (decoded_folder_name,),
+        )
+        existing = cursor.fetchone() or {}
+        auto_enq_int = (
+            (1 if req.auto_enqueue else 0)
+            if req.auto_enqueue is not None
+            else int(existing.get("auto_enqueue") or 0)
+        )
+        final_overview = resolved_overview or existing.get("overview_url") or None
+        watch_int = 1 if req.watch_updates else 0
+
+        cursor.execute(
+            """
+            INSERT INTO book_activity (folderName, watch_updates, auto_enqueue, overview_url)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(folderName) DO UPDATE SET
+                watch_updates = excluded.watch_updates,
+                auto_enqueue = excluded.auto_enqueue,
+                overview_url = COALESCE(excluded.overview_url, book_activity.overview_url)
+            """,
+            (decoded_folder_name, watch_int, auto_enq_int, final_overview),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    return {
+        "success": True,
+        "folder_name": decoded_folder_name,
+        "watch_updates": req.watch_updates,
+        "auto_enqueue": bool(auto_enq_int),
+        "overview_url": final_overview,
+    }
+
+
+@router.post(
+    "/api/watcher/check",
+    tags=["Books"],
+    summary="구독 연재작 신간 즉시 확인",
+    description="지정 작품 또는 구독 중인 전체 작품의 원격 목차를 대조해 신규 회차를 감지합니다."
+)
+async def run_watcher_check(req: Optional[WatcherCheckRequest] = None):
+    import asyncio
+    from server.services.update_watcher_service import check_all_watched_books, check_book_updates
+
+    if req and req.folder_name:
+        return await asyncio.to_thread(check_book_updates, req.folder_name)
+    return await asyncio.to_thread(check_all_watched_books)
+
+
+@router.get(
+    "/api/watcher/status",
+    tags=["Books"],
+    summary="연재작 신간 워처 현황 조회"
+)
+def get_watcher_status():
+    from server.services.update_watcher_service import get_watcher_status_list
+    items = get_watcher_status_list()
+    return {"items": items, "count": len(items)}

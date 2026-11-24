@@ -11,6 +11,8 @@ class Book {
   final bool isBookmarked;
   final bool isPinned;
   final bool isCensored;
+  final bool watchUpdates;
+  final int newEpisodesCount;
   final String? notes;
   final String? summary;
   final List<String> tags;
@@ -26,6 +28,8 @@ class Book {
     this.isBookmarked = false,
     this.isPinned = false,
     this.isCensored = false,
+    this.watchUpdates = false,
+    this.newEpisodesCount = 0,
     this.notes,
     this.summary,
     this.tags = const [],
@@ -88,6 +92,8 @@ class Book {
       isBookmarked: parseBool(map['is_bookmarked'], false),
       isPinned: parseBool(map['is_pinned'], false),
       isCensored: parseBool(map['is_censored'], false),
+      watchUpdates: parseBool(map['watch_updates'], false),
+      newEpisodesCount: parseInt(map['new_episodes_count'], 0),
       notes: map['notes']?.toString(),
       summary: map['summary']?.toString(),
       tags: parsedTags,
@@ -106,6 +112,8 @@ class Book {
       'is_bookmarked': isBookmarked ? 1 : 0,
       'is_pinned': isPinned ? 1 : 0,
       'is_censored': isCensored ? 1 : 0,
+      'watch_updates': watchUpdates ? 1 : 0,
+      'new_episodes_count': newEpisodesCount,
       'notes': notes,
       'summary': summary,
       'tags': jsonEncode(tags),
@@ -123,6 +131,8 @@ class Book {
     bool? isBookmarked,
     bool? isPinned,
     bool? isCensored,
+    bool? watchUpdates,
+    int? newEpisodesCount,
     String? notes,
     String? summary,
     List<String>? tags,
@@ -138,6 +148,8 @@ class Book {
       isBookmarked: isBookmarked ?? this.isBookmarked,
       isPinned: isPinned ?? this.isPinned,
       isCensored: isCensored ?? this.isCensored,
+      watchUpdates: watchUpdates ?? this.watchUpdates,
+      newEpisodesCount: newEpisodesCount ?? this.newEpisodesCount,
       notes: notes ?? this.notes,
       summary: summary ?? this.summary,
       tags: tags ?? this.tags,

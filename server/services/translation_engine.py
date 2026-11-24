@@ -1,7 +1,7 @@
 import json
 import logging
 import re
-from typing import Optional, List, Any, Tuple
+from typing import Optional, List, Any, Tuple, Dict
 import requests
 from pydantic import BaseModel
 
@@ -59,8 +59,11 @@ TRANSLATION_SYSTEM_INSTRUCTION = {
             "     * さすがに -> '아무리 그래도', '역시나'\n"
             "     * まぁ / まあ -> '뭐', '글쎄'\n"
             "     * ……っ -> '……!', '……읏', '……'\n"
-            "4. STYLE & PUNCTUATION:\n"
+            "4. STYLE, PUNCTUATION & RUBY SYNTAX SEPARATION:\n"
             "   - Preserve original quotation marks (「...」, 『...』) and punctuation marks (……, 〜, !?).\n"
+            "   - STRICTLY distinguish ruby annotations from ordinary parenthetical remarks:\n"
+            "     * Ruby marked as `｜base《reading》`: keep ruby syntax `｜Korean_word《Korean_reading_or_meaning》` (or if it is purely trivial kanji reading furigana redundant in Korean, translate naturally).\n"
+            "     * Ordinary parentheses `(...)` / `（...）`: translate as normal Korean parentheses `(...)`; NEVER convert them into `《》` ruby notation.\n"
             "   - Maintain light novel storytelling tone (natural Korean web novel dialogue and narration).\n"
             "5. PLAIN TEXT ONLY (NO HTML / MARKUP HALLUCINATION):\n"
             "   - Output plain Korean prose ONLY inside the 'translated' field.\n"
@@ -444,9 +447,28 @@ def parse_translation_response(raw_text: str) -> dict:
     raise json.JSONDecodeError("JSON 파싱 및 복구에 모두 실패했습니다.", text, 0)
 
 
-def _build_translation_prompt(items: List[Any]) -> str:
-    """번역 대상 JSON 데이터를 생성합니다. 프롬프트 내 명시적 지침 및 이전 컨텍스트 격리를 지시합니다."""
-    api_input_json = json.dumps([{"id": getattr(item, 'id', item.get('id') if isinstance(item, dict) else str(item)), "text": getattr(item, 'text', item.get('text') if isinstance(item, dict) else '')} for item in items], ensure_ascii=False)
+def _build_translation_prompt(
+    items: List[Any],
+    glossary_entries: Optional[List[Dict[str, str]]] = None,
+) -> str:
+    """번역 대상 JSON 데이터를 생성합니다. 프롬프트 내 명시적 지침·이전 컨텍스트 격리·작품별 용어집을 주입합니다."""
+    api_input_json = json.dumps(
+        [
+            {
+                "id": getattr(item, 'id', item.get('id') if isinstance(item, dict) else str(item)),
+                "text": getattr(item, 'text', item.get('text') if isinstance(item, dict) else ''),
+            }
+            for item in items
+        ],
+        ensure_ascii=False,
+    )
+    glossary_section = ""
+    if glossary_entries:
+        from server.services.glossary_context_service import format_glossary_prompt_block
+        block = format_glossary_prompt_block(glossary_entries)
+        if block:
+            glossary_section = f"\n{block}\n"
+
     return (
         "Translate the following JSON array from Japanese to Korean.\n"
         "MANDATORY REQUIREMENTS:\n"
@@ -454,7 +476,8 @@ def _build_translation_prompt(items: List[Any]) -> str:
         "2. Do NOT echo or copy the original Japanese text into 'translated'.\n"
         "3. Do NOT repeat or carry over translations or text from preceding items.\n"
         "4. Output plain Korean text ONLY — NEVER wrap or annotate text with HTML/XML tags (e.g., <span>, <s>, <b>, <p>) or strikethrough drafts.\n"
-        "5. Return ONLY a valid JSON array of objects with 'id' and 'translated':\n\n"
+        "5. Return ONLY a valid JSON array of objects with 'id' and 'translated':\n"
+        f"{glossary_section}\n"
         f"{api_input_json}"
     )
 

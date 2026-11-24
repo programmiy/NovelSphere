@@ -26,10 +26,13 @@ _ACTIVE_TEMP_PACKS: Dict[str, str] = {}
 
 class LocalChangeItem(BaseModel):
     id: Optional[int] = None
+    queue_id: Optional[int] = None
     url: Optional[str] = None
     pid: Optional[str] = None
     original: Optional[str] = None
     translated: str
+    before_translated: Optional[str] = None
+    force_overwrite: bool = False
     timestamp: int
     title: Optional[str] = None
     folderName: Optional[str] = None
@@ -134,7 +137,9 @@ def _build_mobile_optimized_db(temp_db_path: str):
             notes TEXT,
             summary TEXT,
             tags TEXT,
-            is_censored INTEGER DEFAULT 0
+            is_censored INTEGER DEFAULT 0,
+            watch_updates INTEGER DEFAULT 0,
+            new_episodes_count INTEGER DEFAULT 0
         );
         CREATE INDEX ix_books_pinned ON books(is_pinned);
         CREATE INDEX ix_books_visible ON books(is_visible);
@@ -160,11 +165,12 @@ def _build_mobile_optimized_db(temp_db_path: str):
             date TEXT NOT NULL,
             read_seconds INTEGER DEFAULT 0,
             pages_count INTEGER DEFAULT 0,
-            book_title TEXT,
+            book_title TEXT NOT NULL DEFAULT '',
             chapter_title TEXT,
             created_at INTEGER
         );
         CREATE INDEX ix_reading_logs_date ON reading_logs(date);
+        CREATE UNIQUE INDEX uq_reading_logs_date_book ON reading_logs(date, book_title);
 
         -- 오프라인 일괄 찾아바꾸기 (용어 사전) 규칙 테이블
         CREATE TABLE local_glossary (
@@ -257,10 +263,12 @@ def _build_mobile_optimized_db(temp_db_path: str):
             act.get('summary'),
             json.dumps(tag_list, ensure_ascii=False),
             1 if f in censored_set else 0,
+            int(act.get('watch_updates') or 0),
+            int(act.get('new_episodes_count') or 0),
         ))
 
     dst_cursor.executemany("""
-        INSERT INTO books VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+        INSERT INTO books VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     """, book_rows)
 
     # 3. 챕터별 문장 추출 및 Zlib BLOB 압축 패킹
@@ -761,60 +769,83 @@ async def push_changes_to_pc(request: Request, db: Session = Depends(get_db)):
     cursor = conn.cursor()
     updated_trans_count = 0
     updated_act_count = 0
+    conflicts: List[Dict[str, Any]] = []
+    now_ts = int(time.time())
 
     try:
-        # 1. 모바일에서 편집한 번역문 Upsert (검수완료 챕터 보호)
+        # 1. 모바일에서 편집한 번역문 Upsert (검수완료 챕터 보호 + 3-Way Diff 충돌 감지)
         from server.services.reviewed_service import reviewed_service
         if payload.modified_translations:
             for item in payload.modified_translations:
-                chk_url = item.url
-                chk_folder = item.folderName
-                if not chk_url and item.id:
-                    cursor.execute("SELECT url, folderName FROM translations WHERE id = ?", (item.id,))
-                    row = cursor.fetchone()
-                    if row:
-                        chk_url, chk_folder = row['url'] if isinstance(row, dict) else row[0], row['folderName'] if isinstance(row, dict) else row[1]
-                elif chk_url and not chk_folder:
-                    cursor.execute("SELECT folderName FROM translations WHERE url = ? LIMIT 1", (chk_url,))
-                    row = cursor.fetchone()
-                    if row:
-                        chk_folder = row['folderName'] if isinstance(row, dict) else row[0]
+                row_data = None
+                if item.id:
+                    cursor.execute(
+                        "SELECT id, url, pid, original, translated, folderName, title FROM translations WHERE id = ?",
+                        (item.id,),
+                    )
+                    row_data = cursor.fetchone()
+                if not row_data and item.url and item.pid:
+                    cursor.execute(
+                        "SELECT id, url, pid, original, translated, folderName, title FROM translations WHERE url = ? AND pid = ?",
+                        (item.url, item.pid),
+                    )
+                    row_data = cursor.fetchone()
+
+                if not row_data:
+                    continue
+
+                if isinstance(row_data, dict):
+                    row_id = row_data["id"]
+                    chk_url = row_data["url"]
+                    row_pid = row_data["pid"]
+                    row_orig = row_data["original"]
+                    server_text = row_data["translated"] or ""
+                    chk_folder = row_data["folderName"]
+                    row_title = row_data["title"]
+                else:
+                    row_id, chk_url, row_pid, row_orig, raw_trans, chk_folder, row_title = row_data
+                    server_text = raw_trans or ""
+
+                chk_url = chk_url or item.url
+                chk_folder = chk_folder or item.folderName
 
                 if chk_url and (reviewed_service.is_chapter_reviewed(chk_url, chk_folder) or (chk_folder and reviewed_service.is_book_reviewed(chk_folder))):
                     logger.info(f"[Push Sync] Skip locked/reviewed chapter or book translation: {chk_url} ({chk_folder})")
                     continue
 
-                if item.id:
-                    cursor.execute("""
-                        UPDATE translations 
-                        SET translated = ?, timestamp = ? 
-                        WHERE id = ?
-                    """, (item.translated, item.timestamp, item.id))
-                    if cursor.rowcount > 0:
-                        updated_trans_count += 1
-                        if chk_url and item.pid:
-                            try:
-                                cursor.execute("""
-                                    UPDATE sentence_highlights
-                                    SET is_resolved = 1, updated_at = ?
-                                    WHERE url = ? AND pid = ? AND is_resolved = 0
-                                """, (int(time.time()), chk_url, item.pid))
-                            except Exception:
-                                pass
-                elif item.url and item.pid:
-                    cursor.execute("""
-                        UPDATE translations 
-                        SET translated = ?, timestamp = ? 
-                        WHERE url = ? AND pid = ?
-                    """, (item.translated, item.timestamp, item.url, item.pid))
-                    if cursor.rowcount > 0:
-                        updated_trans_count += 1
+                # 3-Way Diff 충돌 검사: 모바일이 편집 시작 시 알던 텍스트(before_translated)와 서버 현재값이 다르면 덮어쓰지 않고 충돌 보고
+                if not item.force_overwrite and item.before_translated is not None:
+                    if server_text != item.before_translated and server_text != item.translated:
+                        conflicts.append({
+                            "queue_id": item.queue_id,
+                            "id": row_id,
+                            "url": chk_url,
+                            "pid": row_pid or item.pid,
+                            "folderName": chk_folder or item.folderName,
+                            "title": row_title or item.title,
+                            "original": row_orig or item.original,
+                            "before_text": item.before_translated,
+                            "server_text": server_text,
+                            "mobile_text": item.translated,
+                        })
+                        continue
+
+                # 원본 timestamp는 불변으로 보존하고 updated_at만 갱신
+                cursor.execute("""
+                    UPDATE translations
+                    SET translated = ?, updated_at = ?
+                    WHERE id = ?
+                """, (item.translated, now_ts, row_id))
+                if cursor.rowcount > 0:
+                    updated_trans_count += 1
+                    target_pid = row_pid or item.pid
+                    if chk_url and target_pid:
                         try:
                             cursor.execute("""
                                 UPDATE sentence_highlights
                                 SET is_resolved = 1, updated_at = ?
                                 WHERE url = ? AND pid = ? AND is_resolved = 0
-                            """, (int(time.time()), item.url, item.pid))
+                            """, (now_ts, chk_url, target_pid))
                         except Exception:
                             pass
 
@@ -880,7 +911,7 @@ async def push_changes_to_pc(request: Request, db: Session = Depends(get_db)):
                     cursor.execute("DELETE FROM manual_translation_novels WHERE folderName = ?", (f_name,))
                 updated_censored_count += 1
 
-        # 2-3. 독서 통계 및 캘린더 히트맵(reading_logs) 동기화
+        # 2-3. 독서 통계 및 캘린더 히트맵(reading_logs) 멱등 Upsert 동기화
         if payload.reading_logs:
             cursor.execute('''
                 CREATE TABLE IF NOT EXISTS reading_logs (
@@ -888,21 +919,38 @@ async def push_changes_to_pc(request: Request, db: Session = Depends(get_db)):
                     date TEXT NOT NULL,
                     read_seconds INTEGER DEFAULT 0,
                     pages_count INTEGER DEFAULT 0,
-                    book_title TEXT,
+                    book_title TEXT NOT NULL DEFAULT '',
                     chapter_title TEXT,
                     created_at INTEGER
                 );
             ''')
             cursor.execute('CREATE INDEX IF NOT EXISTS ix_reading_logs_date ON reading_logs(date);')
+            # 기존 NULL book_title 보정 및 중복 병합 후 UNIQUE 인덱스 보장
+            cursor.execute("UPDATE reading_logs SET book_title = '' WHERE book_title IS NULL;")
+            cursor.execute('''
+                DELETE FROM reading_logs
+                WHERE id NOT IN (
+                    SELECT MIN(id) FROM reading_logs GROUP BY date, book_title
+                );
+            ''')
+            cursor.execute('''
+                CREATE UNIQUE INDEX IF NOT EXISTS uq_reading_logs_date_book
+                ON reading_logs(date, book_title);
+            ''')
             for rlog in payload.reading_logs:
+                norm_book = (rlog.book_title or "").strip()
                 cursor.execute('''
                     INSERT INTO reading_logs (date, read_seconds, pages_count, book_title, chapter_title, created_at)
                     VALUES (?, ?, ?, ?, ?, ?)
-                ''', (rlog.date, rlog.read_seconds, rlog.pages_count, rlog.book_title, rlog.chapter_title, int(time.time())))
+                    ON CONFLICT(date, book_title) DO UPDATE SET
+                        read_seconds = MAX(reading_logs.read_seconds, excluded.read_seconds),
+                        pages_count = MAX(reading_logs.pages_count, excluded.pages_count),
+                        chapter_title = COALESCE(excluded.chapter_title, reading_logs.chapter_title)
+                ''', (rlog.date, rlog.read_seconds, rlog.pages_count, norm_book, rlog.chapter_title, now_ts))
 
         conn.commit()
 
-        # 3. 모바일에서 실행한 일괄 찾아바꾸기 룰이 있다면 PC 서버 DB에도 동일하게 적용 (검수완료 도서/챕터 보호)
+        # 3. 모바일에서 실행한 일괄 찾아바꾸기 룰이 있다면 PC 서버 DB에도 동일하게 적용 (검수완료 도서/챕터 보호 + updated_at 갱신)
         applied_rules_count = 0
         if payload.glossary_rules:
             reviewed_chapters = list(reviewed_service.get_reviewed_chapters())
@@ -922,19 +970,19 @@ async def push_changes_to_pc(request: Request, db: Session = Depends(get_db)):
                         placeholders = ','.join('?' for _ in reviewed_chapters)
                         cursor.execute(f"""
                             UPDATE translations 
-                            SET translated = replace(translated, ?, ?) 
+                            SET translated = replace(translated, ?, ?), updated_at = ? 
                             WHERE folderName = ? AND instr(translated, ?) > 0
                               AND url NOT IN ({placeholders})
-                        """, [find_txt, repl_txt, scope, find_txt] + reviewed_chapters)
+                        """, [find_txt, repl_txt, now_ts, scope, find_txt] + reviewed_chapters)
                     else:
                         cursor.execute("""
                             UPDATE translations 
-                            SET translated = replace(translated, ?, ?) 
+                            SET translated = replace(translated, ?, ?), updated_at = ? 
                             WHERE folderName = ? AND instr(translated, ?) > 0
-                        """, (find_txt, repl_txt, scope, find_txt))
+                        """, (find_txt, repl_txt, now_ts, scope, find_txt))
                 else:
                     where_clauses = ["instr(translated, ?) > 0"]
-                    params = [find_txt, repl_txt, find_txt]
+                    params = [find_txt, repl_txt, now_ts, find_txt]
                     if reviewed_books:
                         placeholders_b = ','.join('?' for _ in reviewed_books)
                         where_clauses.append(f"folderName NOT IN ({placeholders_b})")
@@ -944,7 +992,7 @@ async def push_changes_to_pc(request: Request, db: Session = Depends(get_db)):
                         where_clauses.append(f"url NOT IN ({placeholders_c})")
                         params.extend(reviewed_chapters)
 
-                    sql = f"UPDATE translations SET translated = replace(translated, ?, ?) WHERE {' AND '.join(where_clauses)}"
+                    sql = f"UPDATE translations SET translated = replace(translated, ?, ?), updated_at = ? WHERE {' AND '.join(where_clauses)}"
                     cursor.execute(sql, tuple(params))
                 applied_rules_count += 1
             conn.commit()
@@ -1031,6 +1079,10 @@ async def push_changes_to_pc(request: Request, db: Session = Depends(get_db)):
             f"[Sync Push Success] Translations: {updated_trans_count}, Activities: {updated_act_count}, "
             f"Rules: {applied_rules_count}, Highlights: {applied_highlights_count}, DeletedHighlights: {deleted_highlights_count}"
         )
+        if updated_trans_count > 0 or applied_rules_count > 0:
+            from server.quota import invalidate_quota_cache
+            invalidate_quota_cache()
+
         return {
             "status": "success",
             "server_ack_time": int(time.time()),
@@ -1040,6 +1092,8 @@ async def push_changes_to_pc(request: Request, db: Session = Depends(get_db)):
             "applied_glossary_rules": applied_rules_count,
             "applied_highlights": applied_highlights_count,
             "deleted_highlights": deleted_highlights_count,
+            "conflicts": conflicts,
+            "conflict_count": len(conflicts),
         }
 
     except Exception as e:

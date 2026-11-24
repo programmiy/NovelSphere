@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'preferences_service.dart';
 
@@ -89,6 +90,36 @@ class RemoteCommandResult {
   final bool deliveredViaWs;
   final bool extensionOnline;
   RemoteCommandResult({required this.deliveredViaWs, required this.extensionOnline});
+}
+
+class ReadingHandoff {
+  final String bookName;
+  final String chapterUrl;
+  final String chapterTitle;
+  final String pid;
+  final String deviceName;
+  final String source;
+  final int timestamp;
+
+  ReadingHandoff({
+    required this.bookName,
+    required this.chapterUrl,
+    required this.chapterTitle,
+    required this.pid,
+    required this.deviceName,
+    required this.source,
+    required this.timestamp,
+  });
+
+  factory ReadingHandoff.fromJson(Map<String, dynamic> j) => ReadingHandoff(
+        bookName: j['book_name']?.toString() ?? '',
+        chapterUrl: j['chapter_url']?.toString() ?? '',
+        chapterTitle: j['chapter_title']?.toString() ?? '',
+        pid: j['pid']?.toString() ?? '',
+        deviceName: j['device_name']?.toString() ?? 'PC',
+        source: j['source']?.toString() ?? 'pc',
+        timestamp: (j['timestamp'] as num?)?.toInt() ?? 0,
+      );
 }
 
 /// '다음에 번역할 사이트 목록' 항목 (기능이 붙기 전까지는 빈 목록)
@@ -184,6 +215,63 @@ class QueueAddResult {
 
 class RemoteControlService {
   static const _timeout = Duration(seconds: 5);
+  static final ValueNotifier<ReadingHandoff?> activeHandoff = ValueNotifier<ReadingHandoff?>(null);
+
+  static void updateHandoffFromJson(Map<String, dynamic>? json) {
+    if (json == null || json.isEmpty) return;
+    final h = ReadingHandoff.fromJson(json);
+    if (h.bookName.isEmpty && h.chapterUrl.isEmpty) return;
+    activeHandoff.value = h;
+  }
+
+  static void dismissHandoff() {
+    activeHandoff.value = null;
+  }
+
+  static Future<ReadingHandoff?> fetchHandoff() async {
+    try {
+      final res = await _request(() => http.get(_uri('/handoff'), headers: _headers));
+      final j = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+      final raw = j['handoff'];
+      if (raw is Map<String, dynamic>) {
+        final h = ReadingHandoff.fromJson(raw);
+        if (h.bookName.isNotEmpty || h.chapterUrl.isNotEmpty) {
+          activeHandoff.value = h;
+          return h;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static Future<bool> sendHandoff({
+    required String bookName,
+    String chapterUrl = '',
+    String chapterTitle = '',
+    String pid = '',
+    String deviceName = 'Mobile',
+    String source = 'mobile',
+    bool openOnPc = true,
+  }) async {
+    try {
+      await _request(() => http.post(
+            _uri('/handoff'),
+            headers: _headers,
+            body: jsonEncode({
+              'book_name': bookName,
+              'chapter_url': chapterUrl,
+              'chapter_title': chapterTitle,
+              'pid': pid,
+              'device_name': deviceName,
+              'source': source,
+              'open_on_pc': openOnPc,
+            }),
+          ));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   static Uri _uri(String path) => Uri.parse('${PreferencesService.serverUrl}/api/remote$path');
 
