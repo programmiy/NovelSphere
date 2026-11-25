@@ -4786,7 +4786,7 @@
       </div>
     </div>
     <div id="sidebar-decision-bar" class="sidebar-decision-bar">
-      <label class="decision-opt-label" title="\uC2E4\uC2DC\uAC04 \uAD6C\uBD84\uC120 \uAC10\uC9C0(#1), \uC7A1\uBB38\uB2E8 \uC81C\uC678(B-9), \uBC88\uC5ED \uC9C1\uD6C4 \uC624\uC5ED\uAC10\uC0AC(#4)\xB7\uC0BD\uD654/\uB8E8\uBE44(A-5)\uB97C \uD65C\uC131\uD654\uD569\uB2C8\uB2E4">
+      <label class="decision-opt-label" id="sidebar-realtime-decisions-wrap" title="\uC2E4\uC2DC\uAC04 \uAD6C\uBD84\uC120 \uAC10\uC9C0(#1), \uC7A1\uBB38\uB2E8 \uC81C\uC678(B-9), \uBC88\uC5ED \uC9C1\uD6C4 \uC624\uC5ED\uAC10\uC0AC(#4)\xB7\uC0BD\uD654/\uB8E8\uBE44(A-5)\uB97C \uD65C\uC131\uD654\uD569\uB2C8\uB2E4">
         <input type="checkbox" id="sidebar-realtime-decisions-toggle" checked>
         <span>\u{1F916} AI \uC2E4\uC2DC\uAC04 \uBCF4\uC870</span>
       </label>
@@ -4910,15 +4910,6 @@
     }
     const realtimeToggle = document.getElementById("sidebar-realtime-decisions-toggle");
     const skipNonStoryToggle = document.getElementById("sidebar-skip-nonstory-toggle");
-    const skipWrap = document.getElementById("sidebar-skip-nonstory-wrap");
-    const syncDecisionToggleUi = () => {
-      if (realtimeToggle) realtimeToggle.checked = state.enableRealtimeDecisions;
-      if (skipNonStoryToggle) {
-        skipNonStoryToggle.checked = state.enableSkipNonStoryEpisode;
-        skipNonStoryToggle.disabled = !state.enableRealtimeDecisions;
-      }
-      if (skipWrap) skipWrap.classList.toggle("is-disabled", !state.enableRealtimeDecisions);
-    };
     try {
       chrome.storage.local.get(
         ["lanovel_realtime_decisions", "lanovel_skip_nonstory_episode"],
@@ -4929,15 +4920,15 @@
           if (typeof res?.lanovel_skip_nonstory_episode === "boolean") {
             state.enableSkipNonStoryEpisode = res.lanovel_skip_nonstory_episode;
           }
-          syncDecisionToggleUi();
+          syncDecisionToggleUI();
         }
       );
     } catch (_) {
     }
-    syncDecisionToggleUi();
+    syncDecisionToggleUI();
     realtimeToggle?.addEventListener("change", (e) => {
       state.enableRealtimeDecisions = !!e.target.checked;
-      syncDecisionToggleUi();
+      syncDecisionToggleUI();
       try {
         chrome.storage.local.set({ lanovel_realtime_decisions: state.enableRealtimeDecisions });
       } catch (_) {
@@ -4945,12 +4936,28 @@
     });
     skipNonStoryToggle?.addEventListener("change", (e) => {
       state.enableSkipNonStoryEpisode = !!e.target.checked;
-      syncDecisionToggleUi();
+      syncDecisionToggleUI();
       try {
         chrome.storage.local.set({ lanovel_skip_nonstory_episode: state.enableSkipNonStoryEpisode });
       } catch (_) {
       }
     });
+  }
+  function syncDecisionToggleUI() {
+    const realtimeToggle = document.getElementById("sidebar-realtime-decisions-toggle");
+    const realtimeWrap = document.getElementById("sidebar-realtime-decisions-wrap");
+    const skipNonStoryToggle = document.getElementById("sidebar-skip-nonstory-toggle");
+    const skipWrap = document.getElementById("sidebar-skip-nonstory-wrap");
+    if (realtimeToggle) realtimeToggle.checked = state.enableRealtimeDecisions;
+    if (realtimeWrap) realtimeWrap.classList.toggle("is-checked", state.enableRealtimeDecisions);
+    if (skipNonStoryToggle) {
+      skipNonStoryToggle.checked = state.enableSkipNonStoryEpisode;
+      skipNonStoryToggle.disabled = !state.enableRealtimeDecisions;
+    }
+    if (skipWrap) {
+      skipWrap.classList.toggle("is-disabled", !state.enableRealtimeDecisions);
+      skipWrap.classList.toggle("is-checked", state.enableRealtimeDecisions && state.enableSkipNonStoryEpisode);
+    }
   }
   function updateEmptyState() {
     const tableBody = document.getElementById("translation-table-body");
@@ -5665,13 +5672,7 @@
       if (typeof stored.lanovel_skip_nonstory_episode === "boolean") {
         state.enableSkipNonStoryEpisode = stored.lanovel_skip_nonstory_episode;
       }
-      const rtToggle = document.getElementById("sidebar-realtime-decisions-toggle");
-      const skipToggle = document.getElementById("sidebar-skip-nonstory-toggle");
-      if (rtToggle) rtToggle.checked = state.enableRealtimeDecisions;
-      if (skipToggle) {
-        skipToggle.checked = state.enableSkipNonStoryEpisode;
-        skipToggle.disabled = !state.enableRealtimeDecisions;
-      }
+      syncDecisionToggleUI();
       if (state.isTurboMode) {
         if (!state.turboTargetTimestamp || Date.now() >= state.turboTargetTimestamp) {
           state.turboAbortedOnLoad = true;
@@ -7289,6 +7290,14 @@
     }
     if (changes.lanovel_turbo_target) {
       state.turboTargetTimestamp = changes.lanovel_turbo_target.newValue || 0;
+    }
+    if (changes.lanovel_realtime_decisions && typeof changes.lanovel_realtime_decisions.newValue === "boolean") {
+      state.enableRealtimeDecisions = changes.lanovel_realtime_decisions.newValue;
+      syncDecisionToggleUI();
+    }
+    if (changes.lanovel_skip_nonstory_episode && typeof changes.lanovel_skip_nonstory_episode.newValue === "boolean") {
+      state.enableSkipNonStoryEpisode = changes.lanovel_skip_nonstory_episode.newValue;
+      syncDecisionToggleUI();
     }
   });
   function handleParagraphJumpFromHash() {

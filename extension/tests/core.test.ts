@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { chunkArray, createBudgetChunks, selectSafePiggybackItems, isDialogueLine, isSceneBreakLine, CHUNK_BUDGET_CHARACTERS, CHUNK_HARD_MAX_ITEMS, CHUNK_PIGGYBACK_MAX_ITEMS } from '../src/core/chunker.ts';
 import { isTranslatableText, isPurePunctuationOnly, isPureMathOrPunctuation, updateBracketDepth, hasJapaneseText, extractRubyMarkedTextFromHtml, stripRubyPipeSyntax } from '../src/core/filters.ts';
 import {
@@ -1123,4 +1126,16 @@ test('filters: extractRubyMarkedTextFromHtml separates <ruby> into ｜base《rt�
   const stripped = stripRubyPipeSyntax('｜마법《마호우》와 그녀(소꿉친구)');
   assert.strictEqual(stripped.withParens, '마법(마호우)와 그녀(소꿉친구)');
   assert.strictEqual(stripped.baseOnly, '마법와 그녀(소꿉친구)');
+});
+
+test('css: decision and separator checkboxes isolate host site input/focus overrides', () => {
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const css = fs.readFileSync(path.resolve(__dirname, '../content.css'), 'utf8');
+
+  assert.match(css, /\.decision-opt-label\s+input\[type="checkbox"\]\s*\{[^}]*appearance:\s*none\s*!important/s);
+  assert.match(css, /\.decision-opt-label\s+input\[type="checkbox"\]:focus\s*\{[^}]*outline:\s*none\s*!important/s);
+  assert.match(css, /\.decision-opt-label\s+input\[type="checkbox"\]:checked::after\s*\{[^}]*border:\s*solid\s*#ffffff\s*!important/s);
+  assert.match(css, /\.sep-checkbox-label\s+input\[type="checkbox"\]\s*\{[^}]*appearance:\s*none\s*!important/s);
+  assert.match(css, /\.sep-checkbox-label\s+input\[type="checkbox"\]:focus\s*\{[^}]*outline:\s*none\s*!important/s);
+  assert.match(css, /\.sep-checkbox-label\s+input\[type="checkbox"\]:checked::after\s*\{[^}]*border:\s*solid\s*#ffffff\s*!important/s);
 });

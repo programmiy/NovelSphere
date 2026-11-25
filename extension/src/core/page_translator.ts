@@ -49,6 +49,7 @@ import {
   updateTurboModeUI,
   updateTurboBadgeUI,
   showSidebar,
+  syncDecisionToggleUI,
 } from '../ui/sidebar';
 import {
   showLanovelHud,
@@ -145,13 +146,7 @@ export async function loadTurboModeState(): Promise<void> {
       state.enableSkipNonStoryEpisode = stored.lanovel_skip_nonstory_episode;
     }
 
-    const rtToggle = document.getElementById('sidebar-realtime-decisions-toggle') as HTMLInputElement | null;
-    const skipToggle = document.getElementById('sidebar-skip-nonstory-toggle') as HTMLInputElement | null;
-    if (rtToggle) rtToggle.checked = state.enableRealtimeDecisions;
-    if (skipToggle) {
-      skipToggle.checked = state.enableSkipNonStoryEpisode;
-      skipToggle.disabled = !state.enableRealtimeDecisions;
-    }
+    syncDecisionToggleUI();
 
     if (state.isTurboMode) {
       if (!state.turboTargetTimestamp || Date.now() >= state.turboTargetTimestamp) {

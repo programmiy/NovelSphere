@@ -145,7 +145,7 @@ export function injectSidebar(): void {
       </div>
     </div>
     <div id="sidebar-decision-bar" class="sidebar-decision-bar">
-      <label class="decision-opt-label" title="실시간 구분선 감지(#1), 잡문단 제외(B-9), 번역 직후 오역감사(#4)·삽화/루비(A-5)를 활성화합니다">
+      <label class="decision-opt-label" id="sidebar-realtime-decisions-wrap" title="실시간 구분선 감지(#1), 잡문단 제외(B-9), 번역 직후 오역감사(#4)·삽화/루비(A-5)를 활성화합니다">
         <input type="checkbox" id="sidebar-realtime-decisions-toggle" checked>
         <span>🤖 AI 실시간 보조</span>
       </label>
@@ -280,15 +280,6 @@ export function injectSidebar(): void {
 
   const realtimeToggle = document.getElementById('sidebar-realtime-decisions-toggle') as HTMLInputElement | null;
   const skipNonStoryToggle = document.getElementById('sidebar-skip-nonstory-toggle') as HTMLInputElement | null;
-  const skipWrap = document.getElementById('sidebar-skip-nonstory-wrap');
-  const syncDecisionToggleUi = () => {
-    if (realtimeToggle) realtimeToggle.checked = state.enableRealtimeDecisions;
-    if (skipNonStoryToggle) {
-      skipNonStoryToggle.checked = state.enableSkipNonStoryEpisode;
-      skipNonStoryToggle.disabled = !state.enableRealtimeDecisions;
-    }
-    if (skipWrap) skipWrap.classList.toggle('is-disabled', !state.enableRealtimeDecisions);
-  };
 
   try {
     chrome.storage.local.get(
@@ -300,26 +291,44 @@ export function injectSidebar(): void {
         if (typeof res?.lanovel_skip_nonstory_episode === 'boolean') {
           state.enableSkipNonStoryEpisode = res.lanovel_skip_nonstory_episode;
         }
-        syncDecisionToggleUi();
+        syncDecisionToggleUI();
       }
     );
   } catch (_) {}
-  syncDecisionToggleUi();
+  syncDecisionToggleUI();
 
   realtimeToggle?.addEventListener('change', (e) => {
     state.enableRealtimeDecisions = !!(e.target as HTMLInputElement).checked;
-    syncDecisionToggleUi();
+    syncDecisionToggleUI();
     try {
       chrome.storage.local.set({ lanovel_realtime_decisions: state.enableRealtimeDecisions });
     } catch (_) {}
   });
   skipNonStoryToggle?.addEventListener('change', (e) => {
     state.enableSkipNonStoryEpisode = !!(e.target as HTMLInputElement).checked;
-    syncDecisionToggleUi();
+    syncDecisionToggleUI();
     try {
       chrome.storage.local.set({ lanovel_skip_nonstory_episode: state.enableSkipNonStoryEpisode });
     } catch (_) {}
   });
+}
+
+export function syncDecisionToggleUI(): void {
+  const realtimeToggle = document.getElementById('sidebar-realtime-decisions-toggle') as HTMLInputElement | null;
+  const realtimeWrap = document.getElementById('sidebar-realtime-decisions-wrap');
+  const skipNonStoryToggle = document.getElementById('sidebar-skip-nonstory-toggle') as HTMLInputElement | null;
+  const skipWrap = document.getElementById('sidebar-skip-nonstory-wrap');
+
+  if (realtimeToggle) realtimeToggle.checked = state.enableRealtimeDecisions;
+  if (realtimeWrap) realtimeWrap.classList.toggle('is-checked', state.enableRealtimeDecisions);
+  if (skipNonStoryToggle) {
+    skipNonStoryToggle.checked = state.enableSkipNonStoryEpisode;
+    skipNonStoryToggle.disabled = !state.enableRealtimeDecisions;
+  }
+  if (skipWrap) {
+    skipWrap.classList.toggle('is-disabled', !state.enableRealtimeDecisions);
+    skipWrap.classList.toggle('is-checked', state.enableRealtimeDecisions && state.enableSkipNonStoryEpisode);
+  }
 }
 
 export function updateEmptyState(): void {

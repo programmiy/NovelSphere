@@ -31,6 +31,7 @@ import {
   updateSidebarWithCancelled,
   populateSidebar,
   logToSidebar,
+  syncDecisionToggleUI,
 } from './ui/sidebar';
 import { checkAndLoadReviewTargets } from './ui/review_panel';
 import {
@@ -500,6 +501,14 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
   }
   if (changes.lanovel_turbo_target) {
     state.turboTargetTimestamp = changes.lanovel_turbo_target.newValue || 0;
+  }
+  if (changes.lanovel_realtime_decisions && typeof changes.lanovel_realtime_decisions.newValue === 'boolean') {
+    state.enableRealtimeDecisions = changes.lanovel_realtime_decisions.newValue;
+    syncDecisionToggleUI();
+  }
+  if (changes.lanovel_skip_nonstory_episode && typeof changes.lanovel_skip_nonstory_episode.newValue === 'boolean') {
+    state.enableSkipNonStoryEpisode = changes.lanovel_skip_nonstory_episode.newValue;
+    syncDecisionToggleUI();
   }
 });
 
