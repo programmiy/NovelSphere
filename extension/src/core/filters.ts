@@ -376,3 +376,10 @@ export function getPendingEmptyItems(
 
   return pending;
 }
+
+export function shouldAutoAdvanceOnNonStorySkip(
+  isReviewMode: boolean,
+  isCancelled: boolean
+): boolean {
+  return !isReviewMode && !isCancelled;
+}

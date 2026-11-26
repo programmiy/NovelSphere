@@ -1810,6 +1810,9 @@
     }
     return pending;
   }
+  function shouldAutoAdvanceOnNonStorySkip(isReviewMode, isCancelled) {
+    return !isReviewMode && !isCancelled;
+  }
   var JAPANESE_REGEX, PID_REGEX, EMPHASIS_DOT_ONLY_RE, SIMPLIFIED_CHINESE_CHARS, CHINESE_INDICATOR_CHARS;
   var init_filters = __esm({
     "src/core/filters.ts"() {
@@ -5929,8 +5932,11 @@
     showSidebar();
   }
   async function translateAllPTags(isRetranslation = false) {
-    if (isTranslatingInProgress) {
-      console.log("[translateAllPTags] \uC774\uBBF8 \uBC88\uC5ED \uC791\uC5C5\uC774 \uC9C4\uD589 \uC911\uC774\uBBC0\uB85C \uC911\uBCF5 \uC2E4\uD589\uC744 \uCC28\uB2E8\uD569\uB2C8\uB2E4.");
+    if (isRetranslation) {
+      isNonStorySkipNavigating = false;
+    }
+    if (isTranslatingInProgress || !isRetranslation && isNonStorySkipNavigating) {
+      console.log("[translateAllPTags] \uC774\uBBF8 \uBC88\uC5ED \uB610\uB294 \uACF5\uC9C0 \uC2A4\uD0B5 \uC774\uB3D9\uC774 \uC9C4\uD589 \uC911\uC774\uBBC0\uB85C \uC911\uBCF5 \uC2E4\uD589\uC744 \uCC28\uB2E8\uD569\uB2C8\uB2E4.");
       return;
     }
     if (state.turboAbortedOnLoad) {
@@ -6022,21 +6028,33 @@
               );
               showLanovelHud("\uBE44\uBCF8\uBB38 \uACF5\uC9C0 \uD68C\uCC28 \uAC10\uC9C0 \u2014 \uBC88\uC5ED \uC2A4\uD0B5 (500 RPD \uBCF4\uD638)", "\u23ED\uFE0F", 2800);
               if (onNonStoryEpisodeSkipped(pre.skip_reason || "\uACF5\uC9C0/\uD64D\uBCF4 \uD68C\uCC28")) {
+                isNonStorySkipNavigating = true;
                 return;
               }
-              if (state.isTurboMode) {
-                const nextLink = prepScraper.findNextEpisodeLink();
-                if (nextLink && nextLink.href) {
-                  sessionStorage.setItem("lanovel_auto_translate_next", "1");
-                  setTimeout(() => {
-                    if (!state.isTranslationCancelled) {
-                      window.location.href = nextLink.href;
-                    }
-                  }, 1600);
-                } else {
-                  logToSidebar("\uB2E4\uC74C \uD398\uC774\uC9C0 \uBC84\uD2BC\uC744 \uCC3E\uC744 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4. (\uACF5\uC9C0 \uC2A4\uD0B5 \uD6C4 \uC5F0\uC18D \uBC88\uC5ED \uC885\uB8CC)");
-                  reportNovelFinished("\uB9C8\uC9C0\uB9C9 \uD654 (\uACF5\uC9C0 \uC2A4\uD0B5)");
-                }
+              if (!shouldAutoAdvanceOnNonStorySkip(state.isReviewMode(), state.isTranslationCancelled)) {
+                logToSidebar("\u{1F514} [\uAC80\uC218/\uC911\uC9C0 \uC0C1\uD0DC] \uACF5\uC9C0 \uD654 \uC2A4\uD0B5 \uD6C4 \uC790\uB3D9 \uB2E4\uC74C \uD654 \uC774\uB3D9\uC744 \uC0DD\uB7B5\uD569\uB2C8\uB2E4.");
+                return;
+              }
+              let nextLink = prepScraper.findNextEpisodeLink();
+              if (!nextLink) {
+                await new Promise((r) => setTimeout(r, 300));
+                nextLink = prepScraper.findNextEpisodeLink();
+              }
+              if (state.isTranslationCancelled) return;
+              if (nextLink && nextLink.href) {
+                isNonStorySkipNavigating = true;
+                sessionStorage.setItem("lanovel_auto_translate_next", "1");
+                logToSidebar(`\u23ED\uFE0F \uB2E4\uC74C \uD398\uC774\uC9C0\uB85C \uC774\uB3D9\uD569\uB2C8\uB2E4: ${nextLink.href}`);
+                setTimeout(() => {
+                  if (!state.isTranslationCancelled) {
+                    window.location.href = nextLink.href;
+                  } else {
+                    isNonStorySkipNavigating = false;
+                  }
+                }, 1200);
+              } else {
+                logToSidebar("\uB2E4\uC74C \uD398\uC774\uC9C0 \uBC84\uD2BC\uC744 \uCC3E\uC744 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4. (\uACF5\uC9C0 \uC2A4\uD0B5 \uD6C4 \uC5F0\uC18D \uBC88\uC5ED \uC885\uB8CC)");
+                reportNovelFinished("\uB9C8\uC9C0\uB9C9 \uD654 (\uACF5\uC9C0 \uC2A4\uD0B5)");
               }
               return;
             }
@@ -6753,7 +6771,7 @@
       if (retryBtn) retryBtn.style.display = "inline-block";
     }
   }
-  var isTranslatingInProgress;
+  var isTranslatingInProgress, isNonStorySkipNavigating;
   var init_page_translator = __esm({
     "src/core/page_translator.ts"() {
       "use strict";
@@ -6772,6 +6790,7 @@
       init_retry_policy();
       init_dom_applier();
       isTranslatingInProgress = false;
+      isNonStorySkipNavigating = false;
     }
   });
 

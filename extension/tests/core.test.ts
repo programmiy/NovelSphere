@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chunkArray, createBudgetChunks, selectSafePiggybackItems, isDialogueLine, isSceneBreakLine, CHUNK_BUDGET_CHARACTERS, CHUNK_HARD_MAX_ITEMS, CHUNK_PIGGYBACK_MAX_ITEMS } from '../src/core/chunker.ts';
-import { isTranslatableText, isPurePunctuationOnly, isPureMathOrPunctuation, updateBracketDepth, hasJapaneseText, extractRubyMarkedTextFromHtml, stripRubyPipeSyntax } from '../src/core/filters.ts';
+import { isTranslatableText, isPurePunctuationOnly, isPureMathOrPunctuation, updateBracketDepth, hasJapaneseText, extractRubyMarkedTextFromHtml, stripRubyPipeSyntax, shouldAutoAdvanceOnNonStorySkip } from '../src/core/filters.ts';
 import {
   calculateAdaptiveChunkDelay,
   calculateAdaptiveEpisodeDelay,
@@ -1138,4 +1138,26 @@ test('css: decision and separator checkboxes isolate host site input/focus overr
   assert.match(css, /\.sep-checkbox-label\s+input\[type="checkbox"\]\s*\{[^}]*appearance:\s*none\s*!important/s);
   assert.match(css, /\.sep-checkbox-label\s+input\[type="checkbox"\]:focus\s*\{[^}]*outline:\s*none\s*!important/s);
   assert.match(css, /\.sep-checkbox-label\s+input\[type="checkbox"\]:checked::after\s*\{[^}]*border:\s*solid\s*#ffffff\s*!important/s);
+});
+
+test('page_translator: non-story skip advances to next episode regardless of turbo mode', () => {
+  assert.strictEqual(shouldAutoAdvanceOnNonStorySkip(false, false), true);
+  assert.strictEqual(shouldAutoAdvanceOnNonStorySkip(true, false), false);
+  assert.strictEqual(shouldAutoAdvanceOnNonStorySkip(false, true), false);
+
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const src = fs.readFileSync(path.resolve(__dirname, '../src/core/page_translator.ts'), 'utf8');
+  const skipIdx = src.indexOf('if (pre.skip_episode)');
+  assert.ok(skipIdx >= 0, 'if (pre.skip_episode) 블록이 존재해야 합니다.');
+  const nextBlockIdx = src.indexOf('if (Array.isArray(pre.detected_separators)', skipIdx);
+  assert.ok(nextBlockIdx > skipIdx);
+  const skipBlock = src.slice(skipIdx, nextBlockIdx);
+  assert.ok(
+    !skipBlock.includes('state.isTurboMode'),
+    '공지 화 스킵 분기는 state.isTurboMode 조건에 종속되면 안 됩니다.'
+  );
+  assert.ok(
+    skipBlock.includes('findNextEpisodeLink()'),
+    '공지 화 스킵 시 다음 화 링크 탐색을 수행해야 합니다.'
+  );
 });

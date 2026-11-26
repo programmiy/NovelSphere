@@ -12,6 +12,7 @@ import {
   getPendingEmptyItems,
   extractParagraphTextWithRuby,
   stripRubyPipeSyntax,
+  shouldAutoAdvanceOnNonStorySkip,
   PID_REGEX,
 } from './filters';
 import {
@@ -437,10 +438,14 @@ export function startFullRetranslation(): void {
 }
 
 let isTranslatingInProgress = false;
+let isNonStorySkipNavigating = false;
 
 export async function translateAllPTags(isRetranslation = false): Promise<void> {
-  if (isTranslatingInProgress) {
-    console.log('[translateAllPTags] 이미 번역 작업이 진행 중이므로 중복 실행을 차단합니다.');
+  if (isRetranslation) {
+    isNonStorySkipNavigating = false;
+  }
+  if (isTranslatingInProgress || (!isRetranslation && isNonStorySkipNavigating)) {
+    console.log('[translateAllPTags] 이미 번역 또는 공지 스킵 이동이 진행 중이므로 중복 실행을 차단합니다.');
     return;
   }
   if (state.turboAbortedOnLoad) {
@@ -544,21 +549,33 @@ export async function translateAllPTags(isRetranslation = false): Promise<void> 
             );
             showLanovelHud('비본문 공지 회차 감지 — 번역 스킵 (500 RPD 보호)', '⏭️', 2800);
             if (onNonStoryEpisodeSkipped(pre.skip_reason || '공지/홍보 회차')) {
+              isNonStorySkipNavigating = true;
               return;
             }
-            if (state.isTurboMode) {
-              const nextLink = prepScraper.findNextEpisodeLink();
-              if (nextLink && nextLink.href) {
-                sessionStorage.setItem('lanovel_auto_translate_next', '1');
-                setTimeout(() => {
-                  if (!state.isTranslationCancelled) {
-                    window.location.href = nextLink.href;
-                  }
-                }, 1600);
-              } else {
-                logToSidebar('다음 페이지 버튼을 찾을 수 없습니다. (공지 스킵 후 연속 번역 종료)');
-                reportNovelFinished('마지막 화 (공지 스킵)');
-              }
+            if (!shouldAutoAdvanceOnNonStorySkip(state.isReviewMode(), state.isTranslationCancelled)) {
+              logToSidebar('🔔 [검수/중지 상태] 공지 화 스킵 후 자동 다음 화 이동을 생략합니다.');
+              return;
+            }
+            let nextLink = prepScraper.findNextEpisodeLink();
+            if (!nextLink) {
+              await new Promise((r) => setTimeout(r, 300));
+              nextLink = prepScraper.findNextEpisodeLink();
+            }
+            if (state.isTranslationCancelled) return;
+            if (nextLink && nextLink.href) {
+              isNonStorySkipNavigating = true;
+              sessionStorage.setItem('lanovel_auto_translate_next', '1');
+              logToSidebar(`⏭️ 다음 페이지로 이동합니다: ${nextLink.href}`);
+              setTimeout(() => {
+                if (!state.isTranslationCancelled) {
+                  window.location.href = nextLink.href;
+                } else {
+                  isNonStorySkipNavigating = false;
+                }
+              }, 1200);
+            } else {
+              logToSidebar('다음 페이지 버튼을 찾을 수 없습니다. (공지 스킵 후 연속 번역 종료)');
+              reportNovelFinished('마지막 화 (공지 스킵)');
             }
             return;
           }
