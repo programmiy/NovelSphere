@@ -20,7 +20,7 @@ import {
   abortTurboMode,
 } from './core/page_translator';
 import { loadNovelSeparators } from './core/separators';
-import { checkCutoffTimeReached } from './core/turbo';
+import { shouldBlockAutoTranslationOnInit } from './core/turbo';
 import {
   injectSidebar,
   showSidebar,
@@ -38,7 +38,7 @@ import {
   renderSeparatorSettingsPanel,
   checkAndExcludeSeparatorTranslations,
 } from './ui/separator_panel';
-import { setupLanovelKeyboardNavigation, checkAutoTranslateNextTrigger } from './ui/key_nav';
+import { setupLanovelKeyboardNavigation, consumeAutoTranslateNextFlag } from './ui/key_nav';
 import { initTocPageFeatures, isEpisodeUrlExcluded } from './ui/toc_quick_jump';
 import { showLanovelHud } from './ui/hud';
 import {
@@ -209,10 +209,7 @@ async function init(): Promise<void> {
       await checkAndExcludeSeparatorTranslations(translations);
     }
 
-    checkAutoTranslateNextTrigger(() => {
-      showSidebar();
-      translateAllPTags(false);
-    });
+    const hasAutoTranslateNext = consumeAutoTranslateNextFlag();
 
     // 재번역 검수 대상 조회
     await checkAndLoadReviewTargets(cleanUrl);
@@ -340,13 +337,23 @@ async function init(): Promise<void> {
       queuePageProblem('본문 문단을 찾지 못했습니다. (로그인/연령 확인 화면일 수 있어요)');
     }
 
-    // 미번역 문단이 존재하면 번역 실행
-    if (state.turboAbortedOnLoad || (state.isTurboMode && checkCutoffTimeReached(state.turboCutoffHour, state.turboTargetTimestamp))) {
-      if (!state.turboAbortedOnLoad) {
+    // 미번역 문단이 존재하면 번역 실행 (단일 진입점)
+    const initBlock = shouldBlockAutoTranslationOnInit({
+      turboAbortedOnLoad: state.turboAbortedOnLoad,
+      isTranslationCancelled: state.isTranslationCancelled,
+      isTurboMode: state.isTurboMode,
+      turboCutoffHour: state.turboCutoffHour,
+      turboTargetTimestamp: state.turboTargetTimestamp,
+    });
+    if (initBlock.blocked) {
+      if (initBlock.shouldAbortTurbo) {
         await abortTurboMode('초기화 시간 도달');
       }
       logToSidebar('⏰ [정각 도달] 쾌속모드 초기화 정각에 도달하여 자동 번역이 중단되었습니다.', 'log-error');
     } else {
+      if (hasAutoTranslateNext) {
+        showLanovelHud('새 회차 자동 번역을 시작합니다!', '⚡', 2500);
+      }
       if (hasUntranslatedParagraphs()) {
         showSidebar();
         translateAllPTags(false);

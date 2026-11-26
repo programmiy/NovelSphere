@@ -127,9 +127,16 @@ export function setupLanovelKeyboardNavigation(
   });
 }
 
-export function checkAutoTranslateNextTrigger(onShowSidebar: () => void): void {
+export function consumeAutoTranslateNextFlag(): boolean {
   if (sessionStorage.getItem('lanovel_auto_translate_next') === '1') {
     sessionStorage.removeItem('lanovel_auto_translate_next');
+    return true;
+  }
+  return false;
+}
+
+export function checkAutoTranslateNextTrigger(onShowSidebar: () => void): void {
+  if (consumeAutoTranslateNextFlag()) {
     if (state.turboAbortedOnLoad || state.isTranslationCancelled) {
       console.log('[checkAutoTranslateNextTrigger] 쾌속모드 정각 도달로 새 회차 자동 번역 취소');
       return;

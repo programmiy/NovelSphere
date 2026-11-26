@@ -373,6 +373,7 @@ class AssignFolderRequest(BaseModel):
     work_id: str
     target_folder: str
     work_url: Optional[str] = None
+    max_timestamp: Optional[int] = None
 
 @router.post("/assign_folder")
 def assign_unclassified_novel_folder(req: AssignFolderRequest):
@@ -405,12 +406,21 @@ def assign_unclassified_novel_folder(req: AssignFolderRequest):
 
         # Update translations (updated_at을 현재 시각으로 갱신하여 모바일 증분 동기화에 즉시 감지되도록 보장)
         now_ts = int(time.time())
-        cursor.execute("""
-            UPDATE translations
-            SET folderName = ?, updated_at = ?
-            WHERE (folderName IS NULL OR TRIM(folderName) = '')
-              AND url LIKE ?
-        """, (target_folder, now_ts, url_pattern))
+        if req.max_timestamp is not None:
+            cursor.execute("""
+                UPDATE translations
+                SET folderName = ?, updated_at = ?
+                WHERE (folderName IS NULL OR TRIM(folderName) = '')
+                  AND url LIKE ?
+                  AND timestamp < ?
+            """, (target_folder, now_ts, url_pattern, req.max_timestamp))
+        else:
+            cursor.execute("""
+                UPDATE translations
+                SET folderName = ?, updated_at = ?
+                WHERE (folderName IS NULL OR TRIM(folderName) = '')
+                  AND url LIKE ?
+            """, (target_folder, now_ts, url_pattern))
         updated_count = cursor.rowcount
 
         # Automatically assign sequential toc_sort_order to unindexed episodes in target_folder
@@ -448,12 +458,28 @@ def assign_unclassified_novel_folder(req: AssignFolderRequest):
                 is_visible = 1
         """, (target_folder, now_ts))
 
-        # Update novel_works cache (assign 완료 시 custom_folder_name 초기화 및 matched_folder 설정)
+        # 잔여 미분류 존재 여부 확인 (부분 귀속 시 custom_folder_name 예약 유지)
         cursor.execute("""
-            UPDATE novel_works
-            SET matched_folder = ?, custom_folder_name = NULL, updated_at = ?
-            WHERE work_id = ?
-        """, (target_folder, now_ts, req.work_id))
+            SELECT 1 FROM translations
+            WHERE (folderName IS NULL OR TRIM(folderName) = '')
+              AND url LIKE ?
+            LIMIT 1
+        """, (url_pattern,))
+        has_remaining_unclassified = cursor.fetchone() is not None
+
+        # Update novel_works cache (전량 귀속 시에만 custom_folder_name 초기화)
+        if has_remaining_unclassified:
+            cursor.execute("""
+                UPDATE novel_works
+                SET matched_folder = ?, updated_at = ?
+                WHERE work_id = ?
+            """, (target_folder, now_ts, req.work_id))
+        else:
+            cursor.execute("""
+                UPDATE novel_works
+                SET matched_folder = ?, custom_folder_name = NULL, updated_at = ?
+                WHERE work_id = ?
+            """, (target_folder, now_ts, req.work_id))
 
         conn.commit()
         return {

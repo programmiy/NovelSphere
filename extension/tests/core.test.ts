@@ -16,6 +16,7 @@ import {
 import { SyosetuScraper } from '../src/scrapers/syosetu.ts';
 import { getNovelTocUrl } from '../src/ui/toc_quick_jump.ts';
 import { renderNovelRubyHtml } from '../src/core/ruby_renderer.ts';
+import { shouldBlockAutoTranslationOnInit } from '../src/core/turbo.ts';
 
 test('chunker: chunkArray splits array by exact size', () => {
   const input = [1, 2, 3, 4, 5];
@@ -1159,5 +1160,67 @@ test('page_translator: non-story skip advances to next episode regardless of tur
   assert.ok(
     skipBlock.includes('findNextEpisodeLink()'),
     '공지 화 스킵 시 다음 화 링크 탐색을 수행해야 합니다.'
+  );
+});
+
+test('turbo: shouldBlockAutoTranslationOnInit blocks normal mode after abortTurboMode and content.ts uses single entry point', () => {
+  assert.deepStrictEqual(
+    shouldBlockAutoTranslationOnInit({
+      turboAbortedOnLoad: true,
+      isTranslationCancelled: true,
+      isTurboMode: false,
+      turboCutoffHour: null,
+      turboTargetTimestamp: 0,
+    }),
+    { blocked: true, shouldAbortTurbo: false }
+  );
+
+  assert.deepStrictEqual(
+    shouldBlockAutoTranslationOnInit({
+      turboAbortedOnLoad: false,
+      isTranslationCancelled: true,
+      isTurboMode: false,
+      turboCutoffHour: null,
+      turboTargetTimestamp: 0,
+    }),
+    { blocked: true, shouldAbortTurbo: false }
+  );
+
+  assert.deepStrictEqual(
+    shouldBlockAutoTranslationOnInit({
+      turboAbortedOnLoad: false,
+      isTranslationCancelled: false,
+      isTurboMode: true,
+      turboCutoffHour: null,
+      turboTargetTimestamp: Date.now() - 1000,
+    }),
+    { blocked: true, shouldAbortTurbo: true }
+  );
+
+  assert.deepStrictEqual(
+    shouldBlockAutoTranslationOnInit({
+      turboAbortedOnLoad: false,
+      isTranslationCancelled: false,
+      isTurboMode: false,
+      turboCutoffHour: null,
+      turboTargetTimestamp: 0,
+    }),
+    { blocked: false, shouldAbortTurbo: false }
+  );
+
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const contentSrc = fs.readFileSync(path.resolve(__dirname, '../src/content.ts'), 'utf8');
+  assert.ok(
+    !contentSrc.includes('checkAutoTranslateNextTrigger('),
+    'content.ts는 조기 checkAutoTranslateNextTrigger 타이머로 이중 translateAllPTags를 발사하면 안 됩니다.'
+  );
+  assert.ok(contentSrc.includes('consumeAutoTranslateNextFlag()'));
+  assert.ok(contentSrc.includes('shouldBlockAutoTranslationOnInit('));
+
+  const pageTranslatorSrc = fs.readFileSync(path.resolve(__dirname, '../src/core/page_translator.ts'), 'utf8');
+  assert.ok(
+    pageTranslatorSrc.includes("if (reason === '초기화 시간 도달') {\n    state.turboAbortedOnLoad = true;\n  }") ||
+      pageTranslatorSrc.includes("if (reason === '초기화 시간 도달') {\r\n    state.turboAbortedOnLoad = true;\r\n  }"),
+    'abortTurboMode는 초기화 시간 도달 시 일반 모드 재진입을 막기 위해 state.turboAbortedOnLoad = true를 설정해야 합니다.'
   );
 });

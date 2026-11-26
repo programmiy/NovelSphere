@@ -73,28 +73,45 @@ class _QuotaStopState:
     일일 쿼터 초기화(16시/17시) 정각 도달 시 안전 중단 플래그를 스레드 안전하게 관리하는 상태 컨테이너.
     서머타임 시작(3월) 및 해제(11월) 전환일에도 정확한 리셋 타임스탬프 기준으로 정각 진입 시 1회 중단합니다.
     """
+    BURST_GUARD_SECONDS = 3
+
     def __init__(self):
         self.lock = threading.Lock()
         self._target_reset_ts = 0
         self._armed = False
+        self._last_triggered_ts = 0
+        self._last_triggered_url = ""
 
-    def check_and_update(self, now: datetime.datetime, next_reset_dt: datetime.datetime) -> bool:
+    def check_and_update(self, now: datetime.datetime, next_reset_dt: datetime.datetime, url: str = "") -> bool:
         """
         현재 시각과 다음 리셋 정각 시각(next_reset_dt)을 비교하여 정각 중단 여부를 반환합니다.
         - 리셋 시각 1시간 전 이내에 번역 중이면 무장(_armed = True).
         - 정각 도달 시 get_next_quota_reset_dt(now)가 익일 리셋 시각으로 넘어가더라도,
           이미 무장된 이전 타깃(_target_reset_ts) 돌파 여부를 먼저 판별하여 최초 1회 중단(True) 반환 후 무장 해제.
+        - 정각 중단 직후 BURST_GUARD_SECONDS(3초) 이내에 동일 URL로 재진입하는 이중 초기화 요청도 함께 차단합니다.
         """
         now_ts = int(now.timestamp())
         reset_ts = int(next_reset_dt.timestamp())
+        normalized_url = (url or "").split('#')[0].strip()
 
         with self.lock:
+            # 0. 정각 중단 발동 직후 짧은 버스트 구간(3초 이내) 동일 URL 이중 요청 차단
+            if (
+                normalized_url
+                and self._last_triggered_ts > 0
+                and self._last_triggered_url == normalized_url
+                and 0 <= (now_ts - self._last_triggered_ts) <= self.BURST_GUARD_SECONDS
+            ):
+                return True
+
             # 1. 이미 무장된 타깃 리셋 시각(_target_reset_ts)에 도달(정각~10분 이내)한 경우:
             #    next_reset_dt가 익일 정각으로 바뀌더라도 덮어쓰기 전에 즉시 1회 중단 발동 후 무장 해제
             if self._armed and self._target_reset_ts > 0:
                 if self._target_reset_ts <= now_ts < (self._target_reset_ts + 600):
                     self._armed = False
                     self._target_reset_ts = reset_ts
+                    self._last_triggered_ts = now_ts
+                    self._last_triggered_url = normalized_url
                     return True
                 if now_ts >= (self._target_reset_ts + 600) or now_ts < (self._target_reset_ts - 3600):
                     self._armed = False
@@ -112,6 +129,8 @@ class _QuotaStopState:
             # 3. 무장된 상태에서 정각 타임스탬프 도달 시 즉시 1회 중단 발동
             if self._armed and now_ts >= reset_ts:
                 self._armed = False
+                self._last_triggered_ts = now_ts
+                self._last_triggered_url = normalized_url
                 return True
         return False
 
@@ -119,6 +138,8 @@ class _QuotaStopState:
         with self.lock:
             self._target_reset_ts = 0
             self._armed = False
+            self._last_triggered_ts = 0
+            self._last_triggered_url = ""
 
 _stop_state = _QuotaStopState()
 
@@ -226,9 +247,12 @@ def _post_process_translated_text(item_text: str, raw_trans: str) -> tuple:
 def translate_texts(req: TranslateRequest, db: Session = Depends(get_db)):
     now = datetime.datetime.now()
     next_reset_dt = get_next_quota_reset_dt(now)
+    # URL에서 #lanovel_review 등 해시를 완벽히 제거하여 정규화
+    clean_url = (req.url or "").split('#')[0].strip()
+    req.url = clean_url
 
     # --- Quota Reset Boundary-Crossing Logic (Thread-safe via _QuotaStopState) ---
-    if _stop_state.check_and_update(now, next_reset_dt):
+    if _stop_state.check_and_update(now, next_reset_dt, url=clean_url):
         cutoff_hour = get_quota_reset_hour(now)
         display_hour = cutoff_hour if cutoff_hour <= 12 else cutoff_hour - 12
         logger.critical(f"초기화 시간(오후 {display_hour}시)이 되어, 이전에 시작된 자동 번역 프로세스를 중지합니다.")
@@ -236,10 +260,6 @@ def translate_texts(req: TranslateRequest, db: Session = Depends(get_db)):
             status_code=503,
             detail=f"오후 {display_hour}시(쿼터 초기화 시간)가 되어 자동 번역을 중지합니다. 새로고침 후 다시 시도해주세요."
         )
-
-    # URL에서 #lanovel_review 등 해시를 완벽히 제거하여 정규화
-    clean_url = (req.url or "").split('#')[0].strip()
-    req.url = clean_url
 
     # 최근 회차 번역 슬라이딩 윈도우에 회차 기록 (과열 방지용 속도 추적)
     if clean_url:

@@ -2193,6 +2193,15 @@
     }
     return Date.now() >= target;
   }
+  function shouldBlockAutoTranslationOnInit(flags) {
+    if (flags.turboAbortedOnLoad || flags.isTranslationCancelled) {
+      return { blocked: true, shouldAbortTurbo: false };
+    }
+    if (flags.isTurboMode && checkCutoffTimeReached(flags.turboCutoffHour, flags.turboTargetTimestamp)) {
+      return { blocked: true, shouldAbortTurbo: true };
+    }
+    return { blocked: false, shouldAbortTurbo: false };
+  }
   function getCurrentQuotaWindow(now = /* @__PURE__ */ new Date(), turboCutoffHour = null) {
     if (turboCutoffHour === 16 || turboCutoffHour === 17) {
       const year = now.getFullYear();
@@ -5727,6 +5736,9 @@
   async function abortTurboMode(reason = "\uCD08\uAE30\uD654 \uC2DC\uAC04 \uB3C4\uB2EC") {
     const wasTurbo = state.isTurboMode;
     state.isTranslationCancelled = true;
+    if (reason === "\uCD08\uAE30\uD654 \uC2DC\uAC04 \uB3C4\uB2EC") {
+      state.turboAbortedOnLoad = true;
+    }
     state.isTurboMode = false;
     state.turboTargetTimestamp = 0;
     try {
@@ -5922,6 +5934,7 @@
   }
   function startFullRetranslation() {
     logToSidebar("\uBC88\uC5ED\uC744 \uCC98\uC74C\uBD80\uD130 \uB2E4\uC2DC \uC2DC\uC791\uD569\uB2C8\uB2E4.");
+    state.turboAbortedOnLoad = false;
     const tableBody = document.getElementById("translation-table-body");
     if (tableBody) tableBody.innerHTML = "";
     state.translationCache.clear();
@@ -5934,6 +5947,7 @@
   async function translateAllPTags(isRetranslation = false) {
     if (isRetranslation) {
       isNonStorySkipNavigating = false;
+      state.turboAbortedOnLoad = false;
     }
     if (isTranslatingInProgress || !isRetranslation && isNonStorySkipNavigating) {
       console.log("[translateAllPTags] \uC774\uBBF8 \uBC88\uC5ED \uB610\uB294 \uACF5\uC9C0 \uC2A4\uD0B5 \uC774\uB3D9\uC774 \uC9C4\uD589 \uC911\uC774\uBBC0\uB85C \uC911\uBCF5 \uC2E4\uD589\uC744 \uCC28\uB2E8\uD569\uB2C8\uB2E4.");
@@ -6907,20 +6921,12 @@
       }
     });
   }
-  function checkAutoTranslateNextTrigger(onShowSidebar) {
+  function consumeAutoTranslateNextFlag() {
     if (sessionStorage.getItem("lanovel_auto_translate_next") === "1") {
       sessionStorage.removeItem("lanovel_auto_translate_next");
-      if (state.turboAbortedOnLoad || state.isTranslationCancelled) {
-        console.log("[checkAutoTranslateNextTrigger] \uCF8C\uC18D\uBAA8\uB4DC \uC815\uAC01 \uB3C4\uB2EC\uB85C \uC0C8 \uD68C\uCC28 \uC790\uB3D9 \uBC88\uC5ED \uCDE8\uC18C");
-        return;
-      }
-      showLanovelHud("\uC0C8 \uD68C\uCC28 \uC790\uB3D9 \uBC88\uC5ED\uC744 \uC2DC\uC791\uD569\uB2C8\uB2E4!", "\u26A1", 2500);
-      setTimeout(() => {
-        if (!state.turboAbortedOnLoad && !state.isTranslationCancelled) {
-          onShowSidebar();
-        }
-      }, 500);
+      return true;
     }
+    return false;
   }
 
   // src/content.ts
@@ -7060,10 +7066,7 @@
       if (translations) {
         await checkAndExcludeSeparatorTranslations(translations);
       }
-      checkAutoTranslateNextTrigger(() => {
-        showSidebar();
-        translateAllPTags(false);
-      });
+      const hasAutoTranslateNext = consumeAutoTranslateNextFlag();
       await checkAndLoadReviewTargets(cleanUrl);
       let initialApplied = false;
       try {
@@ -7171,12 +7174,22 @@
       if (getTargetParagraphs().length === 0) {
         reportPageProblem("\uBCF8\uBB38 \uBB38\uB2E8\uC744 \uCC3E\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. (\uB85C\uADF8\uC778/\uC5F0\uB839 \uD655\uC778 \uD654\uBA74\uC77C \uC218 \uC788\uC5B4\uC694)");
       }
-      if (state.turboAbortedOnLoad || state.isTurboMode && checkCutoffTimeReached(state.turboCutoffHour, state.turboTargetTimestamp)) {
-        if (!state.turboAbortedOnLoad) {
+      const initBlock = shouldBlockAutoTranslationOnInit({
+        turboAbortedOnLoad: state.turboAbortedOnLoad,
+        isTranslationCancelled: state.isTranslationCancelled,
+        isTurboMode: state.isTurboMode,
+        turboCutoffHour: state.turboCutoffHour,
+        turboTargetTimestamp: state.turboTargetTimestamp
+      });
+      if (initBlock.blocked) {
+        if (initBlock.shouldAbortTurbo) {
           await abortTurboMode("\uCD08\uAE30\uD654 \uC2DC\uAC04 \uB3C4\uB2EC");
         }
         logToSidebar("\u23F0 [\uC815\uAC01 \uB3C4\uB2EC] \uCF8C\uC18D\uBAA8\uB4DC \uCD08\uAE30\uD654 \uC815\uAC01\uC5D0 \uB3C4\uB2EC\uD558\uC5EC \uC790\uB3D9 \uBC88\uC5ED\uC774 \uC911\uB2E8\uB418\uC5C8\uC2B5\uB2C8\uB2E4.", "log-error");
       } else {
+        if (hasAutoTranslateNext) {
+          showLanovelHud("\uC0C8 \uD68C\uCC28 \uC790\uB3D9 \uBC88\uC5ED\uC744 \uC2DC\uC791\uD569\uB2C8\uB2E4!", "\u26A1", 2500);
+        }
         if (hasUntranslatedParagraphs()) {
           showSidebar();
           translateAllPTags(false);

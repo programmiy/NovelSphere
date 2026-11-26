@@ -206,6 +206,9 @@ export async function setTurboMode(enabled: boolean, manual = true): Promise<voi
 export async function abortTurboMode(reason = '초기화 시간 도달'): Promise<void> {
   const wasTurbo = state.isTurboMode;   // 신데렐라 새로고침 후 쾌속모드 복원용
   state.isTranslationCancelled = true;
+  if (reason === '초기화 시간 도달') {
+    state.turboAbortedOnLoad = true;
+  }
   state.isTurboMode = false;
   state.turboTargetTimestamp = 0;
   try {
@@ -427,6 +430,7 @@ export async function saveAllTranslations(itemsToSave: any[]): Promise<void> {
  */
 export function startFullRetranslation(): void {
   logToSidebar('번역을 처음부터 다시 시작합니다.');
+  state.turboAbortedOnLoad = false;
   const tableBody = document.getElementById('translation-table-body');
   if (tableBody) tableBody.innerHTML = '';
   state.translationCache.clear();
@@ -443,6 +447,7 @@ let isNonStorySkipNavigating = false;
 export async function translateAllPTags(isRetranslation = false): Promise<void> {
   if (isRetranslation) {
     isNonStorySkipNavigating = false;
+    state.turboAbortedOnLoad = false;
   }
   if (isTranslatingInProgress || (!isRetranslation && isNonStorySkipNavigating)) {
     console.log('[translateAllPTags] 이미 번역 또는 공지 스킵 이동이 진행 중이므로 중복 실행을 차단합니다.');

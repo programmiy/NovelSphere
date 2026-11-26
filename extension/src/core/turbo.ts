@@ -118,6 +118,32 @@ export function checkCutoffTimeReached(turboCutoffHour: number | null, turboTarg
   return Date.now() >= target;
 }
 
+export interface AutoTranslationInitFlags {
+  turboAbortedOnLoad: boolean;
+  isTranslationCancelled: boolean;
+  isTurboMode: boolean;
+  turboCutoffHour: number | null;
+  turboTargetTimestamp: number;
+}
+
+/**
+ * 페이지 초기화 시 자동 번역을 차단해야 하는지 단일 판별합니다.
+ * - 정각 중단(turboAbortedOnLoad) 또는 중지 상태(isTranslationCancelled)면 일반 모드에서도 자동 번역을 차단합니다.
+ * - 쾌속모드가 켜진 상태에서 정각을 넘겼으면 abortTurboMode 호출이 필요함을 함께 반환합니다.
+ */
+export function shouldBlockAutoTranslationOnInit(flags: AutoTranslationInitFlags): {
+  blocked: boolean;
+  shouldAbortTurbo: boolean;
+} {
+  if (flags.turboAbortedOnLoad || flags.isTranslationCancelled) {
+    return { blocked: true, shouldAbortTurbo: false };
+  }
+  if (flags.isTurboMode && checkCutoffTimeReached(flags.turboCutoffHour, flags.turboTargetTimestamp)) {
+    return { blocked: true, shouldAbortTurbo: true };
+  }
+  return { blocked: false, shouldAbortTurbo: false };
+}
+
 export function getCurrentQuotaWindow(now: Date = new Date(), turboCutoffHour: number | null = null): string {
   if (turboCutoffHour === 16 || turboCutoffHour === 17) {
     const year = now.getFullYear();

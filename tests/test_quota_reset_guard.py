@@ -100,3 +100,91 @@ def test_quota_stop_state_dynamic_next_reset_dt():
     assert _stop_state.check_and_update(t_after, get_next_quota_reset_dt(t_after)) is False
     assert _stop_state._armed is False
 
+
+def test_quota_stop_state_same_url_burst_guard():
+    """
+    정각 503 중단 발동 직후 3초 이내 동일 URL 이중 초기화 재요청은 연속 차단(True)하고,
+    4초 이후(신데렐라 복구) 또는 다른 URL 요청은 정상 통과(False)시키는지 검증합니다.
+    """
+    _stop_state.reset()
+    ep_url = "https://kakuyomu.jp/works/16817139556989533044/episodes/16818093080785601326"
+    other_url = "https://kakuyomu.jp/works/16817139556989533044/episodes/99999999999999999999"
+
+    t_before = datetime.datetime(2026, 11, 26, 16, 59, 36)
+    assert _stop_state.check_and_update(t_before, get_next_quota_reset_dt(t_before), url=ep_url) is False
+
+    # 정각 도달: 1차 요청 503 중단
+    t_first = datetime.datetime(2026, 11, 26, 17, 0, 43)
+    assert _stop_state.check_and_update(t_first, get_next_quota_reset_dt(t_first), url=ep_url) is True
+
+    # 1초 뒤 동일 URL 이중 초기화 요청 -> 버스트 가드로 차단
+    t_burst = datetime.datetime(2026, 11, 26, 17, 0, 44)
+    assert _stop_state.check_and_update(t_burst, get_next_quota_reset_dt(t_burst), url=ep_url) is True
+
+    # 2초 뒤 다른 URL 수동 요청 -> 정상 통과
+    t_other = datetime.datetime(2026, 11, 26, 17, 0, 45)
+    assert _stop_state.check_and_update(t_other, get_next_quota_reset_dt(t_other), url=other_url) is False
+
+    # 5초 뒤 신데렐라 새로고침 복구 요청 -> 정상 통과
+    t_cinderella = datetime.datetime(2026, 11, 26, 17, 0, 48)
+    assert _stop_state.check_and_update(t_cinderella, get_next_quota_reset_dt(t_cinderella), url=ep_url) is False
+
+
+def test_assign_unclassified_novel_folder_max_timestamp_isolation():
+    """
+    assign_unclassified_novel_folder가 max_timestamp 지정 시 기준 시각 이전 회차만 폴더로 이동하고
+    기준 시각 이후 회차는 미분류 상태와 custom_folder_name 예약을 보존하는지 격리 DB에서 검증합니다.
+    """
+    from server.database import get_sqlite_conn
+    from server.routers.unclassified import AssignFolderRequest, assign_unclassified_novel_folder
+
+    conn = get_sqlite_conn()
+    cur = conn.cursor()
+    cur.execute("DELETE FROM translations WHERE url LIKE 'https://kakuyomu.jp/works/999000111%'")
+    cur.execute("DELETE FROM novel_works WHERE work_id = 'kakuyomu:999000111'")
+    cur.execute("DELETE FROM book_activity WHERE folderName = '테스트분리폴더'")
+
+    cur.execute(
+        """
+        INSERT INTO novel_works (work_id, platform, novel_title, work_url, custom_folder_name, created_at, updated_at)
+        VALUES ('kakuyomu:999000111', 'Kakuyomu', '테스트작품', 'https://kakuyomu.jp/works/999000111', '테스트분리폴더', 1000, 1000)
+        """
+    )
+    cur.execute(
+        """
+        INSERT INTO translations (url, pid, original, translated, timestamp, updated_at, folderName, title)
+        VALUES
+            ('https://kakuyomu.jp/works/999000111/episodes/1', 'p1', '原1', '번1', 1795679900, 1795679900, NULL, '1화'),
+            ('https://kakuyomu.jp/works/999000111/episodes/2', 'p1', '原2', '번2', 1795680100, 1795680100, NULL, '2화')
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    res = assign_unclassified_novel_folder(
+        AssignFolderRequest(
+            work_id="kakuyomu:999000111",
+            target_folder="테스트분리폴더",
+            work_url="https://kakuyomu.jp/works/999000111",
+            max_timestamp=1795680000,
+        )
+    )
+    assert res["success"] is True
+    assert res["updated_count"] == 1
+
+    conn = get_sqlite_conn()
+    cur = conn.cursor()
+    rows = cur.execute(
+        "SELECT url, folderName, toc_sort_order FROM translations WHERE url LIKE 'https://kakuyomu.jp/works/999000111%' ORDER BY url"
+    ).fetchall()
+    nw = cur.execute(
+        "SELECT matched_folder, custom_folder_name FROM novel_works WHERE work_id = 'kakuyomu:999000111'"
+    ).fetchone()
+    conn.close()
+
+    assert rows[0][1] == "테스트분리폴더"
+    assert rows[0][2] == 0
+    assert rows[1][1] is None
+    assert nw[0] == "테스트분리폴더"
+    assert nw[1] == "테스트분리폴더"
+
