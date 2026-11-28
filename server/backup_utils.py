@@ -83,17 +83,90 @@ def get_db_metrics(db_path: str) -> Optional[Tuple[int, int, int]]:
         logger.warning(f"[DB Metrics] 메트릭 조회 실패 ({db_path}): {e}")
     return None
 
+def _is_same_filesystem(path_a: str, path_b: str) -> bool:
+    """두 경로가 동일한 드라이브/파일시스템에 속하는지 판별합니다."""
+    abs_a = os.path.abspath(path_a)
+    abs_b = os.path.abspath(path_b)
+    if os.name == "nt":
+        drive_a = os.path.splitdrive(abs_a)[0].upper()
+        drive_b = os.path.splitdrive(abs_b)[0].upper()
+        if drive_a and drive_b:
+            return drive_a == drive_b
+
+    def _existing_path(target: str) -> str:
+        cur = target
+        while cur and not os.path.exists(cur):
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
+        return cur
+
+    try:
+        return os.stat(_existing_path(abs_a)).st_dev == os.stat(_existing_path(abs_b)).st_dev
+    except OSError:
+        return False
+
+
+def _cleanup_sqlite_temp_files(base_path: str) -> None:
+    """임시 SQLite 파일(.tmp) 및 동반 -wal/-shm 파일을 안전하게 제거합니다."""
+    for suffix in ("", "-wal", "-shm"):
+        target = base_path + suffix
+        if os.path.exists(target):
+            try:
+                os.remove(target)
+            except Exception as e:
+                logger.warning(f"[DB Backup] 임시 파일 정리 실패 ({target}): {e}")
+
+
+def _transfer_verified_backup(
+    staged_path: str,
+    dst_path: str,
+    chunk_size: int = 8 * 1024 * 1024
+) -> None:
+    """로컬에서 검증 완료된 백업 파일을 대상 디스크로 순차 스트리밍 전송 후 원자적 교체합니다."""
+    dst_temp_path = f"{dst_path}.tmp"
+    src_size = os.path.getsize(staged_path)
+    _cleanup_sqlite_temp_files(dst_temp_path)
+    written = 0
+    try:
+        with open(staged_path, "rb") as rf, open(dst_temp_path, "wb") as wf:
+            while True:
+                chunk = rf.read(chunk_size)
+                if not chunk:
+                    break
+                wf.write(chunk)
+                written += len(chunk)
+            wf.flush()
+            os.fsync(wf.fileno())
+
+        dst_size = os.path.getsize(dst_temp_path)
+        if written != src_size or dst_size != src_size:
+            raise IOError(
+                f"백업 파일 전송 크기 불일치 (원본={src_size}, 기록={written}, 대상={dst_size})"
+            )
+
+        os.replace(dst_temp_path, dst_path)
+    except Exception:
+        _cleanup_sqlite_temp_files(dst_temp_path)
+        raise
+
+
 def perform_sqlite_backup(src_path: str, dst_path: str):
     """Safely backs up a SQLite database (including WAL mode) using the online backup API."""
-    src_conn = sqlite3.connect(src_path, timeout=30)
+    dst_conn = sqlite3.connect(dst_path, timeout=30)
     try:
-        dst_conn = sqlite3.connect(dst_path, timeout=30)
+        src_conn = sqlite3.connect(src_path, timeout=30)
         try:
             src_conn.backup(dst_conn)
         finally:
-            dst_conn.close()
+            src_conn.close()
+        try:
+            dst_conn.execute("PRAGMA journal_mode=DELETE").fetchone()
+        except Exception as e:
+            logger.debug(f"[DB Backup] journal_mode=DELETE 정규화 생략: {e}")
     finally:
-        src_conn.close()
+        dst_conn.close()
 
 def rotate_backups(backup_dir: str, max_backups: int = 5):
     """
@@ -179,7 +252,8 @@ def create_unified_backup(
     force: bool = False,
     cooldown_hours: float = 1.0,
     cooldown_days: Optional[float] = None,
-    max_backups: int = 5
+    max_backups: int = 5,
+    staging_dir: Optional[str] = None
 ) -> Dict[str, Any]:
     """
     스마트 스킵 및 비정상 음수 역전 감지(Negative Diff Anomaly) 기능이 적용된 통합 DB 백업 함수.
@@ -190,6 +264,7 @@ def create_unified_backup(
        정상 승인된 삭제 건수를 제외하고도 유실이 의심되면:
        🛑 백업을 즉각 중단하고, 과거 백업본을 100% 동결 보존하며, 모바일 앱으로 비상 경보 발송!
     4. 임시 파일 백업 후 무결성 검사(PRAGMA integrity_check) 검증 완료 후 원자적 교체
+       (소스 DB와 대상 백업 폴더가 다른 드라이브면 로컬 스테이징에서 검증 완료 후 순차 이동·저장)
     5. 검증 완료된 새 백업이 생성된 경우에만 안전하게 이전 백업 회전(최신 5개 보존)
     """
     os.makedirs(backup_dir, exist_ok=True)
@@ -291,37 +366,62 @@ def create_unified_backup(
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     backup_filename = f"translations_backup_{timestamp}.db"
     backup_path = os.path.join(backup_dir, backup_filename)
-    temp_backup_path = f"{backup_path}.tmp"
+
+    src_dir = os.path.dirname(os.path.abspath(src_db_path))
+    abs_backup_dir = os.path.abspath(backup_dir)
+    if staging_dir is not None:
+        abs_staging = os.path.abspath(staging_dir)
+        use_cross_drive_staging = (abs_staging != abs_backup_dir)
+        effective_staging_dir = abs_staging
+    elif not _is_same_filesystem(src_dir, abs_backup_dir):
+        use_cross_drive_staging = True
+        effective_staging_dir = os.path.join(src_dir, ".backup_staging")
+    else:
+        use_cross_drive_staging = False
+        effective_staging_dir = abs_backup_dir
+
+    if use_cross_drive_staging:
+        os.makedirs(effective_staging_dir, exist_ok=True)
+        for f in os.listdir(effective_staging_dir):
+            if ".tmp" in f:
+                try:
+                    os.remove(os.path.join(effective_staging_dir, f))
+                except Exception:
+                    pass
+        work_temp_path = os.path.join(effective_staging_dir, f"{backup_filename}.tmp")
+    else:
+        work_temp_path = f"{backup_path}.tmp"
 
     try:
-        if os.path.exists(temp_backup_path):
-            os.remove(temp_backup_path)
+        _cleanup_sqlite_temp_files(work_temp_path)
+        perform_sqlite_backup(src_db_path, work_temp_path)
 
-        perform_sqlite_backup(src_db_path, temp_backup_path)
-
-        # 무결성 검사
-        chk_conn = sqlite3.connect(f"file:{os.path.abspath(temp_backup_path)}?mode=ro", uri=True, timeout=15)
-        chk_cur = chk_conn.cursor()
-        chk_cur.execute("PRAGMA integrity_check")
-        chk_res = chk_cur.fetchone()[0]
-        chk_conn.close()
+        # 무결성 검사 (로컬 스테이징 시 SSD에서 고속 검증 완료 후 이동)
+        chk_conn = sqlite3.connect(f"file:{os.path.abspath(work_temp_path)}?mode=ro", uri=True, timeout=15)
+        try:
+            chk_cur = chk_conn.cursor()
+            chk_cur.execute("PRAGMA integrity_check")
+            chk_res = chk_cur.fetchone()[0]
+        finally:
+            chk_conn.close()
 
         if chk_res != "ok":
-            if os.path.exists(temp_backup_path):
-                os.remove(temp_backup_path)
             raise ValueError(f"신규 백업본 무결성 검사 실패: {chk_res}")
 
-        # 원자적 파일 교체
-        os.replace(temp_backup_path, backup_path)
-        logger.info(f"[DB Backup] 안전 검증 완료된 신규 백업 생성 성공: {backup_filename} ({curr_rows:,}건)")
+        if use_cross_drive_staging:
+            _transfer_verified_backup(work_temp_path, backup_path)
+            logger.info(
+                f"[DB Backup] 로컬 검증 완료 후 대상 폴더로 안전 이동 저장 성공: {backup_filename} ({curr_rows:,}건)"
+            )
+        else:
+            # 원자적 파일 교체
+            os.replace(work_temp_path, backup_path)
+            logger.info(f"[DB Backup] 안전 검증 완료된 신규 백업 생성 성공: {backup_filename} ({curr_rows:,}건)")
     except Exception as e:
         logger.error(f"[DB Backup] 백업 생성 실패: {e}")
-        if os.path.exists(temp_backup_path):
-            try:
-                os.remove(temp_backup_path)
-            except Exception:
-                pass
         raise e
+    finally:
+        _cleanup_sqlite_temp_files(work_temp_path)
 
     # 4. 검증 완료된 경우에만 안전하게 이전 백업 회전
     rotate_backups(backup_dir, max_backups=max_backups)
@@ -330,5 +430,6 @@ def create_unified_backup(
         "created": True,
         "backup_file": backup_filename,
         "curr_rows": curr_rows,
+        "staged_locally": use_cross_drive_staging,
         "message": f"새 백업이 안전하게 생성되었습니다: {backup_filename} ({curr_rows:,}건)"
     }

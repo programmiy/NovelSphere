@@ -13,6 +13,7 @@ __pycache__/
 model_training/venv/
 *.pyc
 /server/backups/
+/server/.backup_staging/
 server/settings.json
 server/logs/
 logs/
