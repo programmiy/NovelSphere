@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { EpisodeItem } from '../../lib/api';
+  import type { ParagraphRowHandlers } from '../../lib/paragraphHandlers';
   import { renderNovelRubyHtml } from '../../lib/ruby';
   import { translationsStore } from '../../stores/translations.svelte';
   import { toast } from '../../lib/toast.svelte';
@@ -10,10 +11,12 @@
     item,
     isHighlighted = false,
     showEpisodeContext = false,
+    handlers,
   }: {
     item: EpisodeItem;
     isHighlighted?: boolean;
     showEpisodeContext?: boolean;
+    handlers?: ParagraphRowHandlers;
   } = $props();
 
   let editing = $state(false);
@@ -21,7 +24,12 @@
   let saving = $state(false);
   let retranslating = $state(false);
 
-  const isSelected = $derived(translationsStore.selectedIds.has(item.id));
+  const isSelected = $derived(
+    handlers ? handlers.isSelected(item.id) : translationsStore.selectedIds.has(item.id)
+  );
+  const showAbnormalActions = $derived(
+    handlers?.showAbnormalActions ?? translationsStore.viewMode === 'abnormal'
+  );
   const renderedRuby = $derived(renderNovelRubyHtml(item.translated || ''));
   const targetUrl = $derived.by(() => {
     const base = (item.url || '').split('#')[0];
@@ -52,7 +60,11 @@
     if (saving) return;
     saving = true;
     try {
-      await translationsStore.saveItemTranslation(item, draftText);
+      if (handlers) {
+        await handlers.onSave(item, draftText);
+      } else {
+        await translationsStore.saveItemTranslation(item, draftText);
+      }
       editing = false;
     } catch (err) {
       toast.show(`저장 실패: ${err instanceof Error ? err.message : String(err)}`, 'error');
@@ -80,7 +92,9 @@
     if (!ok) return;
     retranslating = true;
     try {
-      const next = await translationsStore.retranslateItem(item);
+      const next = handlers
+        ? await handlers.onRetranslate(item)
+        : await translationsStore.retranslateItem(item);
       if (next !== null && editing) {
         draftText = next;
       }
@@ -99,7 +113,8 @@
       danger: true,
     });
     if (!ok) return;
-    await translationsStore.excludeItems([item.id]);
+    if (handlers) await handlers.onExclude([item.id]);
+    else await translationsStore.excludeItems([item.id]);
   }
 
   async function handleDelete() {
@@ -110,7 +125,8 @@
       danger: true,
     });
     if (!ok) return;
-    await translationsStore.deleteItems([item.id]);
+    if (handlers) await handlers.onDelete([item.id]);
+    else await translationsStore.deleteItems([item.id]);
   }
 
   function handleCopyOriginal() {
@@ -155,7 +171,9 @@
       <input
         type="checkbox"
         checked={isSelected}
-        onchange={() => translationsStore.toggleSelectId(item.id)}
+        onchange={() =>
+          handlers ? handlers.onToggleSelect(item.id) : translationsStore.toggleSelectId(item.id)
+        }
         aria-label={`${item.pid} 선택`}
       />
       <span class="pid-chip font-mono">{item.pid || `#${item.id}`}</span>
@@ -216,7 +234,7 @@
         🔗 원본 ↗
       </a>
 
-      {#if translationsStore.viewMode === 'abnormal'}
+      {#if showAbnormalActions}
         <button
           type="button"
           class="btn btn-xs btn-emerald"

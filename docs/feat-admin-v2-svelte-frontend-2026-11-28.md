@@ -24,12 +24,12 @@
 | :--- | :--- | :--- |
 | **빌드·설정** | `frontend/package.json`, `vite.config.ts`, `tsconfig.json`, `index.html` | Svelte 5 + Vite 정적 번들러(`../server/static/v2`), `/api` 프록시, `color-scheme` FOUC 방지 |
 | **디자인·FX** | `frontend/src/styles/{layers,tokens,components}.css`<br>`frontend/src/lib/fx/{theme.svelte.ts,sound.ts,ParticleCanvas.svelte,DotMatrixLoader.svelte}` | `@layer` 기반 `light-dark()` 시맨틱 토큰, 6대 루비/방점, 지연 오디오 풀, `contentvisibilityautostatechange` 기반 rAF 정지 파티클 |
-| **유틸·다이얼로그** | `frontend/src/lib/{api.ts,ruby.ts,dialog.ts,router.svelte.ts,toast.svelte.ts,confirm.svelte.ts}` | 타입 안전 API 래퍼, 6대 루비·방점 XSS 안전 파서, 네이티브 `<dialog>` 액션(`closedby` 폴백 & `returnValue` 리셋), History 라우터 |
-| **상태 스토어** | `frontend/src/stores/{app.svelte.ts,translations.svelte.ts}` | SSE `/api/notifications/stream`·배지·모달 상태, 3-Tier 트리/캐시·이상번역·원문정리·선택·유사문장 독 상태 |
+| **유틸·다이얼로그** | `frontend/src/lib/{api.ts,ruby.ts,dialog.ts,router.svelte.ts,toast.svelte.ts,confirm.svelte.ts,paragraphHandlers.ts,unclassifiedUtils.ts}` | 타입 안전 API 래퍼, 6대 루비·방점 XSS 안전 파서, 네이티브 `<dialog>` 액션(`closedby` 폴백 & `returnValue` 리셋), History 라우터, `ParagraphRow` 핸들러 인터페이스, 미분류 정렬/표시제목/플랫폼 톤 유틸 |
+| **상태 스토어** | `frontend/src/stores/{app.svelte.ts,translations.svelte.ts,unclassified.svelte.ts}` | SSE `/api/notifications/stream`·배지·모달 상태, 3-Tier 트리/캐시·이상번역·원문정리·선택·유사문장 독 상태, 미분류 소설·회차·단락 캐시 및 일괄/개별 CRUD 동기화 스토어 |
 | **셸 & 모달** | `frontend/src/components/shell/{CyberRail,TelemetryHud,ToastHost}.svelte`<br>`frontend/src/components/modals/{CommandPalette,FindReplaceModal,AppReleaseModal,ConfirmDialog}.svelte` | 접이식 레일, 54px 상단 HUD, `Ctrl+K` 팔레트, 정규식 찾아바꾸기, APK XHR 진행률 업로드/릴리즈 관리 |
-| **번역 브라우저** | `frontend/src/views/TranslationsView.svelte`<br>`frontend/src/components/translations/{NovelExplorerPane,EpisodeEditorPane,ParagraphRow,BulkActionBar,SimilarDock}.svelte` | 2단 탐색기(일반/검열 분리·FTS5 검색·모드 탭), `@tanstack/svelte-virtual` 단락 편집기, 벌크 독, 유사 번역 추천 독 |
-| **승격 워크스페이스** | `frontend/src/views/{AnalyticsView,UnclassifiedView,RestoreView,HighlightsView}.svelte`<br>`frontend/src/components/charts/EChart.svelte` | ECharts 5탭 번역 통계 + Decisions 통계 스위처 + 트렌드 확대 `<dialog>`, 미분류 2단 귀속, 알림/휴지통/예외 3탭, 태블릿 마킹 점프 |
-| **서버·테스트** | `server/routers/ui.py` (`_serve_v2_spa`, `/v2`, `/v2/{full_path:path}`)<br>`server/static/v2/`<br>`frontend/src/lib/__tests__/{ruby,theme}.test.ts`<br>`tests/test_v2_ui_route.py` | SPA 서빙 + V1 무손상 유지 검증, 루비/다크모드/라우트 테스트 |
+| **번역 브라우저** | `frontend/src/views/TranslationsView.svelte`<br>`frontend/src/components/translations/{NovelExplorerPane,EpisodeEditorPane,ParagraphRow,BulkActionBar,SimilarDock}.svelte` | 2단 탐색기(일반/검열 분리·FTS5 검색·모드 탭), `@tanstack/svelte-virtual` 단락 편집기(`handlers` 주입 지원), 벌크 독, 유사 번역 추천 독 |
+| **승격 워크스페이스** | `frontend/src/views/{AnalyticsView,UnclassifiedView,RestoreView,HighlightsView}.svelte`<br>`frontend/src/components/charts/EChart.svelte` | ECharts 5탭 번역 통계 + Decisions 통계 스위처 + 트렌드 확대 `<dialog>`, 미분류 2단 회차·가상 스크롤 편집·예약/자동매칭·벌크/유사독 통합 뷰, 알림/휴지통/예외 3탭, 태블릿 마킹 점프 |
+| **서버·테스트** | `server/routers/ui.py` (`_serve_v2_spa`, `/v2`, `/v2/{full_path:path}`)<br>`server/static/v2/`<br>`frontend/src/lib/__tests__/{ruby,theme,unclassified}.test.ts`<br>`tests/test_v2_ui_route.py` | SPA 서빙 + V1 무손상 유지 검증, 루비/다크모드/미분류/라우트 테스트 |
 
 ---
 

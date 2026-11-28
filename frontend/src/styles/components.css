@@ -214,6 +214,12 @@
     border: 1px solid var(--border-danger);
   }
 
+  .badge-blue {
+    background: var(--tint-blue);
+    color: var(--accent-blue);
+    border: 1px solid color-mix(in srgb, var(--accent-blue) 42%, transparent);
+  }
+
   /* Top-rendered Ruby & Bouten (6-type fidelity) */
   ruby.novel-ruby {
     ruby-position: over;
