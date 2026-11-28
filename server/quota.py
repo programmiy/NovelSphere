@@ -32,6 +32,8 @@ _QUOTA_STATS_CACHE: Dict[str, Any] = {
     "expires_at": 0.0,
     "trans_count": 0,
     "episodes_count": 0,
+    "kr_chars": 0,
+    "jp_chars": 0,
 }
 
 
@@ -62,6 +64,10 @@ __all__ = [
     "get_quota_summary",
     "record_api_call",
     "DEFAULT_QUOTA_LIMIT",
+    "CHUNK_SOFT_CHAR_TARGET",
+    "CHUNK_HARD_CHAR_LIMIT",
+    "compute_rpd_efficiency",
+    "get_today_api_call_breakdown",
     "DECISION_MODEL_NAME",
     "DECISION_DAILY_RPD_LIMIT",
     "DECISION_RPM_LIMIT",
@@ -116,11 +122,194 @@ def _get_quota_date_window_info(quota_date: str) -> Dict[str, Any]:
 # 쿼터 기본 할당량 (기본 모델 기준 500회)
 DEFAULT_QUOTA_LIMIT = 500
 
+# 청커(extension/src/core/chunker.ts) 1회 호출당 목표 및 상한 기준
+CHUNK_SOFT_CHAR_TARGET = 1840
+CHUNK_HARD_CHAR_LIMIT = 2000
+CHUNK_DENSITY_LOW_CHARS = 18.0
+CHUNK_DENSITY_HIGH_CHARS = 34.0
+CHUNK_DIALOGUE_PARA_TARGET = 70
+CHUNK_DENSE_PARA_TARGET = 50
+CHUNK_HARD_PARA_LIMIT = 75
+
 # Gemini Decisions API 무료 티어 기준 할당량 (기존 번역 모델과 완전 분리)
 DECISION_MODEL_NAME = "gemini-decision-1"
 DECISION_DAILY_RPD_LIMIT = 10000
 DECISION_RPM_LIMIT = 200
 DECISION_TPM_LIMIT = 50000
+
+
+def compute_rpd_efficiency(
+    *,
+    total_calls: int,
+    ok_calls: int,
+    paragraphs: int,
+    jp_chars: int,
+    kr_chars: int,
+    remaining_rpd: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    청커(chunker.ts)의 실제 목표 상한(원문 JP 1,840자, 밀도 연동 50~70문단) 기준으로
+    1 RPD당 번역 충전 효율(%) 및 주도 축, 순수 청킹 효율(200 OK), 잔여 예상치를 산출합니다.
+    """
+    total_c = max(0, int(total_calls or 0))
+    ok_c = max(0, int(ok_calls or 0))
+    err_c = max(0, total_c - ok_c)
+    paras = max(0, int(paragraphs or 0))
+    jp_c = max(0, int(jp_chars or 0))
+    kr_c = max(0, int(kr_chars or 0))
+
+    avg_jp_per_para = round(jp_c / paras, 1) if paras > 0 else 0.0
+    avg_kr_per_para = round(kr_c / paras, 1) if paras > 0 else 0.0
+
+    if paras == 0:
+        para_target = 60
+        density_label = "대기"
+    else:
+        density_ratio = max(
+            0.0,
+            min(
+                1.0,
+                (avg_jp_per_para - CHUNK_DENSITY_LOW_CHARS)
+                / (CHUNK_DENSITY_HIGH_CHARS - CHUNK_DENSITY_LOW_CHARS),
+            ),
+        )
+        para_target = round(
+            CHUNK_DIALOGUE_PARA_TARGET
+            - density_ratio * (CHUNK_DIALOGUE_PARA_TARGET - CHUNK_DENSE_PARA_TARGET)
+        )
+        if avg_jp_per_para >= CHUNK_DENSITY_HIGH_CHARS:
+            density_label = "고밀도 서술"
+        elif avg_jp_per_para <= CHUNK_DENSITY_LOW_CHARS:
+            density_label = "짧은 대사"
+        else:
+            density_label = "균형 서술"
+
+    def _calc_axis(denom: int) -> Dict[str, Any]:
+        if denom <= 0:
+            return {
+                "eff_pct": None,
+                "raw_eff_pct": None,
+                "char_eff_pct": None,
+                "raw_char_eff_pct": None,
+                "para_eff_pct": None,
+                "raw_para_eff_pct": None,
+                "jp_chars_per_call": 0,
+                "kr_chars_per_call": 0,
+                "paras_per_call": 0.0,
+                "dominant_axis": "none",
+                "dominant_axis_label": "대기",
+            }
+        jp_per = jp_c / denom
+        kr_per = kr_c / denom
+        p_per = paras / denom
+        raw_char = round((jp_per / CHUNK_SOFT_CHAR_TARGET) * 100.0, 1)
+        raw_para = round((p_per / max(1, para_target)) * 100.0, 1)
+        raw_eff = max(raw_char, raw_para)
+        eff = round(min(raw_eff, 100.0), 1)
+        char_eff = round(min(raw_char, 100.0), 1)
+        para_eff = round(min(raw_para, 100.0), 1)
+
+        if jp_c == 0 and paras == 0:
+            dom = "none"
+            dom_label = "대기"
+        elif abs(raw_char - raw_para) <= 5.0:
+            dom = "balanced"
+            dom_label = "균형"
+        elif raw_char > raw_para:
+            dom = "chars"
+            dom_label = "글자"
+        else:
+            dom = "paragraphs"
+            dom_label = "문단"
+
+        return {
+            "eff_pct": eff,
+            "raw_eff_pct": round(raw_eff, 1),
+            "char_eff_pct": char_eff,
+            "raw_char_eff_pct": raw_char,
+            "para_eff_pct": para_eff,
+            "raw_para_eff_pct": raw_para,
+            "jp_chars_per_call": round(jp_per),
+            "kr_chars_per_call": round(kr_per),
+            "paras_per_call": round(p_per, 1),
+            "dominant_axis": dom,
+            "dominant_axis_label": dom_label,
+        }
+
+    eff_data = _calc_axis(total_c)
+    pure_data = _calc_axis(ok_c)
+
+    if eff_data["eff_pct"] is None:
+        grade = "idle"
+    elif eff_data["eff_pct"] >= 80.0:
+        grade = "optimal"
+    elif eff_data["eff_pct"] >= 55.0:
+        grade = "warn"
+    else:
+        grade = "low"
+
+    if eff_data["eff_pct"] is not None and pure_data["eff_pct"] is not None:
+        error_loss_pct = round(max(0.0, pure_data["eff_pct"] - eff_data["eff_pct"]), 1)
+    else:
+        error_loss_pct = 0.0
+
+    rem = max(0, int(remaining_rpd)) if remaining_rpd is not None else None
+    if rem is not None:
+        expansion = (kr_c / jp_c) if (jp_c > 0 and kr_c > 0) else 1.16
+        est_max_jp = rem * CHUNK_SOFT_CHAR_TARGET
+        est_max_kr = round(est_max_jp * expansion)
+        est_hard_max_jp = rem * CHUNK_HARD_CHAR_LIMIT
+        if total_c > 0 and eff_data["jp_chars_per_call"] > 0:
+            est_pace_jp = rem * eff_data["jp_chars_per_call"]
+            est_pace_kr = rem * eff_data["kr_chars_per_call"]
+        else:
+            est_pace_jp = est_max_jp
+            est_pace_kr = est_max_kr
+    else:
+        est_pace_jp = None
+        est_pace_kr = None
+        est_max_jp = None
+        est_max_kr = None
+        est_hard_max_jp = None
+
+    return {
+        "total_calls": total_c,
+        "ok_calls": ok_c,
+        "error_calls": err_c,
+        "char_target": CHUNK_SOFT_CHAR_TARGET,
+        "char_hard_limit": CHUNK_HARD_CHAR_LIMIT,
+        "para_target": para_target,
+        "para_hard_limit": CHUNK_HARD_PARA_LIMIT,
+        "avg_jp_per_para": avg_jp_per_para,
+        "avg_kr_per_para": avg_kr_per_para,
+        "density_label": density_label,
+        "eff_pct": eff_data["eff_pct"],
+        "raw_eff_pct": eff_data["raw_eff_pct"],
+        "char_eff_pct": eff_data["char_eff_pct"],
+        "raw_char_eff_pct": eff_data["raw_char_eff_pct"],
+        "para_eff_pct": eff_data["para_eff_pct"],
+        "raw_para_eff_pct": eff_data["raw_para_eff_pct"],
+        "jp_chars_per_call": eff_data["jp_chars_per_call"],
+        "kr_chars_per_call": eff_data["kr_chars_per_call"],
+        "paras_per_call": eff_data["paras_per_call"],
+        "dominant_axis": eff_data["dominant_axis"],
+        "dominant_axis_label": eff_data["dominant_axis_label"],
+        "grade": grade,
+        "pure_eff_pct": pure_data["eff_pct"],
+        "pure_raw_eff_pct": pure_data["raw_eff_pct"],
+        "pure_char_eff_pct": pure_data["char_eff_pct"],
+        "pure_para_eff_pct": pure_data["para_eff_pct"],
+        "pure_jp_chars_per_call": pure_data["jp_chars_per_call"],
+        "pure_kr_chars_per_call": pure_data["kr_chars_per_call"],
+        "pure_paras_per_call": pure_data["paras_per_call"],
+        "error_loss_pct": error_loss_pct,
+        "remaining_rpd": rem,
+        "est_remaining_jp_chars_pace": est_pace_jp,
+        "est_remaining_kr_chars_pace": est_pace_kr,
+        "est_remaining_jp_chars_max": est_max_jp,
+        "est_remaining_kr_chars_max": est_max_kr,
+        "est_remaining_jp_chars_hard_max": est_hard_max_jp,
+    }
 
 
 def _to_kst_datetime(dt: Optional[datetime.datetime] = None) -> datetime.datetime:
@@ -251,6 +440,43 @@ def _seed_calls_from_translations_if_needed(db, window_start_ts: int) -> int:
         return 0
 
 
+def get_today_api_call_breakdown(window_start_ts: Optional[int] = None) -> Dict[str, int]:
+    """현재 쿼터 주기 내 번역용 API 호출의 총계·성공(200)·오류 분포를 단일 집계로 반환합니다."""
+    resolved_start_ts = (
+        window_start_ts if window_start_ts is not None else get_current_quota_window_start_ts()
+    )
+    session_factory = SessionLocal if SessionLocal is not _ORIG_SESSION_LOCAL else sdb.SessionLocal
+    try:
+        from sqlalchemy import case
+        with session_factory() as db:
+            row = db.query(
+                func.count(ApiCallLog.id),
+                func.coalesce(func.sum(case((ApiCallLog.status_code == 200, 1), else_=0)), 0),
+                func.coalesce(func.sum(case((ApiCallLog.status_code != 200, 1), else_=0)), 0),
+                func.coalesce(func.sum(case((ApiCallLog.status_code == 503, 1), else_=0)), 0),
+                func.coalesce(func.sum(case((ApiCallLog.status_code == 429, 1), else_=0)), 0),
+            ).filter(
+                ApiCallLog.timestamp >= resolved_start_ts,
+                _real_translation_call_filter(),
+            ).one()
+            return {
+                "total_calls": int(row[0] or 0),
+                "ok_calls": int(row[1] or 0),
+                "error_calls": int(row[2] or 0),
+                "error_503_calls": int(row[3] or 0),
+                "error_429_calls": int(row[4] or 0),
+            }
+    except Exception as e:
+        logger.warning(f"[QuotaTracker] API 호출 분포 집계 실패: {e}")
+        return {
+            "total_calls": 0,
+            "ok_calls": 0,
+            "error_calls": 0,
+            "error_503_calls": 0,
+            "error_429_calls": 0,
+        }
+
+
 def get_today_api_call_count() -> int:
     """현재 쿼터 주기(오후 4시/5시 기준) 내의 번역용 API 호출 횟수를 반환합니다 (Decisions 모델 및 가짜 시드 제외)."""
     window_start_ts = get_current_quota_window_start_ts()
@@ -265,8 +491,8 @@ def get_today_api_call_count() -> int:
 
 def _get_today_translation_stats(window_ts: Optional[int] = None) -> tuple:
     """
-    단일 DB 세션으로 오늘 신규 번역 문단 수와 회차(URL) 수를 동시 산출합니다.
-    (db_url, window_ts, max_id, max_ts, manual_count) 워터마크 + 3초 TTL 캐시로
+    단일 DB 세션으로 오늘 신규 번역 문단 수, 회차(URL) 수, 한글(KR)/원문(JP) 글자 수를 동시 산출합니다.
+    (db_url, window_ts, max_id, max_ts, max_upd, manual_count) 워터마크 + 3초 TTL 캐시로
     반복 폴링 시 중복 풀스캔을 방지하면서도 테스트/실시간 반영 정확도를 유지합니다.
     """
     resolved_window_ts = window_ts if window_ts is not None else get_current_quota_window_start_ts()
@@ -275,12 +501,20 @@ def _get_today_translation_stats(window_ts: Optional[int] = None) -> tuple:
         with session_factory() as db:
             bind = db.get_bind()
             db_key = (str(getattr(bind, "url", "")), id(bind))
-            max_id, max_ts = db.query(
+            max_id, max_ts, max_upd = db.query(
                 func.coalesce(func.max(Translation.id), 0),
                 func.coalesce(func.max(Translation.timestamp), 0),
+                func.coalesce(func.max(Translation.updated_at), 0),
             ).one()
             manual_folders = {r[0] for r in db.query(ManualTranslationNovel.folderName).all() if r[0]}
-            cache_key = (db_key, resolved_window_ts, int(max_id or 0), int(max_ts or 0), len(manual_folders))
+            cache_key = (
+                db_key,
+                resolved_window_ts,
+                int(max_id or 0),
+                int(max_ts or 0),
+                int(max_upd or 0),
+                len(manual_folders),
+            )
 
             now_mono = time.monotonic()
             with _QUOTA_STATS_LOCK:
@@ -288,7 +522,12 @@ def _get_today_translation_stats(window_ts: Optional[int] = None) -> tuple:
                     _QUOTA_STATS_CACHE["key"] == cache_key
                     and now_mono < _QUOTA_STATS_CACHE["expires_at"]
                 ):
-                    return (_QUOTA_STATS_CACHE["trans_count"], _QUOTA_STATS_CACHE["episodes_count"])
+                    return (
+                        _QUOTA_STATS_CACHE["trans_count"],
+                        _QUOTA_STATS_CACHE["episodes_count"],
+                        _QUOTA_STATS_CACHE["kr_chars"],
+                        _QUOTA_STATS_CACHE["jp_chars"],
+                    )
 
             q = db.query(Translation.url).filter(
                 Translation.timestamp >= resolved_window_ts,
@@ -300,7 +539,7 @@ def _get_today_translation_stats(window_ts: Optional[int] = None) -> tuple:
                 q = q.filter((Translation.folderName.is_(None)) | (Translation.folderName.notin_(manual_folders)))
             today_urls = [u[0] for u in q.distinct().all() if u[0]]
             if not today_urls:
-                trans_count, episodes_count = 0, 0
+                trans_count, episodes_count, kr_chars, jp_chars = 0, 0, 0, 0
             else:
                 past_urls = set()
                 for i in range(0, len(today_urls), 900):
@@ -314,42 +553,53 @@ def _get_today_translation_stats(window_ts: Optional[int] = None) -> tuple:
                 pure_today_urls = [u for u in today_urls if u not in past_urls]
                 episodes_count = len(pure_today_urls)
                 if not pure_today_urls:
-                    trans_count = 0
+                    trans_count, kr_chars, jp_chars = 0, 0, 0
                 else:
                     trans_count = 0
+                    kr_chars = 0
+                    jp_chars = 0
                     for i in range(0, len(pure_today_urls), 900):
                         chunk = pure_today_urls[i:i + 900]
-                        count_q = db.query(func.count(Translation.id)).filter(
+                        agg_q = db.query(
+                            func.count(Translation.id),
+                            func.coalesce(func.sum(func.length(Translation.translated)), 0),
+                            func.coalesce(func.sum(func.length(Translation.original)), 0),
+                        ).filter(
                             Translation.timestamp >= resolved_window_ts,
                             Translation.url.in_(chunk),
                             Translation.translated.isnot(None),
                             Translation.translated != ""
                         )
                         if manual_folders:
-                            count_q = count_q.filter((Translation.folderName.is_(None)) | (Translation.folderName.notin_(manual_folders)))
-                        trans_count += int(count_q.scalar() or 0)
+                            agg_q = agg_q.filter((Translation.folderName.is_(None)) | (Translation.folderName.notin_(manual_folders)))
+                        row_cnt, row_kr, row_jp = agg_q.one()
+                        trans_count += int(row_cnt or 0)
+                        kr_chars += int(row_kr or 0)
+                        jp_chars += int(row_jp or 0)
 
             with _QUOTA_STATS_LOCK:
                 _QUOTA_STATS_CACHE["key"] = cache_key
                 _QUOTA_STATS_CACHE["expires_at"] = time.monotonic() + 3.0
                 _QUOTA_STATS_CACHE["trans_count"] = trans_count
                 _QUOTA_STATS_CACHE["episodes_count"] = episodes_count
+                _QUOTA_STATS_CACHE["kr_chars"] = kr_chars
+                _QUOTA_STATS_CACHE["jp_chars"] = jp_chars
 
-            return (trans_count, episodes_count)
+            return (trans_count, episodes_count, kr_chars, jp_chars)
     except Exception as e:
         logger.warning(f"[QuotaTracker] 오늘 번역 통계 조회 실패: {e}")
-        return (0, 0)
+        return (0, 0, 0, 0)
 
 
 def get_today_translations_count() -> int:
     """오늘(Gemini API 쿼터 초기화 16시/17시 KST 기준) 새로 번역된 총 문단 수를 반환합니다 (과거 회차의 단순 수정/재검수/복원 문단 및 검열 소설 영구 제외)."""
-    trans_count, _ = _get_today_translation_stats()
+    trans_count, _, _, _ = _get_today_translation_stats()
     return trans_count
 
 
 def get_today_episodes_count() -> int:
     """오늘(Gemini API 쿼터 초기화 16시/17시 KST 기준) 번역된 총 신규 회차(distinct URL) 수를 반환합니다 (과거 회차의 단순 수정/재검수/복원 회차 및 검열 소설 영구 제외)."""
-    _, episodes_count = _get_today_translation_stats()
+    _, episodes_count, _, _ = _get_today_translation_stats()
     return episodes_count
 
 
@@ -357,6 +607,7 @@ def get_quota_summary(quota_limit: int = DEFAULT_QUOTA_LIMIT) -> Dict[str, Any]:
     """
     현재 쿼터 주기 요약 정보를 반환합니다:
     - api_calls_today: 오늘 API 호출 횟수
+    - ok_calls_today / error_calls_today / error_503_calls_today / error_429_calls_today / remaining_rpd
     - quota_limit: 기본 모델 할당량 (기본 500)
     - percentage: 사용 백분율 (최대 100.0%)
     - raw_percentage: 초과분 포함 순수 백분율
@@ -367,22 +618,40 @@ def get_quota_summary(quota_limit: int = DEFAULT_QUOTA_LIMIT) -> Dict[str, Any]:
     - today_start_ts: 현재 주기 시작 timestamp (16시/17시 기준)
     - today_translations_count: 현재 주기 내 번역된 문단 수
     - today_episodes_count: 현재 주기 내 번역된 회차(URL) 수
+    - today_kr_chars / today_jp_chars: 현재 주기 내 신규 번역 한글/원문 글자 수
+    - rpd_efficiency: 1 RPD당 번역 충전 효율(%) 및 주도 축·순수 효율·잔여 예상치
     - is_us_dst: 서머타임 적용 여부
     """
-    calls = get_today_api_call_count()
+    window_start_ts = get_current_quota_window_start_ts()
+    breakdown = get_today_api_call_breakdown(window_start_ts)
+    calls = breakdown["total_calls"]
+    ok_calls = breakdown["ok_calls"]
     limit = quota_limit if quota_limit > 0 else DEFAULT_QUOTA_LIMIT
+    remaining_rpd = max(0, limit - calls)
     raw_pct = round((calls / limit) * 100, 1)
     pct = min(raw_pct, 100.0)
     reset_hour = get_quota_reset_hour()
     next_reset_dt = get_next_quota_reset_dt()
     next_reset_hour = next_reset_dt.hour
     next_reset_ts = int(next_reset_dt.timestamp())
-    window_start_ts = get_current_quota_window_start_ts()
-    trans_count, episodes_count = _get_today_translation_stats(window_start_ts)
+    trans_count, episodes_count, kr_chars, jp_chars = _get_today_translation_stats(window_start_ts)
+    rpd_efficiency = compute_rpd_efficiency(
+        total_calls=calls,
+        ok_calls=ok_calls,
+        paragraphs=trans_count,
+        jp_chars=jp_chars,
+        kr_chars=kr_chars,
+        remaining_rpd=remaining_rpd,
+    )
 
     return {
         "api_calls_today": calls,
+        "ok_calls_today": ok_calls,
+        "error_calls_today": breakdown["error_calls"],
+        "error_503_calls_today": breakdown["error_503_calls"],
+        "error_429_calls_today": breakdown["error_429_calls"],
         "quota_limit": limit,
+        "remaining_rpd": remaining_rpd,
         "percentage": pct,
         "raw_percentage": raw_pct,
         "quota_reset_hour": reset_hour,
@@ -392,6 +661,9 @@ def get_quota_summary(quota_limit: int = DEFAULT_QUOTA_LIMIT) -> Dict[str, Any]:
         "today_start_ts": window_start_ts,
         "today_translations_count": trans_count,
         "today_episodes_count": episodes_count,
+        "today_kr_chars": kr_chars,
+        "today_jp_chars": jp_chars,
+        "rpd_efficiency": rpd_efficiency,
         "is_us_dst": is_us_dst()
     }
 
@@ -856,19 +1128,21 @@ def get_rpd_daily_history(
                         TO_QUOTA_DATE(timestamp) AS qd,
                         COUNT(DISTINCT url) AS episodes,
                         COUNT(*) AS paragraphs,
-                        COALESCE(SUM(LENGTH(translated)), 0) AS kr_chars
+                        COALESCE(SUM(LENGTH(translated)), 0) AS kr_chars,
+                        COALESCE(SUM(LENGTH(original)), 0) AS jp_chars
                     FROM translations
                     WHERE timestamp > 0
                       AND (folderName IS NULL OR folderName NOT IN (SELECT folderName FROM manual_translation_novels))
                     GROUP BY qd
                     """
                 ).fetchall()
-                for qd, eps, paras, chars in t_rows:
+                for qd, eps, paras, chars, jp_c in t_rows:
                     if qd:
                         trans_by_date[qd] = {
                             "episodes": int(eps or 0),
                             "paragraphs": int(paras or 0),
                             "kr_chars": int(chars or 0),
+                            "jp_chars": int(jp_c or 0),
                         }
 
                 try:
@@ -902,6 +1176,14 @@ def get_rpd_daily_history(
                 episodes = t_info.get("episodes", 0)
                 paragraphs = t_info.get("paragraphs", 0)
                 kr_chars = t_info.get("kr_chars", 0)
+                jp_chars = t_info.get("jp_chars", 0)
+                day_efficiency = compute_rpd_efficiency(
+                    total_calls=total_calls,
+                    ok_calls=ok_calls,
+                    paragraphs=paragraphs,
+                    jp_chars=jp_chars,
+                    kr_chars=kr_chars,
+                )
 
                 is_partial = bool(
                     tracking_started_qdate == qd
@@ -944,8 +1226,11 @@ def get_rpd_daily_history(
                     "episodes": episodes,
                     "paragraphs": paragraphs,
                     "kr_chars": kr_chars,
+                    "jp_chars": jp_chars,
                     "paras_per_call": round(paragraphs / ok_calls, 1) if ok_calls > 0 and paragraphs > 0 else 0.0,
                     "chars_per_call": round(kr_chars / ok_calls) if ok_calls > 0 and kr_chars > 0 else 0,
+                    "jp_chars_per_call": round(jp_chars / ok_calls) if ok_calls > 0 and jp_chars > 0 else 0,
+                    "rpd_efficiency": day_efficiency,
                     "decision_calls": decision_by_date.get(qd, 0),
                     "is_current_cycle": qd == cur_qdate,
                     "is_prev_cycle": qd == prev_qdate,

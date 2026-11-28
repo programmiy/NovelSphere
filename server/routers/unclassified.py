@@ -263,9 +263,15 @@ def get_unclassified_novels():
     conn = get_sqlite_conn(as_dict=True)
     cursor = conn.cursor()
 
-    # 1. Fetch unclassified rows (distinct URLs and paragraph counts)
+    # 1. Fetch unclassified rows (distinct URLs, paragraph counts, KR/JP char counts)
     cursor.execute("""
-        SELECT url, title, COUNT(*) as paragraph_count, MIN(id) as min_id
+        SELECT
+            url,
+            title,
+            COUNT(*) as paragraph_count,
+            COALESCE(SUM(LENGTH(translated)), 0) as kr_chars,
+            COALESCE(SUM(LENGTH(original)), 0) as jp_chars,
+            MIN(id) as min_id
         FROM translations
         WHERE folderName IS NULL OR TRIM(folderName) = ''
         GROUP BY url
@@ -277,6 +283,8 @@ def get_unclassified_novels():
         conn.close()
         return {
             "total_unclassified_paragraphs": 0,
+            "total_unclassified_kr_chars": 0,
+            "total_unclassified_jp_chars": 0,
             "total_unclassified_novels": 0,
             "novels": []
         }
@@ -284,13 +292,23 @@ def get_unclassified_novels():
     # 2. Group by work
     works_map: Dict[str, Dict[str, Any]] = {}
     total_paras = 0
+    total_kr_chars_all = 0
+    total_jp_chars_all = 0
 
     for r in url_rows:
         url = r["url"]
         ep_title = r["title"] or url
-        para_cnt = r["paragraph_count"]
+        para_cnt = int(r["paragraph_count"] or 0)
+        ep_kr_chars = int(r["kr_chars"] or 0)
+        ep_jp_chars = int(r["jp_chars"] or 0)
         min_id = r["min_id"]
         total_paras += para_cnt
+        total_kr_chars_all += ep_kr_chars
+        total_jp_chars_all += ep_jp_chars
+
+        ep_avg_kr = round(ep_kr_chars / para_cnt, 1) if para_cnt > 0 else 0.0
+        ep_avg_jp = round(ep_jp_chars / para_cnt, 1) if para_cnt > 0 else 0.0
+        ep_high_density = bool(para_cnt > 0 and ep_avg_jp >= 34.0)
 
         meta = parse_work_metadata(url)
         wid = meta["work_id"]
@@ -303,16 +321,25 @@ def get_unclassified_novels():
                 "url_pattern": meta["url_pattern"],
                 "fallback_title": ep_title,
                 "episodes": [],
-                "total_paragraphs": 0
+                "total_paragraphs": 0,
+                "total_kr_chars": 0,
+                "total_jp_chars": 0,
             }
 
         works_map[wid]["episodes"].append({
             "url": url,
             "title": ep_title,
             "paragraph_count": para_cnt,
+            "kr_chars": ep_kr_chars,
+            "jp_chars": ep_jp_chars,
+            "avg_kr_chars_per_para": ep_avg_kr,
+            "avg_jp_chars_per_para": ep_avg_jp,
+            "is_high_density": ep_high_density,
             "min_id": min_id
         })
         works_map[wid]["total_paragraphs"] += para_cnt
+        works_map[wid]["total_kr_chars"] += ep_kr_chars
+        works_map[wid]["total_jp_chars"] += ep_jp_chars
 
     # 3. For each novel work, resolve title and smart-matched existing folder
     novels = []
@@ -346,6 +373,13 @@ def get_unclassified_novels():
         # Sort episodes strictly by min_id ASC (reading/translation order)
         data["episodes"].sort(key=lambda x: x.get("min_id", 0))
 
+        work_paras = data["total_paragraphs"]
+        work_kr = data["total_kr_chars"]
+        work_jp = data["total_jp_chars"]
+        work_avg_kr = round(work_kr / work_paras, 1) if work_paras > 0 else 0.0
+        work_avg_jp = round(work_jp / work_paras, 1) if work_paras > 0 else 0.0
+        work_high_density = bool(work_paras > 0 and work_avg_jp >= 34.0)
+
         novels.append({
             "work_id": wid,
             "platform": data["platform"],
@@ -354,7 +388,12 @@ def get_unclassified_novels():
             "custom_folder_name": custom_folder_name,
             "matched_existing_folder": matched_folder,
             "total_episodes": len(data["episodes"]),
-            "total_paragraphs": data["total_paragraphs"],
+            "total_paragraphs": work_paras,
+            "total_kr_chars": work_kr,
+            "total_jp_chars": work_jp,
+            "avg_kr_chars_per_para": work_avg_kr,
+            "avg_jp_chars_per_para": work_avg_jp,
+            "is_high_density": work_high_density,
             "episodes": data["episodes"]
         })
 
@@ -365,6 +404,8 @@ def get_unclassified_novels():
 
     return {
         "total_unclassified_paragraphs": total_paras,
+        "total_unclassified_kr_chars": total_kr_chars_all,
+        "total_unclassified_jp_chars": total_jp_chars_all,
         "total_unclassified_novels": len(novels),
         "novels": novels
     }

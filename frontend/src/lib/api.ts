@@ -47,6 +47,45 @@ export interface TreeSummaryResponse {
   search_query: string;
 }
 
+export interface RpdEfficiency {
+  total_calls: number;
+  ok_calls: number;
+  error_calls: number;
+  char_target: number;
+  char_hard_limit: number;
+  para_target: number;
+  para_hard_limit: number;
+  avg_jp_per_para: number;
+  avg_kr_per_para: number;
+  density_label: string;
+  eff_pct: number | null;
+  raw_eff_pct: number | null;
+  char_eff_pct: number | null;
+  raw_char_eff_pct: number | null;
+  para_eff_pct: number | null;
+  raw_para_eff_pct: number | null;
+  jp_chars_per_call: number;
+  kr_chars_per_call: number;
+  paras_per_call: number;
+  dominant_axis: 'none' | 'balanced' | 'chars' | 'paragraphs';
+  dominant_axis_label: string;
+  grade: 'idle' | 'optimal' | 'warn' | 'low';
+  pure_eff_pct: number | null;
+  pure_raw_eff_pct: number | null;
+  pure_char_eff_pct: number | null;
+  pure_para_eff_pct: number | null;
+  pure_jp_chars_per_call: number;
+  pure_kr_chars_per_call: number;
+  pure_paras_per_call: number;
+  error_loss_pct: number;
+  remaining_rpd: number | null;
+  est_remaining_jp_chars_pace: number | null;
+  est_remaining_kr_chars_pace: number | null;
+  est_remaining_jp_chars_max: number | null;
+  est_remaining_kr_chars_max: number | null;
+  est_remaining_jp_chars_hard_max: number | null;
+}
+
 export interface NotificationsSummary {
   status: string;
   is_active: boolean;
@@ -61,11 +100,19 @@ export interface NotificationsSummary {
   review_pending_count: number;
   api_errors: { total: number; by_type: Record<string, number>; summary_text: string };
   api_calls_today: number;
+  ok_calls_today?: number;
+  error_calls_today?: number;
+  error_503_calls_today?: number;
+  error_429_calls_today?: number;
   api_quota_limit: number;
+  remaining_rpd?: number;
   quota_reset_hour: number;
   quota_window_start_ts: number;
   today_translations_count: number;
   today_episodes_count: number;
+  today_kr_chars?: number;
+  today_jp_chars?: number;
+  rpd_efficiency?: RpdEfficiency | null;
   today_start_ts: number;
   current_rpm: number;
   updated_at: number;
@@ -137,6 +184,11 @@ export interface UnclassifiedEpisode {
   url: string;
   title: string;
   paragraph_count: number;
+  kr_chars?: number;
+  jp_chars?: number;
+  avg_kr_chars_per_para?: number;
+  avg_jp_chars_per_para?: number;
+  is_high_density?: boolean;
   min_id: number;
 }
 
@@ -149,11 +201,18 @@ export interface UnclassifiedNovel {
   matched_existing_folder: string | null;
   total_episodes: number;
   total_paragraphs: number;
+  total_kr_chars?: number;
+  total_jp_chars?: number;
+  avg_kr_chars_per_para?: number;
+  avg_jp_chars_per_para?: number;
+  is_high_density?: boolean;
   episodes: UnclassifiedEpisode[];
 }
 
 export interface UnclassifiedResponse {
   total_unclassified_paragraphs: number;
+  total_unclassified_kr_chars?: number;
+  total_unclassified_jp_chars?: number;
   total_unclassified_novels: number;
   novels: UnclassifiedNovel[];
 }

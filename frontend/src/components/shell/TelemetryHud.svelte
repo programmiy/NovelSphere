@@ -4,11 +4,21 @@
   import { theme } from '../../lib/fx/theme.svelte';
   import { cyberSound } from '../../lib/fx/sound';
   import { router } from '../../lib/router.svelte';
+  import { formatCompactChars, getEfficiencyTone } from '../../lib/formatMetrics';
 
   let liveClock = $state('--:--:--');
   let sfxEnabled = $state(cyberSound.enabled);
+  let supportsNativePopover = $state(true);
+  let manualPopoverOpen = $state(false);
+  let popoverEl: HTMLDivElement | undefined = $state();
+  let triggerBtnEl: HTMLButtonElement | undefined = $state();
+
+  const POPOVER_ID = 'rpd-efficiency-popover';
 
   onMount(() => {
+    supportsNativePopover =
+      typeof HTMLElement !== 'undefined' && Object.hasOwn(HTMLElement.prototype, 'popover');
+
     const updateClock = () => {
       const now = new Date();
       liveClock = now.toLocaleTimeString('ko-KR', {
@@ -20,19 +30,58 @@
     };
     updateClock();
     const timer = setInterval(updateClock, 1000);
-    return () => clearInterval(timer);
+
+    const onDocClick = (e: MouseEvent) => {
+      if (supportsNativePopover || !manualPopoverOpen) return;
+      const target = e.target as Node | null;
+      if (
+        target &&
+        !popoverEl?.contains(target) &&
+        !triggerBtnEl?.contains(target)
+      ) {
+        manualPopoverOpen = false;
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!supportsNativePopover && manualPopoverOpen && e.key === 'Escape') {
+        manualPopoverOpen = false;
+      }
+    };
+    document.addEventListener('click', onDocClick);
+    document.addEventListener('keydown', onKeyDown);
+
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('click', onDocClick);
+      document.removeEventListener('keydown', onKeyDown);
+    };
   });
 
   const quotaCalls = $derived(appStore.summary?.api_calls_today ?? 0);
   const quotaLimit = $derived(appStore.summary?.api_quota_limit ?? 500);
+  const remainingRpd = $derived(
+    appStore.summary?.remaining_rpd ?? Math.max(0, quotaLimit - quotaCalls)
+  );
   const quotaPct = $derived.by(() => {
     if (quotaCalls <= 0) return 0;
-    if (typeof appStore.summary?.quota_percentage === 'number') return appStore.summary.quota_percentage;
+    if (typeof appStore.summary?.quota_percentage === 'number') {
+      return appStore.summary.quota_percentage;
+    }
     return Number(((quotaCalls / Math.max(quotaLimit, 1)) * 100).toFixed(1));
   });
 
   const todayEpisodes = $derived(appStore.summary?.today_episodes_count ?? 0);
   const todayParagraphs = $derived(appStore.summary?.today_translations_count ?? 0);
+  const todayKrChars = $derived(appStore.summary?.today_kr_chars ?? 0);
+  const todayJpChars = $derived(appStore.summary?.today_jp_chars ?? 0);
+  const eff = $derived(appStore.summary?.rpd_efficiency ?? null);
+  const effTone = $derived(getEfficiencyTone(eff));
+  const effDisplayPct = $derived(eff && eff.eff_pct !== null ? eff.eff_pct : null);
+  const effAxisShort = $derived(
+    eff && eff.dominant_axis !== 'none' ? eff.dominant_axis_label : ''
+  );
+  const err503 = $derived(appStore.summary?.error_503_calls_today ?? 0);
+  const err429 = $derived(appStore.summary?.error_429_calls_today ?? 0);
 
   const pageTitle = $derived.by(() => {
     switch (router.current) {
@@ -48,6 +97,13 @@
         return '태블릿 수정 대기 마킹';
     }
   });
+
+  function handleEfficiencyClick() {
+    cyberSound.play('click');
+    if (!supportsNativePopover) {
+      manualPopoverOpen = !manualPopoverOpen;
+    }
+  }
 </script>
 
 <header class="telemetry-hud">
@@ -84,9 +140,14 @@
       <span class="m-label">글자</span>
       <span class="m-val font-mono">{(appStore.treeStats?.total_length ?? 0).toLocaleString()}</span>
     </div>
-    <div class="metric-chip metric-today" title="오늘 번역된 회차 및 문단 수">
+    <div
+      class="metric-chip metric-today"
+      title={`오늘 번역 실적: ${todayEpisodes}화 · ${todayParagraphs.toLocaleString()}문단 · 한글 ${todayKrChars.toLocaleString()}자 (원문 ${todayJpChars.toLocaleString()}자)`}
+    >
       <span class="m-label">오늘</span>
-      <span class="m-val font-mono">{todayEpisodes}화 · {todayParagraphs.toLocaleString()}</span>
+      <span class="m-val font-mono">
+        {todayEpisodes}화 · {todayParagraphs.toLocaleString()} · {formatCompactChars(todayKrChars)}
+      </span>
     </div>
     <a
       href="/rpd"
@@ -101,6 +162,168 @@
         <span class="quota-fill" style:width={`${Math.min(100, Math.max(0, quotaPct))}%`}></span>
       </span>
     </a>
+
+    <button
+      bind:this={triggerBtnEl}
+      type="button"
+      class="metric-chip metric-efficiency"
+      class:is-idle={effTone === 'idle'}
+      class:is-optimal={effTone === 'optimal'}
+      class:is-warn={effTone === 'warn'}
+      class:is-low={effTone === 'low'}
+      onclick={handleEfficiencyClick}
+      title={eff && effDisplayPct !== null
+        ? `1 RPD당 번역 효율 ${effDisplayPct}% (${eff.dominant_axis_label} 주도 · 순수 ${eff.pure_eff_pct ?? '-'}%) · 클릭하여 상세 보기`
+        : '1 RPD당 번역 효율 상세 보기 (오늘 호출 대기 중)'}
+      {...({ popovertarget: POPOVER_ID } as Record<string, string>)}
+    >
+      <span class="m-label">효율</span>
+      <span class="m-val font-mono">
+        {effDisplayPct !== null ? `${effDisplayPct}%` : '-'}
+      </span>
+      {#if effAxisShort}
+        <span class="eff-axis-tag">{effAxisShort}</span>
+      {/if}
+      <span class="quota-track" aria-hidden="true">
+        <span
+          class="quota-fill eff-fill"
+          style:width={`${effDisplayPct !== null ? Math.min(100, Math.max(0, effDisplayPct)) : 0}%`}
+        ></span>
+      </span>
+    </button>
+  </div>
+
+  <div
+    bind:this={popoverEl}
+    id={POPOVER_ID}
+    class="eff-popover cyber-panel"
+    class:is-open-fallback={!supportsNativePopover && manualPopoverOpen}
+    {...({ popover: 'auto' } as Record<string, string>)}
+  >
+    <div class="eff-pop-head">
+      <div class="eff-pop-title">
+        <span class="material-icons eff-bolt">bolt</span>
+        <span class="font-hud">1 RPD당 번역 효율</span>
+      </div>
+      {#if eff && eff.dominant_axis !== 'none'}
+        <span
+          class="cyber-badge"
+          class:badge-emerald={effTone === 'optimal'}
+          class:badge-amber={effTone === 'warn'}
+          class:badge-ruby={effTone === 'low'}
+        >
+          {eff.dominant_axis_label} 주도 · {eff.density_label}
+        </span>
+      {:else}
+        <span class="cyber-badge badge-cyan">호출 대기 중</span>
+      {/if}
+    </div>
+
+    {#if eff}
+      <div class="eff-compare-grid">
+        <div class="eff-stat-box">
+          <span class="eff-stat-lbl">실효 효율 (총 RPD)</span>
+          <strong
+            class="eff-stat-val font-mono"
+            class:tone-optimal={effTone === 'optimal'}
+            class:tone-warn={effTone === 'warn'}
+            class:tone-low={effTone === 'low'}
+          >
+            {eff.eff_pct !== null ? `${eff.eff_pct}%` : '-'}
+          </strong>
+          <span class="eff-stat-sub font-mono">
+            {eff.total_calls}회 소모{#if eff.raw_eff_pct !== null && eff.raw_eff_pct > 100} (실측 {eff.raw_eff_pct}%){/if}
+          </span>
+        </div>
+
+        <div class="eff-stat-box">
+          <span class="eff-stat-lbl">순수 청킹 (200 OK)</span>
+          <strong class="eff-stat-val font-mono">
+            {eff.pure_eff_pct !== null ? `${eff.pure_eff_pct}%` : '-'}
+          </strong>
+          <span class="eff-stat-sub font-mono">
+            {#if eff.error_calls > 0}
+              손실 -{eff.error_loss_pct}%p (503:{err503} · 429:{err429})
+            {:else}
+              성공 {eff.ok_calls}회 · 오류 0건
+            {/if}
+          </span>
+        </div>
+      </div>
+
+      <div class="eff-axis-list">
+        <div class="eff-axis-row">
+          <div class="eff-axis-head">
+            <span class="eff-axis-name">
+              글자 축 (원문 JP)
+              {#if eff.dominant_axis === 'chars'}
+                <span class="mini-lead-pill">주도</span>
+              {/if}
+            </span>
+            <span class="font-mono eff-axis-nums">
+              {eff.jp_chars_per_call.toLocaleString()} / {eff.char_target.toLocaleString()}자 ({eff.char_eff_pct ?? 0}%)
+            </span>
+          </div>
+          <div class="eff-bar-track">
+            <div
+              class="eff-bar-fill fill-cyan"
+              style:width={`${Math.min(100, Math.max(0, eff.char_eff_pct ?? 0))}%`}
+            ></div>
+          </div>
+          <div class="eff-axis-foot font-mono">
+            번역 KR {eff.kr_chars_per_call.toLocaleString()}자/회 · 절대 상한 {eff.char_hard_limit.toLocaleString()}자
+          </div>
+        </div>
+
+        <div class="eff-axis-row">
+          <div class="eff-axis-head">
+            <span class="eff-axis-name">
+              문단 축 (밀도 연동)
+              {#if eff.dominant_axis === 'paragraphs'}
+                <span class="mini-lead-pill">주도</span>
+              {/if}
+            </span>
+            <span class="font-mono eff-axis-nums">
+              {eff.paras_per_call} / {eff.para_target}문단 ({eff.para_eff_pct ?? 0}%)
+            </span>
+          </div>
+          <div class="eff-bar-track">
+            <div
+              class="eff-bar-fill fill-purple"
+              style:width={`${Math.min(100, Math.max(0, eff.para_eff_pct ?? 0))}%`}
+            ></div>
+          </div>
+          <div class="eff-axis-foot font-mono">
+            평균 JP {eff.avg_jp_per_para}자 · KR {eff.avg_kr_per_para}자/문단 (상한 {eff.para_hard_limit})
+          </div>
+        </div>
+      </div>
+
+      <div class="eff-forecast-box">
+        <div class="eff-forecast-title">
+          <span>잔여 <strong class="font-mono">{remainingRpd} RPD</strong> 예상 처리량</span>
+        </div>
+        <div class="eff-forecast-grid font-mono">
+          <div>
+            <span class="fc-lbl">현재 페이스</span>
+            <strong>약 {formatCompactChars(eff.est_remaining_kr_chars_pace ?? 0)}</strong>
+            <span class="fc-sub">원문 {formatCompactChars(eff.est_remaining_jp_chars_pace ?? 0)}</span>
+          </div>
+          <div>
+            <span class="fc-lbl">목표 최대 (1,840자)</span>
+            <strong>최대 {formatCompactChars(eff.est_remaining_kr_chars_max ?? 0)}</strong>
+            <span class="fc-sub">원문 {formatCompactChars(eff.est_remaining_jp_chars_max ?? 0)}</span>
+          </div>
+        </div>
+      </div>
+    {/if}
+
+    <div class="eff-pop-foot">
+      <span class="font-mono eff-today-chars">
+        오늘 누적 KR {todayKrChars.toLocaleString()}자 · JP {todayJpChars.toLocaleString()}자
+      </span>
+      <a href="/rpd" class="btn btn-xs btn-cyber">/rpd 이력 ↗</a>
+    </div>
   </div>
 
   <div class="hud-controls">
@@ -266,6 +489,7 @@
     border: 1px solid var(--border-subtle);
     font-size: 12px;
     white-space: nowrap;
+    color: var(--text-primary);
   }
 
   .m-label {
@@ -282,19 +506,69 @@
     color: var(--accent-emerald);
   }
 
-  .metric-quota {
+  .metric-quota,
+  .metric-efficiency {
     position: relative;
     padding-bottom: 6px;
     overflow: hidden;
     border-color: var(--border-cyber);
   }
 
-  .metric-quota.is-warn {
+  .metric-efficiency {
+    cursor: pointer;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+
+  .metric-efficiency:hover {
+    box-shadow: var(--glow-cyan);
+  }
+
+  .metric-efficiency.is-optimal {
+    border-color: color-mix(in srgb, var(--accent-emerald) 55%, transparent);
+  }
+
+  .metric-efficiency.is-optimal .m-val {
+    color: var(--accent-emerald);
+  }
+
+  .metric-efficiency.is-optimal .eff-fill {
+    background: var(--accent-emerald);
+  }
+
+  .metric-quota.is-warn,
+  .metric-efficiency.is-warn {
     border-color: var(--border-amber);
   }
 
-  .metric-quota.is-danger {
+  .metric-efficiency.is-warn .m-val {
+    color: var(--accent-amber);
+  }
+
+  .metric-quota.is-danger,
+  .metric-efficiency.is-low {
     border-color: var(--border-danger);
+  }
+
+  .metric-efficiency.is-low .m-val {
+    color: var(--accent-ruby);
+  }
+
+  .metric-efficiency.is-idle {
+    border-color: var(--border-subtle);
+  }
+
+  .metric-efficiency.is-idle .m-val {
+    color: var(--text-muted);
+  }
+
+  .eff-axis-tag {
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 999px;
+    background: var(--surface-original);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
   }
 
   .quota-track {
@@ -313,12 +587,247 @@
     transition: width 0.3s ease;
   }
 
-  .metric-quota.is-warn .quota-fill {
+  .metric-quota.is-warn .quota-fill,
+  .metric-efficiency.is-warn .eff-fill {
     background: var(--accent-amber);
   }
 
-  .metric-quota.is-danger .quota-fill {
+  .metric-quota.is-danger .quota-fill,
+  .metric-efficiency.is-low .eff-fill {
     background: var(--accent-ruby);
+  }
+
+  /* Popover panel for RPD efficiency breakdown */
+  .eff-popover {
+    width: min(92vw, 384px);
+    padding: 14px;
+    background: var(--surface-modal);
+    color: var(--text-primary);
+    border: 1px solid var(--border-cyber);
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45), var(--glow-cyan);
+  }
+
+  .eff-popover:is(:popover-open, .\:popover-open) {
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+
+  .eff-popover::backdrop {
+    background: transparent;
+  }
+
+  @supports not selector(:popover-open) {
+    .eff-popover:not(.\:popover-open) {
+      display: none;
+    }
+
+    .eff-popover.is-open-fallback {
+      position: fixed;
+      top: calc(var(--hud-height) + 8px);
+      right: 16px;
+      z-index: 60;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+  }
+
+  @supports (position-area: block-end) {
+    [popover].eff-popover {
+      inset: auto;
+      margin: 0;
+      margin-top: 8px;
+      position-area: block-end span-inline-start;
+      position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    }
+  }
+
+  .eff-pop-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .eff-pop-title {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 13.5px;
+    font-weight: 700;
+  }
+
+  .eff-bolt {
+    font-size: 17px;
+    color: var(--accent-amber);
+  }
+
+  .eff-compare-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .eff-stat-box {
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-tile);
+    border: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .eff-stat-lbl {
+    font-size: 11px;
+    color: var(--text-muted);
+    font-weight: 600;
+  }
+
+  .eff-stat-val {
+    font-size: 18px;
+    font-weight: 800;
+    color: var(--accent-cyan);
+  }
+
+  .eff-stat-val.tone-optimal {
+    color: var(--accent-emerald);
+  }
+
+  .eff-stat-val.tone-warn {
+    color: var(--accent-amber);
+  }
+
+  .eff-stat-val.tone-low {
+    color: var(--accent-ruby);
+  }
+
+  .eff-stat-sub {
+    font-size: 10.5px;
+    color: var(--text-secondary);
+  }
+
+  .eff-axis-list {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .eff-axis-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .eff-axis-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+  }
+
+  .eff-axis-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-weight: 700;
+    color: var(--text-primary);
+  }
+
+  .eff-axis-nums {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--text-secondary);
+  }
+
+  .mini-lead-pill {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--tint-cyan);
+    border: 1px solid var(--border-cyber);
+    color: var(--accent-cyan);
+  }
+
+  .eff-bar-track {
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.22);
+    overflow: hidden;
+  }
+
+  .eff-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.25s ease;
+  }
+
+  .eff-bar-fill.fill-cyan {
+    background: linear-gradient(90deg, var(--accent-blue), var(--accent-cyan));
+  }
+
+  .eff-bar-fill.fill-purple {
+    background: linear-gradient(90deg, var(--accent-indigo), var(--accent-purple));
+  }
+
+  .eff-axis-foot {
+    font-size: 10.5px;
+    color: var(--text-muted);
+  }
+
+  .eff-forecast-box {
+    padding: 9px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-original);
+    border: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .eff-forecast-title {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+
+  .eff-forecast-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    font-size: 11.5px;
+  }
+
+  .eff-forecast-grid > div {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .fc-lbl {
+    font-size: 10.5px;
+    color: var(--text-muted);
+  }
+
+  .fc-sub {
+    font-size: 10.5px;
+    color: var(--text-secondary);
+  }
+
+  .eff-pop-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .eff-today-chars {
+    font-size: 10.5px;
+    color: var(--text-muted);
   }
 
   .hud-controls {

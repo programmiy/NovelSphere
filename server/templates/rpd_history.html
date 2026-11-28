@@ -478,6 +478,13 @@
                 .replace(/'/g, '&#39;');
         }
 
+        function formatCompactChars(chars) {
+            const safe = Math.max(0, Number(chars || 0));
+            if (safe <= 0) return '0자';
+            if (safe >= 10000) return `${Number((safe / 10000).toFixed(1))}만자`;
+            return `${Math.round(safe).toLocaleString()}자`;
+        }
+
         function formatCountdown(targetTs) {
             if (!targetTs) return '-';
             const diff = Math.max(0, targetTs - Math.floor(Date.now() / 1000));
@@ -679,6 +686,10 @@
                 g.appendChild(hit);
 
                 g.addEventListener('mouseenter', (e) => {
+                    const eff = d.rpd_efficiency || null;
+                    const effLine = (eff && eff.eff_pct != null)
+                        ? `<div style="font-size:11px; color:#34d399; margin-top:3px;">효율: <strong>${eff.eff_pct}%</strong> (${escapeHtml(eff.dominant_axis_label)} 주도 · 순수 ${eff.pure_eff_pct ?? '-'}%) · JP ${(eff.jp_chars_per_call || 0).toLocaleString()}자/회</div>`
+                        : '';
                     tooltip.style.display = 'block';
                     tooltip.innerHTML = `
                         <div style="font-weight:800; color:#22d3ee; margin-bottom:3px;">${escapeHtml(d.quota_date)} (${escapeHtml(d.weekday_kr)})</div>
@@ -689,7 +700,8 @@
                             <span style="color:#fbbf24;">503: ${err503}</span> ·
                             <span style="color:#fb7185;">429/기타: ${errOther}</span>
                         </div>
-                        ${d.episodes > 0 ? `<div style="font-size:11px; color:#94a3b8; margin-top:4px;">번역: ${d.episodes.toLocaleString()}화 · ${d.paragraphs.toLocaleString()}문단</div>` : ''}
+                        ${d.episodes > 0 ? `<div style="font-size:11px; color:#94a3b8; margin-top:4px;">번역: ${d.episodes.toLocaleString()}화 · ${d.paragraphs.toLocaleString()}문단 · ${formatCompactChars(d.kr_chars)}</div>` : ''}
+                        ${effLine}
                     `;
                 });
                 g.addEventListener('mousemove', (e) => {
@@ -751,8 +763,16 @@
 
                 const rowCls = d.is_current_cycle ? 'row-current' : (d.is_prev_cycle ? 'row-prev' : '');
                 const modelText = (d.models || []).map(m => `${escapeHtml(m.model)}(${m.calls})`).join(', ') || '-';
+                const eff = d.rpd_efficiency || null;
+                let effBadge = '';
+                let transTitle = '';
+                if (eff && eff.eff_pct != null) {
+                    const pillCls = eff.eff_pct >= 80 ? 'pill-emerald' : (eff.eff_pct >= 55 ? 'pill-amber' : 'pill-rose');
+                    effBadge = ` <span class="pill ${pillCls}">${eff.eff_pct}% · ${escapeHtml(eff.dominant_axis_label)}</span>`;
+                    transTitle = `한글 ${(d.kr_chars || 0).toLocaleString()}자 · 원문 ${(d.jp_chars || 0).toLocaleString()}자 | 실효 ${eff.eff_pct}% (순수 200 OK ${eff.pure_eff_pct ?? '-'}%) | 호출당 JP ${(eff.jp_chars_per_call || 0).toLocaleString()}자 · KR ${(eff.kr_chars_per_call || 0).toLocaleString()}자 · ${eff.paras_per_call ?? 0}문단`;
+                }
                 const transText = d.episodes > 0 || d.paragraphs > 0
-                    ? `${d.episodes.toLocaleString()}화 · ${d.paragraphs.toLocaleString()}문단 (${d.paras_per_call}문단/회)`
+                    ? `<span title="${escapeHtml(transTitle)}">${d.episodes.toLocaleString()}화 · ${d.paragraphs.toLocaleString()}문단 · <strong>${formatCompactChars(d.kr_chars)}</strong>${effBadge}<br><span style="font-size:11px; color:var(--text-muted);">JP ${(d.jp_chars_per_call || 0).toLocaleString()}자/회 · ${d.paras_per_call}문단/회</span></span>`
                     : '<span style="color:var(--text-muted);">-</span>';
                 const timeRange = (d.first_call_kst && d.last_call_kst)
                     ? `${d.first_call_kst.slice(6, 11)} ~ ${d.last_call_kst.slice(6, 11)}`
@@ -887,13 +907,18 @@
 
         function exportCsv() {
             const items = (latestResponse && latestResponse.items) || [];
-            const headers = ['쿼터일자(LA)', '요일', 'KST구간', '리셋시각', '총RPD', '일일한도', '사용률(%)', '성공(200)', '503오류', '429오류', '기타오류', '성공률(%)', '주모델', '번역회차', '번역문단', '번역글자'];
-            const rows = items.map(d => [
-                d.quota_date, d.weekday_kr, d.window_kst_label, `${d.reset_hour}시`,
-                d.total_calls, d.quota_limit, d.raw_usage_pct,
-                d.ok_calls, d.error_503_calls, d.error_429_calls, d.error_other_calls,
-                d.success_rate_pct, d.primary_model, d.episodes, d.paragraphs, d.kr_chars
-            ]);
+            const headers = ['쿼터일자(LA)', '요일', 'KST구간', '리셋시각', '총RPD', '일일한도', '사용률(%)', '성공(200)', '503오류', '429오류', '기타오류', '성공률(%)', '주모델', '번역회차', '번역문단', '번역글자', '원문JP글자', '호출당JP글자', '호출당KR글자', 'RPD효율(%)', '순수효율200(%)', '주도축'];
+            const rows = items.map(d => {
+                const eff = d.rpd_efficiency || {};
+                return [
+                    d.quota_date, d.weekday_kr, d.window_kst_label, `${d.reset_hour}시`,
+                    d.total_calls, d.quota_limit, d.raw_usage_pct,
+                    d.ok_calls, d.error_503_calls, d.error_429_calls, d.error_other_calls,
+                    d.success_rate_pct, d.primary_model, d.episodes, d.paragraphs, d.kr_chars,
+                    d.jp_chars ?? 0, eff.jp_chars_per_call ?? d.jp_chars_per_call ?? 0, eff.kr_chars_per_call ?? d.chars_per_call ?? 0,
+                    eff.eff_pct ?? '', eff.pure_eff_pct ?? '', eff.dominant_axis_label ?? ''
+                ];
+            });
             const csv = '\uFEFF' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
             const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
             const url = URL.createObjectURL(blob);

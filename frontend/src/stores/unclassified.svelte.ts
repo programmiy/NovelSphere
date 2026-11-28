@@ -20,6 +20,8 @@ const LAST_WORK_KEY = 'lanovel:last-unclassified-work-id';
 class UnclassifiedStore {
   novels = $state<UnclassifiedNovel[]>([]);
   totalParagraphs = $state(0);
+  totalKrChars = $state(0);
+  totalJpChars = $state(0);
 
   searchQuery = $state('');
   filterPreset = $state<UnclassifiedFilterPreset>('all');
@@ -76,6 +78,12 @@ class UnclassifiedStore {
       const res = await apiGet<UnclassifiedResponse>(`/api/unclassified_novels?t=${Date.now()}`);
       this.novels = res.novels || [];
       this.totalParagraphs = res.total_unclassified_paragraphs || 0;
+      this.totalKrChars =
+        res.total_unclassified_kr_chars ??
+        this.novels.reduce((sum, n) => sum + (n.total_kr_chars || 0), 0);
+      this.totalJpChars =
+        res.total_unclassified_jp_chars ??
+        this.novels.reduce((sum, n) => sum + (n.total_jp_chars || 0), 0);
       appStore.unclassifiedCount = res.total_unclassified_novels ?? this.novels.length;
       void appStore.refreshSummaryLight();
 
@@ -451,19 +459,63 @@ class UnclassifiedStore {
   }
 
   private mutateParagraph(id: number, fn: (item: EpisodeItem) => void) {
+    let targetUrl: string | null = null;
+    let krDelta = 0;
+    let jpDelta = 0;
+
     const nextMap = new Map(this.episodeParagraphs);
     for (const [url, list] of nextMap.entries()) {
       const idx = list.findIndex((it) => it.id === id);
       if (idx !== -1) {
         const updated = [...list];
-        const copy = { ...updated[idx] };
+        const prev = updated[idx];
+        const copy = { ...prev };
         fn(copy);
+        krDelta = (copy.translated?.length ?? 0) - (prev.translated?.length ?? 0);
+        jpDelta = (copy.original?.length ?? 0) - (prev.original?.length ?? 0);
+        targetUrl = url;
         updated[idx] = copy;
         nextMap.set(url, updated);
         break;
       }
     }
     this.episodeParagraphs = nextMap;
+
+    if (targetUrl && (krDelta !== 0 || jpDelta !== 0)) {
+      this.totalKrChars = Math.max(0, this.totalKrChars + krDelta);
+      this.totalJpChars = Math.max(0, this.totalJpChars + jpDelta);
+      this.novels = this.novels.map((n) => {
+        if (!n.episodes.some((ep) => ep.url === targetUrl)) return n;
+        const eps = n.episodes.map((ep) => {
+          if (ep.url !== targetUrl) return ep;
+          const nextKr = Math.max(0, (ep.kr_chars ?? 0) + krDelta);
+          const nextJp = Math.max(0, (ep.jp_chars ?? 0) + jpDelta);
+          const pCnt = Math.max(1, ep.paragraph_count);
+          const avgJp = Number((nextJp / pCnt).toFixed(1));
+          return {
+            ...ep,
+            kr_chars: nextKr,
+            jp_chars: nextJp,
+            avg_kr_chars_per_para: Number((nextKr / pCnt).toFixed(1)),
+            avg_jp_chars_per_para: avgJp,
+            is_high_density: avgJp >= 34,
+          };
+        });
+        const nextTotalKr = Math.max(0, (n.total_kr_chars ?? 0) + krDelta);
+        const nextTotalJp = Math.max(0, (n.total_jp_chars ?? 0) + jpDelta);
+        const wCnt = Math.max(1, n.total_paragraphs);
+        const workAvgJp = Number((nextTotalJp / wCnt).toFixed(1));
+        return {
+          ...n,
+          episodes: eps,
+          total_kr_chars: nextTotalKr,
+          total_jp_chars: nextTotalJp,
+          avg_kr_chars_per_para: Number((nextTotalKr / wCnt).toFixed(1)),
+          avg_jp_chars_per_para: workAvgJp,
+          is_high_density: workAvgJp >= 34,
+        };
+      });
+    }
   }
 
   private async removeParagraphsLocal(idSet: Set<number>) {
@@ -472,21 +524,41 @@ class UnclassifiedStore {
     this.selectedIds = nextSel;
 
     const removedPerUrl = new Map<string, number>();
+    const removedKrPerUrl = new Map<string, number>();
+    const removedJpPerUrl = new Map<string, number>();
     const nextMap = new Map(this.episodeParagraphs);
     for (const [url, list] of nextMap.entries()) {
-      const filtered = list.filter((it) => !idSet.has(it.id));
-      const diff = list.length - filtered.length;
-      if (diff > 0) {
-        removedPerUrl.set(url, diff);
+      const removedItems = list.filter((it) => idSet.has(it.id));
+      if (removedItems.length > 0) {
+        const filtered = list.filter((it) => !idSet.has(it.id));
+        removedPerUrl.set(url, removedItems.length);
+        removedKrPerUrl.set(
+          url,
+          removedItems.reduce((sum, it) => sum + (it.translated?.length ?? 0), 0)
+        );
+        removedJpPerUrl.set(
+          url,
+          removedItems.reduce((sum, it) => sum + (it.original?.length ?? 0), 0)
+        );
         nextMap.set(url, filtered);
       }
     }
     this.episodeParagraphs = nextMap;
 
     let totalRemoved = 0;
+    let totalRemovedKr = 0;
+    let totalRemovedJp = 0;
     for (const diff of removedPerUrl.values()) totalRemoved += diff;
+    for (const diff of removedKrPerUrl.values()) totalRemovedKr += diff;
+    for (const diff of removedJpPerUrl.values()) totalRemovedJp += diff;
     if (totalRemoved > 0) {
       this.totalParagraphs = Math.max(0, this.totalParagraphs - totalRemoved);
+    }
+    if (totalRemovedKr > 0) {
+      this.totalKrChars = Math.max(0, this.totalKrChars - totalRemovedKr);
+    }
+    if (totalRemovedJp > 0) {
+      this.totalJpChars = Math.max(0, this.totalJpChars - totalRemovedJp);
     }
 
     let selectedNovelEmpty = false;
@@ -495,14 +567,36 @@ class UnclassifiedStore {
     this.novels = this.novels
       .map((n) => {
         let novelDelta = 0;
+        let novelKrDelta = 0;
+        let novelJpDelta = 0;
         const eps = n.episodes
           .map((ep) => {
             const delta = removedPerUrl.get(ep.url) || 0;
+            const krDelta = removedKrPerUrl.get(ep.url) || 0;
+            const jpDelta = removedJpPerUrl.get(ep.url) || 0;
             novelDelta += delta;
-            return delta > 0 ? { ...ep, paragraph_count: Math.max(0, ep.paragraph_count - delta) } : ep;
+            novelKrDelta += krDelta;
+            novelJpDelta += jpDelta;
+            if (delta <= 0) return ep;
+            const nextPara = Math.max(0, ep.paragraph_count - delta);
+            const nextKr = Math.max(0, (ep.kr_chars ?? 0) - krDelta);
+            const nextJp = Math.max(0, (ep.jp_chars ?? 0) - jpDelta);
+            const avgJp = nextPara > 0 ? Number((nextJp / nextPara).toFixed(1)) : 0;
+            return {
+              ...ep,
+              paragraph_count: nextPara,
+              kr_chars: nextKr,
+              jp_chars: nextJp,
+              avg_kr_chars_per_para: nextPara > 0 ? Number((nextKr / nextPara).toFixed(1)) : 0,
+              avg_jp_chars_per_para: avgJp,
+              is_high_density: nextPara > 0 && avgJp >= 34,
+            };
           })
           .filter((ep) => ep.paragraph_count > 0);
         const totalParas = Math.max(0, n.total_paragraphs - novelDelta);
+        const totalKr = Math.max(0, (n.total_kr_chars ?? 0) - novelKrDelta);
+        const totalJp = Math.max(0, (n.total_jp_chars ?? 0) - novelJpDelta);
+        const workAvgJp = totalParas > 0 ? Number((totalJp / totalParas).toFixed(1)) : 0;
         if (n.work_id === this.selectedWorkId) {
           if (totalParas === 0) {
             selectedNovelEmpty = true;
@@ -515,6 +609,11 @@ class UnclassifiedStore {
           episodes: eps,
           total_episodes: eps.length,
           total_paragraphs: totalParas,
+          total_kr_chars: totalKr,
+          total_jp_chars: totalJp,
+          avg_kr_chars_per_para: totalParas > 0 ? Number((totalKr / totalParas).toFixed(1)) : 0,
+          avg_jp_chars_per_para: workAvgJp,
+          is_high_density: totalParas > 0 && workAvgJp >= 34,
         };
       })
       .filter((n) => n.total_paragraphs > 0);

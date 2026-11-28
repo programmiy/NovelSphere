@@ -10,6 +10,7 @@
     getUnclassifiedRawTitle,
     type UnclassifiedFilterPreset,
   } from '../lib/unclassifiedUtils';
+  import { formatCompactChars, getDensityMeta } from '../lib/formatMetrics';
   import type { ParagraphRowHandlers } from '../lib/paragraphHandlers';
   import { confirmStore } from '../lib/confirm.svelte';
   import { toast } from '../lib/toast.svelte';
@@ -43,6 +44,23 @@
   const novel = $derived(unclassifiedStore.selectedNovel);
   const selectedEp = $derived(unclassifiedStore.selectedEpisode);
   const items = $derived(unclassifiedStore.currentItems);
+  const epKrChars = $derived(
+    items.length > 0
+      ? items.reduce((sum, it) => sum + (it.translated?.length ?? 0), 0)
+      : (selectedEp?.kr_chars ?? 0)
+  );
+  const epJpChars = $derived(
+    items.length > 0
+      ? items.reduce((sum, it) => sum + (it.original?.length ?? 0), 0)
+      : (selectedEp?.jp_chars ?? 0)
+  );
+  const epDensity = $derived(
+    getDensityMeta(
+      epKrChars,
+      epJpChars,
+      items.length > 0 ? items.length : (selectedEp?.paragraph_count ?? 0)
+    )
+  );
   const selectedCount = $derived(unclassifiedStore.selectedIds.size);
   const allSelected = $derived(
     items.length > 0 && items.every((it) => unclassifiedStore.selectedIds.has(it.id))
@@ -238,8 +256,11 @@
   <aside class="master-pane cyber-panel" aria-label="미분류 소설 목록">
     <div class="master-head">
       <div class="master-title-row">
-        <span class="cyber-badge badge-cyan">
-          {unclassifiedStore.novels.length}개 작품 · {unclassifiedStore.totalParagraphs.toLocaleString()}단락
+        <span
+          class="cyber-badge badge-cyan"
+          title={`미분류 총 ${unclassifiedStore.novels.length}개 작품 · ${unclassifiedStore.totalParagraphs.toLocaleString()}단락 · 한글 ${unclassifiedStore.totalKrChars.toLocaleString()}자 (원문 ${unclassifiedStore.totalJpChars.toLocaleString()}자)`}
+        >
+          {unclassifiedStore.novels.length}작품 · {unclassifiedStore.totalParagraphs.toLocaleString()}단락 · {formatCompactChars(unclassifiedStore.totalKrChars)}
         </span>
         <button
           type="button"
@@ -310,6 +331,14 @@
             <div class="card-top">
               <span class={`cyber-badge badge-${tone}`}>{item.platform}</span>
               <div class="card-badges">
+                {#if item.is_high_density}
+                  <span
+                    class="cyber-badge badge-purple"
+                    title={`고밀도 서술 · 원문 평균 ${item.avg_jp_chars_per_para ?? 0}자/단락 (34자 이상)`}
+                  >
+                    고밀도
+                  </span>
+                {/if}
                 {#if item.matched_existing_folder}
                   <span
                     class="cyber-badge badge-emerald match-badge"
@@ -334,9 +363,14 @@
             {#if hasPreset}
               <div class="card-sub" title={`원제: ${rawTitle}`}>원제: {rawTitle}</div>
             {/if}
-            <div class="card-meta font-mono">
-              <span>{item.total_episodes}화</span>
-              <span>{item.total_paragraphs.toLocaleString()}단락</span>
+            <div
+              class="card-meta font-mono"
+              title={`한글 ${(item.total_kr_chars ?? 0).toLocaleString()}자 · 원문 ${(item.total_jp_chars ?? 0).toLocaleString()}자 (원문 평균 ${item.avg_jp_chars_per_para ?? 0}자/단락)`}
+            >
+              <span>{item.total_episodes}화 · {item.total_paragraphs.toLocaleString()}단락</span>
+              <span>
+                {formatCompactChars(item.total_kr_chars ?? 0)} · {Math.round(item.avg_kr_chars_per_para ?? 0)}자/단락
+              </span>
             </div>
           </button>
         {/each}
@@ -400,8 +434,19 @@
           >
             🔗 원작 홈 ↗
           </a>
-          <span class="cyber-badge badge-purple">
-            {novel.total_episodes}화 · {novel.total_paragraphs.toLocaleString()}단락
+          <span
+            class="cyber-badge badge-purple"
+            title={`한글 ${(novel.total_kr_chars ?? 0).toLocaleString()}자 · 원문 ${(novel.total_jp_chars ?? 0).toLocaleString()}자`}
+          >
+            {novel.total_episodes}화 · {novel.total_paragraphs.toLocaleString()}단락 · {formatCompactChars(novel.total_kr_chars ?? 0)}
+          </span>
+          <span
+            class={`cyber-badge ${novel.is_high_density ? 'badge-amber' : 'badge-blue'}`}
+            title={`문단당 평균 밀도: 한글 ${novel.avg_kr_chars_per_para ?? 0}자 · 원문 ${novel.avg_jp_chars_per_para ?? 0}자/단락`}
+          >
+            {novel.is_high_density
+              ? `🔥 고밀도 · ${Math.round(novel.avg_kr_chars_per_para ?? 0)}자/단락`
+              : `평균 ${Math.round(novel.avg_kr_chars_per_para ?? 0)}자/단락`}
           </span>
 
           <button
@@ -532,11 +577,13 @@
                     cyberSound.play('click');
                     void unclassifiedStore.selectEpisode(ep.url);
                   }}
-                  title={ep.title || ep.url}
+                  title={`${ep.title || ep.url}\n${ep.paragraph_count}단락 · 한글 ${(ep.kr_chars ?? 0).toLocaleString()}자 · 원문 ${(ep.jp_chars ?? 0).toLocaleString()}자 (평균 JP ${ep.avg_jp_chars_per_para ?? 0}자/단락)`}
                 >
                   <span class="ep-dot" class:is-applied={isApplied}></span>
                   <span class="ep-strip-title">{ep.title || `제 ${idx + 1}화`}</span>
-                  <span class="ep-strip-cnt font-mono">{ep.paragraph_count}</span>
+                  <span class="ep-strip-cnt font-mono" class:is-dense={Boolean(ep.is_high_density)}>
+                    {ep.paragraph_count} · {formatCompactChars(ep.kr_chars ?? 0)}
+                  </span>
                 </button>
               </li>
             {/each}
@@ -590,7 +637,20 @@
               </div>
 
               <div class="ep-head-right">
-                <span class="cyber-badge badge-cyan">{items.length}단락</span>
+                <span
+                  class="cyber-badge badge-cyan"
+                  title={`한글 ${epKrChars.toLocaleString()}자 · 원문 ${epJpChars.toLocaleString()}자`}
+                >
+                  {items.length}단락 · {epKrChars.toLocaleString()}자
+                </span>
+                <span
+                  class={`cyber-badge ${epDensity.isHighDensity ? 'badge-amber' : 'badge-blue'}`}
+                  title={`문단당 평균 밀도: 한글 ${epDensity.avgKr}자 · 원문 ${epDensity.avgJp}자/단락`}
+                >
+                  {epDensity.isHighDensity
+                    ? `🔥 고밀도 ${Math.round(epDensity.avgKr)}자/단락`
+                    : `${Math.round(epDensity.avgKr)}자/단락`}
+                </span>
                 <button
                   type="button"
                   class="btn btn-sm touch-target"
@@ -1061,6 +1121,11 @@
     font-size: 11px;
     color: var(--text-muted);
     flex-shrink: 0;
+  }
+
+  .ep-strip-cnt.is-dense {
+    color: var(--accent-amber);
+    font-weight: 700;
   }
 
   .para-editor {
