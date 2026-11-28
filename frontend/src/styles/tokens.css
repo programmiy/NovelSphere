@@ -1,0 +1,100 @@
+@layer tokens {
+  :root {
+    color-scheme: light dark;
+
+    &:has(> head > meta[name='color-scheme'][content='dark']) {
+      color-scheme: dark;
+    }
+
+    &:has(> head > meta[name='color-scheme'][content='light']) {
+      color-scheme: light;
+    }
+
+    /* Typography */
+    --font-sans: 'Pretendard', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans KR', sans-serif;
+    --font-cyber: 'Orbitron', 'Rajdhani', sans-serif;
+    --font-hud: 'Rajdhani', var(--font-sans);
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --font-jp: 'Noto Sans JP', 'Hiragino Sans', 'Meiryo', var(--font-sans);
+
+    /* Neon Palette */
+    --accent-cyan: light-dark(#0284c7, #00f2fe);
+    --accent-cyan-vivid: #00f2fe;
+    --accent-blue: light-dark(#2563eb, #3b82f6);
+    --accent-indigo: light-dark(#4f46e5, #818cf8);
+    --accent-purple: light-dark(#7e22ce, #a855f7);
+    --accent-amber: light-dark(#b45309, #f59e0b);
+    --accent-amber-vivid: #f59e0b;
+    --accent-emerald: light-dark(#047857, #10b981);
+    --accent-ruby: light-dark(#dc2626, #ef4444);
+
+    /* Surfaces (Crystal Hologram Light <-> Deep Space Obsidian Dark) */
+    --bg-canvas: light-dark(#eef3f9, #060913);
+    --bg-canvas-elevated: light-dark(#e3ebf5, #0a0f1d);
+    --surface-rail: light-dark(rgba(255, 255, 255, 0.86), rgba(8, 12, 22, 0.94));
+    --surface-hud: light-dark(rgba(255, 255, 255, 0.84), rgba(10, 15, 28, 0.92));
+    --surface-panel: light-dark(rgba(255, 255, 255, 0.78), rgba(12, 18, 32, 0.88));
+    --surface-elevated: light-dark(#ffffff, #11192e);
+    --surface-tile: light-dark(rgba(241, 245, 249, 0.88), rgba(17, 25, 45, 0.78));
+    --surface-row-hover: light-dark(rgba(226, 232, 240, 0.55), rgba(24, 38, 68, 0.58));
+    --surface-original: light-dark(rgba(248, 250, 252, 0.96), rgba(7, 11, 21, 0.9));
+    --surface-modal: light-dark(#f8fafc, #0b101d);
+
+    /* Text */
+    --text-primary: light-dark(#0f172a, #f0f6fc);
+    --text-secondary: light-dark(#334155, #cbd5e1);
+    --text-muted: light-dark(#64748b, #7f8ea3);
+
+    /* Borders & Glows */
+    --border-subtle: light-dark(rgba(148, 163, 184, 0.35), rgba(51, 65, 85, 0.75));
+    --border-cyber: light-dark(rgba(2, 132, 199, 0.32), rgba(0, 242, 254, 0.28));
+    --border-amber: light-dark(rgba(180, 83, 9, 0.35), rgba(245, 158, 11, 0.42));
+    --border-purple: light-dark(rgba(126, 34, 206, 0.32), rgba(168, 85, 247, 0.38));
+    --border-danger: light-dark(rgba(220, 38, 38, 0.35), rgba(239, 68, 68, 0.42));
+
+    --glow-cyan: light-dark(0 6px 20px -6px rgba(2, 132, 199, 0.22), 0 0 18px rgba(0, 242, 254, 0.2));
+    --glow-amber: light-dark(0 6px 20px -6px rgba(180, 83, 9, 0.22), 0 0 18px rgba(245, 158, 11, 0.22));
+    --shadow-panel: light-dark(0 8px 24px -8px rgba(15, 23, 42, 0.1), 0 14px 34px -8px rgba(0, 0, 0, 0.7));
+
+    /* Tints */
+    --tint-cyan: light-dark(rgba(2, 132, 199, 0.1), rgba(0, 242, 254, 0.1));
+    --tint-blue: light-dark(rgba(37, 99, 235, 0.1), rgba(59, 130, 246, 0.16));
+    --tint-amber: light-dark(rgba(245, 158, 11, 0.13), rgba(245, 158, 11, 0.14));
+    --tint-purple: light-dark(rgba(168, 85, 247, 0.12), rgba(168, 85, 247, 0.16));
+    --tint-emerald: light-dark(rgba(16, 185, 129, 0.12), rgba(16, 185, 129, 0.15));
+    --tint-ruby: light-dark(rgba(239, 68, 68, 0.12), rgba(239, 68, 68, 0.16));
+
+    /* Geometry & Layout */
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --radius-lg: 14px;
+    --chamfer-sm: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+    --chamfer-md: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 12px 100%, 0 calc(100% - 12px));
+    --rail-width: 240px;
+    --rail-collapsed: 64px;
+    --hud-height: 54px;
+  }
+}
+
+@layer base {
+  html,
+  body {
+    height: 100%;
+    font-family: var(--font-sans);
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-size: 14px;
+    line-height: 1.55;
+    overflow: hidden;
+  }
+
+  ::selection {
+    background: rgba(168, 85, 247, 0.34);
+    color: #ffffff;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-cyber) transparent;
+  }
+}

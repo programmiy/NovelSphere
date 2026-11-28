@@ -1,0 +1,581 @@
+<script lang="ts">
+  import { translationsStore, normalizeUrlKey } from '../../stores/translations.svelte';
+  import { cyberSound } from '../../lib/fx/sound';
+
+  let searchInput = $state(translationsStore.searchQuery);
+  let newFolderName = $state('');
+  let creatingFolder = $state(false);
+  let editingFolder = $state<string | null>(null);
+  let renameValue = $state('');
+
+  function handleSearchKey(e: KeyboardEvent) {
+    if (e.isComposing) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      void translationsStore.runSearch(searchInput);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      searchInput = '';
+      translationsStore.clearSearch();
+    }
+  }
+
+  function handleSearchInput() {
+    if (searchInput.trim() === '' && translationsStore.activeSearchQuery !== '') {
+      translationsStore.clearSearch();
+    }
+  }
+
+  async function submitCreateFolder(e: SubmitEvent) {
+    e.preventDefault();
+    if (!newFolderName.trim() || creatingFolder) return;
+    creatingFolder = true;
+    const ok = await translationsStore.createFolder(newFolderName);
+    if (ok) newFolderName = '';
+    creatingFolder = false;
+  }
+
+  function startRename(folderName: string, e: MouseEvent) {
+    e.stopPropagation();
+    editingFolder = folderName;
+    renameValue = folderName;
+  }
+
+  async function commitRename(oldName: string) {
+    const next = renameValue.trim();
+    editingFolder = null;
+    if (next && next !== oldName) {
+      await translationsStore.renameFolder(oldName, next);
+    }
+  }
+</script>
+
+<aside class="explorer-pane cyber-panel" aria-label="소설 및 회차 탐색기">
+  <div class="explorer-top">
+    <div class="mode-tabs" role="tablist" aria-label="데이터 조회 모드">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={translationsStore.viewMode === 'all'}
+        class="mode-tab touch-target"
+        class:is-active={translationsStore.viewMode === 'all'}
+        onclick={() => {
+          cyberSound.play('click');
+          void translationsStore.setViewMode('all');
+        }}
+      >
+        전체
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={translationsStore.viewMode === 'abnormal'}
+        class="mode-tab mode-tab-amber touch-target"
+        class:is-active={translationsStore.viewMode === 'abnormal'}
+        onclick={() => {
+          cyberSound.play('click');
+          void translationsStore.setViewMode('abnormal');
+        }}
+      >
+        이상번역
+        {#if translationsStore.abnormalCounts.total > 0}
+          <span class="cyber-badge badge-amber">{translationsStore.abnormalCounts.total}</span>
+        {/if}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={translationsStore.viewMode === 'cleanup'}
+        class="mode-tab mode-tab-ruby touch-target"
+        class:is-active={translationsStore.viewMode === 'cleanup'}
+        onclick={() => {
+          cyberSound.play('click');
+          void translationsStore.setViewMode('cleanup');
+        }}
+      >
+        원문정리
+        {#if translationsStore.cleanupSummary.total > 0}
+          <span class="cyber-badge badge-ruby">{translationsStore.cleanupSummary.total}</span>
+        {/if}
+      </button>
+    </div>
+
+    <div class="search-row">
+      <div class="search-box-wrap">
+        <span class="material-icons search-ic">search</span>
+        <input
+          type="search"
+          class="cyber-input search-input font-mono"
+          placeholder="원문 · 번역 · 제목 (Enter)"
+          bind:value={searchInput}
+          oninput={handleSearchInput}
+          onkeydown={handleSearchKey}
+          aria-label="번역 데이터 검색"
+        />
+      </div>
+      <button
+        type="button"
+        class="btn btn-sm btn-cyber touch-target"
+        onclick={() => void translationsStore.runSearch(searchInput)}
+        title="검색 실행"
+      >
+        검색
+      </button>
+    </div>
+
+    {#if translationsStore.activeSearchQuery}
+      <div class="search-status-bar">
+        <span class="font-mono">"{translationsStore.activeSearchQuery}" · {translationsStore.visibleFolderEntries.length}개 작품</span>
+        <button
+          type="button"
+          class="btn btn-xs btn-ghost"
+          onclick={() => {
+            searchInput = '';
+            translationsStore.clearSearch();
+          }}
+        >
+          초기화
+        </button>
+      </div>
+    {/if}
+
+    {#if translationsStore.viewMode === 'all'}
+      <div class="library-split-row">
+        <button
+          type="button"
+          class="split-pill touch-target"
+          class:is-active={!translationsStore.showCensored}
+          onclick={() => {
+            cyberSound.play('toggle');
+            translationsStore.showCensored = false;
+          }}
+        >
+          <span>일반 서재</span>
+        </button>
+        <button
+          type="button"
+          class="split-pill split-pill-purple touch-target"
+          class:is-active={translationsStore.showCensored}
+          onclick={() => {
+            cyberSound.play('toggle');
+            translationsStore.showCensored = true;
+          }}
+        >
+          <span>🛡️ 검열 서재</span>
+          <span class="cyber-badge badge-purple">{translationsStore.censoredCounts.books}</span>
+        </button>
+      </div>
+
+      <form class="create-folder-row" onsubmit={submitCreateFolder}>
+        <input
+          type="text"
+          class="cyber-input"
+          placeholder="새 폴더 이름..."
+          bind:value={newFolderName}
+          aria-label="새 폴더 이름"
+        />
+        <button type="submit" class="btn btn-sm btn-cyber touch-target" disabled={creatingFolder || !newFolderName.trim()}>
+          + 생성
+        </button>
+      </form>
+    {:else}
+      <button
+        type="button"
+        class="btn btn-sm btn-ghost all-filter-btn"
+        class:is-selected={translationsStore.selectedFolder === null}
+        onclick={() => (translationsStore.selectedFolder = null)}
+      >
+        전체 작품 ({translationsStore.visibleFolderEntries.length}) 보기
+      </button>
+    {/if}
+  </div>
+
+  <div class="explorer-tree">
+    {#if translationsStore.isLoadingTree || translationsStore.isLoadingMode}
+      <div class="tree-empty font-mono">데이터 스캔 중...</div>
+    {:else if translationsStore.visibleFolderEntries.length === 0}
+      <div class="tree-empty">표시할 작품이 없습니다.</div>
+    {:else}
+      {#each translationsStore.visibleFolderEntries as folder (folder.name)}
+        {@const isExpanded = translationsStore.expandedFolders.has(folder.name)}
+        {@const isFolderSelected = translationsStore.selectedFolder === folder.name}
+        <div class="folder-block">
+          <div
+            class="folder-header touch-target"
+            class:is-selected={isFolderSelected}
+            role="button"
+            tabindex="0"
+            onclick={() => {
+              cyberSound.play('click');
+              if (translationsStore.viewMode === 'all') {
+                translationsStore.toggleFolderExpand(folder.name);
+              } else {
+                translationsStore.selectedFolder =
+                  translationsStore.selectedFolder === folder.name ? null : folder.name;
+              }
+            }}
+            onkeydown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                if (translationsStore.viewMode === 'all') translationsStore.toggleFolderExpand(folder.name);
+                else translationsStore.selectedFolder = folder.name;
+              }
+            }}
+          >
+            {#if translationsStore.viewMode === 'all'}
+              <span class="material-icons chev">{isExpanded ? 'expand_more' : 'chevron_right'}</span>
+            {:else}
+              <span class="material-icons chev">folder_open</span>
+            {/if}
+
+            {#if editingFolder === folder.name}
+              <input
+                type="text"
+                class="cyber-input rename-input"
+                bind:value={renameValue}
+                onclick={(e) => e.stopPropagation()}
+                onkeydown={(e) => {
+                  if (e.key === 'Enter') void commitRename(folder.name);
+                  else if (e.key === 'Escape') editingFolder = null;
+                }}
+                onblur={() => void commitRename(folder.name)}
+              />
+            {:else}
+              <span class="folder-name" title={folder.name}>{folder.name}</span>
+              <span class="folder-count font-mono">
+                {translationsStore.viewMode === 'all' ? `${folder.episodes.length}화` : `${folder.totalItems}건`}
+              </span>
+              {#if translationsStore.viewMode === 'all'}
+                <button
+                  type="button"
+                  class="rename-btn"
+                  title="폴더 이름 변경"
+                  aria-label={`${folder.name} 이름 변경`}
+                  onclick={(e) => startRename(folder.name, e)}
+                >
+                  <span class="material-icons" style="font-size:14px">edit</span>
+                </button>
+              {/if}
+            {/if}
+          </div>
+
+          {#if translationsStore.viewMode === 'all' && isExpanded}
+            <ul class="episode-list">
+              {#each folder.episodes as ep (ep.url)}
+                {@const isEpActive =
+                  translationsStore.selectedFolder === folder.name && translationsStore.selectedUrl === ep.url}
+                {@const isApplied = translationsStore.appliedUrlsSet.has(normalizeUrlKey(ep.url))}
+                <li>
+                  <button
+                    type="button"
+                    class="ep-item"
+                    class:is-active={isEpActive}
+                    onclick={() => {
+                      cyberSound.play('click');
+                      void translationsStore.selectEpisode(folder.name, ep.url);
+                    }}
+                    title={ep.title || ep.url}
+                  >
+                    <span class="ep-dot" class:is-applied={isApplied} title={isApplied ? '적용됨' : '미적용'}></span>
+                    <span class="ep-title">{ep.title || ep.url}</span>
+                    <span class="ep-cnt font-mono">{ep.item_count}</span>
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </div>
+      {/each}
+    {/if}
+  </div>
+</aside>
+
+<style>
+  .explorer-pane {
+    width: 340px;
+    flex-shrink: 0;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .explorer-top {
+    padding: 12px;
+    border-bottom: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .mode-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 5px;
+  }
+
+  .mode-tab {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 6px 6px;
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    font-weight: 700;
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-tile);
+    color: var(--text-secondary);
+  }
+
+  .mode-tab.is-active {
+    background: var(--tint-cyan);
+    border-color: var(--border-cyber);
+    color: var(--accent-cyan);
+  }
+
+  .mode-tab-amber.is-active {
+    background: var(--tint-amber);
+    border-color: var(--border-amber);
+    color: var(--accent-amber);
+  }
+
+  .mode-tab-ruby.is-active {
+    background: var(--tint-ruby);
+    border-color: var(--border-danger);
+    color: var(--accent-ruby);
+  }
+
+  .search-row {
+    display: flex;
+    gap: 6px;
+  }
+
+  .search-box-wrap {
+    flex: 1;
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+
+  .search-ic {
+    position: absolute;
+    left: 9px;
+    font-size: 16px;
+    color: var(--text-muted);
+    pointer-events: none;
+  }
+
+  .search-input {
+    padding-left: 30px;
+    font-size: 12.5px;
+  }
+
+  .search-status-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--tint-cyan);
+    color: var(--accent-cyan);
+    font-size: 11.5px;
+  }
+
+  .library-split-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+
+  .split-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 5px 8px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-original);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .split-pill.is-active {
+    background: var(--tint-blue);
+    border-color: var(--accent-blue);
+    color: var(--text-primary);
+  }
+
+  .split-pill-purple.is-active {
+    background: var(--tint-purple);
+    border-color: var(--border-purple);
+    color: var(--accent-purple);
+  }
+
+  .create-folder-row {
+    display: flex;
+    gap: 6px;
+  }
+
+  .all-filter-btn {
+    width: 100%;
+    justify-content: flex-start;
+    border-color: var(--border-subtle);
+  }
+
+  .all-filter-btn.is-selected {
+    border-color: var(--border-cyber);
+    background: var(--tint-cyan);
+    color: var(--accent-cyan);
+  }
+
+  .explorer-tree {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .tree-empty {
+    padding: 32px 12px;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 12.5px;
+  }
+
+  .folder-block {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .folder-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 8px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    border: 1px solid transparent;
+    transition: background-color 0.12s ease, border-color 0.12s ease;
+  }
+
+  .folder-header:hover {
+    background: var(--surface-row-hover);
+  }
+
+  .folder-header.is-selected {
+    background: var(--tint-cyan);
+    border-color: var(--border-cyber);
+  }
+
+  .chev {
+    font-size: 18px;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .folder-name {
+    flex: 1;
+    font-size: 13px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .folder-count {
+    font-size: 11px;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .rename-btn {
+    opacity: 0;
+    color: var(--text-muted);
+    padding: 2px;
+    border-radius: 4px;
+  }
+
+  .folder-header:hover .rename-btn {
+    opacity: 1;
+  }
+
+  .rename-btn:hover {
+    color: var(--accent-cyan);
+  }
+
+  .rename-input {
+    padding: 3px 6px;
+    font-size: 12.5px;
+  }
+
+  .episode-list {
+    margin: 2px 0 6px 18px;
+    padding-left: 8px;
+    border-left: 1px dashed var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .ep-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    text-align: left;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+    border: 1px solid transparent;
+  }
+
+  .ep-item:hover {
+    background: var(--surface-row-hover);
+    color: var(--text-primary);
+  }
+
+  .ep-item.is-active {
+    background: var(--tint-blue);
+    border-color: color-mix(in srgb, var(--accent-blue) 45%, transparent);
+    color: var(--text-primary);
+    font-weight: 600;
+  }
+
+  .ep-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--border-subtle);
+    flex-shrink: 0;
+  }
+
+  .ep-dot.is-applied {
+    background: var(--accent-emerald);
+    box-shadow: 0 0 6px var(--accent-emerald);
+  }
+
+  .ep-title {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ep-cnt {
+    font-size: 11px;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  @media (max-width: 1024px) {
+    .explorer-pane {
+      width: 280px;
+    }
+  }
+</style>

@@ -1,0 +1,291 @@
+@layer components {
+  .font-cyber {
+    font-family: var(--font-cyber);
+    letter-spacing: 0.04em;
+  }
+
+  .font-hud {
+    font-family: var(--font-hud);
+    letter-spacing: 0.03em;
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+
+  .font-jp {
+    font-family: var(--font-jp);
+  }
+
+  /* Refined Cyber Panels (no nested card-prison) */
+  .cyber-panel {
+    background: var(--surface-panel);
+    border: 1px solid var(--border-cyber);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-panel);
+  }
+
+  .cyber-panel-chamfer {
+    background: var(--surface-panel);
+    border: 1px solid var(--border-cyber);
+    clip-path: var(--chamfer-md);
+  }
+
+  /* Buttons */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 34px;
+    padding: 6px 12px;
+    border-radius: var(--radius-sm);
+    font-size: 13px;
+    font-weight: 600;
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-tile);
+    color: var(--text-primary);
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
+    white-space: nowrap;
+  }
+
+  .btn:hover:not(:disabled) {
+    background: var(--surface-row-hover);
+    border-color: var(--border-cyber);
+  }
+
+  .btn:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  .btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .btn-sm {
+    min-height: 28px;
+    padding: 4px 9px;
+    font-size: 12px;
+  }
+
+  .btn-xs {
+    min-height: 24px;
+    padding: 2px 7px;
+    font-size: 11px;
+  }
+
+  .btn-cyber {
+    background: var(--tint-cyan);
+    border-color: var(--border-cyber);
+    color: var(--accent-cyan);
+  }
+
+  .btn-cyber:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent-cyan) 22%, transparent);
+    box-shadow: var(--glow-cyan);
+  }
+
+  .btn-primary {
+    background: var(--accent-blue);
+    border-color: var(--accent-blue);
+    color: #ffffff;
+  }
+
+  .btn-primary:hover:not(:disabled) {
+    filter: brightness(1.1);
+  }
+
+  .btn-amber {
+    background: var(--tint-amber);
+    border-color: var(--border-amber);
+    color: var(--accent-amber);
+  }
+
+  .btn-amber:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent-amber) 24%, transparent);
+    box-shadow: var(--glow-amber);
+  }
+
+  .btn-purple {
+    background: var(--tint-purple);
+    border-color: var(--border-purple);
+    color: var(--accent-purple);
+  }
+
+  .btn-purple:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent-purple) 24%, transparent);
+  }
+
+  .btn-emerald {
+    background: var(--tint-emerald);
+    border-color: color-mix(in srgb, var(--accent-emerald) 45%, transparent);
+    color: var(--accent-emerald);
+  }
+
+  .btn-emerald:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent-emerald) 24%, transparent);
+  }
+
+  .btn-danger {
+    background: var(--tint-ruby);
+    border-color: var(--border-danger);
+    color: var(--accent-ruby);
+  }
+
+  .btn-danger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent-ruby) 24%, transparent);
+  }
+
+  .btn-ghost {
+    background: transparent;
+    border-color: transparent;
+    color: var(--text-secondary);
+  }
+
+  .btn-ghost:hover:not(:disabled) {
+    background: var(--surface-row-hover);
+    color: var(--text-primary);
+  }
+
+  /* Inputs & Selects */
+  .cyber-input,
+  .cyber-select,
+  .cyber-textarea {
+    width: 100%;
+    padding: 7px 11px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-original);
+    color: var(--text-primary);
+    font-size: 13px;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+
+  .cyber-input:focus,
+  .cyber-select:focus,
+  .cyber-textarea:focus {
+    outline: none;
+    border-color: var(--accent-cyan);
+    box-shadow: 0 0 0 2px var(--tint-cyan);
+  }
+
+  /* Badges & Chips */
+  .cyber-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    font-family: var(--font-mono);
+    line-height: 1.25;
+  }
+
+  .badge-cyan {
+    background: var(--tint-cyan);
+    color: var(--accent-cyan);
+    border: 1px solid var(--border-cyber);
+  }
+
+  .badge-amber {
+    background: var(--tint-amber);
+    color: var(--accent-amber);
+    border: 1px solid var(--border-amber);
+  }
+
+  .badge-purple {
+    background: var(--tint-purple);
+    color: var(--accent-purple);
+    border: 1px solid var(--border-purple);
+  }
+
+  .badge-emerald {
+    background: var(--tint-emerald);
+    color: var(--accent-emerald);
+    border: 1px solid color-mix(in srgb, var(--accent-emerald) 40%, transparent);
+  }
+
+  .badge-ruby {
+    background: var(--tint-ruby);
+    color: var(--accent-ruby);
+    border: 1px solid var(--border-danger);
+  }
+
+  /* Top-rendered Ruby & Bouten (6-type fidelity) */
+  ruby.novel-ruby {
+    ruby-position: over;
+    ruby-align: center;
+  }
+
+  ruby.novel-ruby rt {
+    font-size: 0.62em;
+    color: var(--accent-cyan);
+    font-weight: 600;
+    user-select: none;
+  }
+
+  ruby.novel-ruby rp {
+    display: none;
+  }
+
+  .novel-bouten {
+    text-emphasis: filled dot;
+    -webkit-text-emphasis: filled dot;
+    text-emphasis-position: over;
+    -webkit-text-emphasis-position: over;
+    text-emphasis-color: var(--accent-amber);
+    -webkit-text-emphasis-color: var(--accent-amber);
+  }
+
+  .novel-bouten rp {
+    display: none;
+  }
+
+  /* Native <dialog> Modal Discipline (MWG: dialog) */
+  dialog.cyber-dialog {
+    margin: auto;
+    width: min(94vw, 760px);
+    max-height: 88dvh;
+    border-radius: var(--radius-lg);
+    background: var(--surface-modal);
+    border: 1px solid var(--border-cyber);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65), var(--glow-cyan);
+    color: var(--text-primary);
+    overflow: hidden;
+  }
+
+  dialog.cyber-dialog[open] {
+    display: flex;
+    flex-direction: column;
+  }
+
+  dialog.cyber-dialog.dialog-wide {
+    width: min(95vw, 1180px);
+  }
+
+  dialog.cyber-dialog.dialog-sm {
+    width: min(92vw, 480px);
+  }
+
+  dialog.cyber-dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  dialog.cyber-dialog::backdrop {
+    background: rgba(4, 8, 18, 0.72);
+    backdrop-filter: blur(6px);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+
+  /* Tablet touch targets (>= 44px on coarse / narrow viewports) */
+  @media (max-width: 1279px), (pointer: coarse) {
+    .touch-target {
+      min-height: 44px;
+      min-width: 44px;
+    }
+  }
+}

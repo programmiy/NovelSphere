@@ -73,4 +73,8 @@ desktop.ini
 
 # Chrome Extension build & backup
 extension/node_modules/
-extension/legacy_backup/
+extension/legacy_backup/
+
+
+# Admin V2 Svelte frontend dependencies
+frontend/node_modules/
