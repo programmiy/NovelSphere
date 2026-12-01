@@ -438,6 +438,120 @@ test('separators: DEFAULT_GLOBAL_SEPARATORS includes plain あとがき and dete
   });
 });
 
+test('separators: multi-divider scenes preserve mid-body dividers and only exclude true bottom afterword', async () => {
+  const { analyzeSeparatorSections, isSymbolOnlySeparator, DEFAULT_GLOBAL_SEPARATORS, checkSeparatorMatch } = await import('../src/core/separators.ts');
+
+  // 1) isSymbolOnlySeparator 경계 검증 (장음 'ー' 및 가운뎃점 '・' 포함)
+  assert.strictEqual(isSymbolOnlySeparator('――――――――――'), true);
+  assert.strictEqual(isSymbolOnlySeparator('ーーー'), true);
+  assert.strictEqual(isSymbolOnlySeparator('・・・'), true);
+  assert.strictEqual(isSymbolOnlySeparator('***'), true);
+  assert.strictEqual(isSymbolOnlySeparator('— (em-dash)'), true);
+  assert.strictEqual(isSymbolOnlySeparator('あとがき'), false);
+  assert.strictEqual(isSymbolOnlySeparator('――――あとがき――――'), false);
+  assert.strictEqual(isSymbolOnlySeparator('宣伝です'), false);
+
+  // 파이프 루비 제거 폴백 매칭 검증
+  assert.strictEqual(checkSeparatorMatch('｜後書《あとがき》', DEFAULT_GLOBAL_SEPARATORS), 'あとがき');
+
+  // 2) 제보 사례 재현: N=91, 본문 중간 장면전환 p66(idx=46) + 하단 홍보 구분선 p116(idx=83) + 후기 7문단(p117~p125)
+  const makePara = (pid: string, text: string) => ({ pid, text, element: {} as any });
+  const tailPids = ['p117', 'p119', 'p120', 'p121', 'p122', 'p123', 'p125'];
+  const kakuyomuReportCase = Array.from({ length: 91 }, (_, idx) => {
+    if (idx === 46) return makePara('p66', '――――――――――――');
+    if (idx === 83) return makePara('p116', '――――――――――');
+    if (idx >= 84) return makePara(tailPids[idx - 84], `홍보 문단 ${idx}`);
+    if (idx === 47) return makePara('p68', '본문 후반부 시작');
+    if (idx === 82) return makePara('p114', '본문 마지막 문장');
+    const pidNum = idx >= 48 ? idx + 21 : idx + 1;
+    return makePara(`p${pidNum}`, `본문 문장 ${idx + 1}`);
+  });
+  const resReport = analyzeSeparatorSections(kakuyomuReportCase, [...DEFAULT_GLOBAL_SEPARATORS, '――――――――――']);
+  assert.strictEqual(resReport.topSeparator, null);
+  assert.strictEqual(resReport.bottomSeparator?.pid, 'p116');
+  assert.strictEqual(resReport.prefacePids.size, 0);
+  assert.strictEqual(resReport.separatorPids.has('p66'), false);
+  assert.strictEqual(resReport.afterwordPids.has('p66'), false);
+  assert.strictEqual(resReport.excludedPidMap.has('p66'), false);
+  assert.strictEqual(resReport.excludedPidMap.has('p68'), false);
+  assert.strictEqual(resReport.excludedPidMap.has('p114'), false);
+  assert.strictEqual(resReport.separatorPids.has('p116'), true);
+  assert.strictEqual(resReport.afterwordPids.size, 7);
+  assert.strictEqual(resReport.afterwordPids.has('p117'), true);
+  assert.strictEqual(resReport.afterwordPids.has('p125'), true);
+
+  // 3) 순수 기호 3개 (본문 중간 2개 + 하단 1개): 앞선 2개 보존, 마지막 1개와 그 이후만 제외
+  const threeSymbols = Array.from({ length: 60 }, (_, idx) => {
+    if (idx === 20 || idx === 38 || idx === 54) return makePara(`p${idx + 1}`, '――――――');
+    return makePara(`p${idx + 1}`, `본문 ${idx + 1}`);
+  });
+  const resThree = analyzeSeparatorSections(threeSymbols, ['――――――']);
+  assert.strictEqual(resThree.topSeparator, null);
+  assert.strictEqual(resThree.bottomSeparator?.pid, 'p55');
+  assert.strictEqual(resThree.excludedPidMap.has('p21'), false);
+  assert.strictEqual(resThree.excludedPidMap.has('p39'), false);
+  assert.strictEqual(resThree.separatorPids.has('p55'), true);
+  assert.strictEqual(resThree.afterwordPids.size, 5);
+
+  // 4) 하단 기호 + 인접 텍스트 키워드 (―――― + あとがき + 반복 あとがき): ――――부터 끝까지 전체 제외
+  const adjacentTextAfterword = Array.from({ length: 50 }, (_, idx) => {
+    if (idx === 42) return makePara(`p${idx + 1}`, '――――――――――――');
+    if (idx === 43 || idx === 48) return makePara(`p${idx + 1}`, 'あとがき');
+    return makePara(`p${idx + 1}`, `문단 ${idx + 1}`);
+  });
+  const resAdjacent = analyzeSeparatorSections(adjacentTextAfterword, [...DEFAULT_GLOBAL_SEPARATORS, '――――――']);
+  assert.strictEqual(resAdjacent.bottomSeparator?.pid, 'p43');
+  assert.strictEqual(resAdjacent.separatorPids.has('p43'), true);
+  assert.strictEqual(resAdjacent.afterwordPids.size, 7);
+  assert.strictEqual(resAdjacent.afterwordPids.has('p44'), true);
+  assert.strictEqual(resAdjacent.afterwordPids.has('p50'), true);
+
+  // 5) 본문 중간 기호 + 하단 기호 + 하단 あとがき (3개): 중간 기호 보존, 하단 기호부터 끝까지 제외
+  const midAndBottomCombo = Array.from({ length: 70 }, (_, idx) => {
+    if (idx === 30) return makePara(`p${idx + 1}`, '――――――――――');
+    if (idx === 62) return makePara(`p${idx + 1}`, '――――――――――');
+    if (idx === 63) return makePara(`p${idx + 1}`, 'あとがき');
+    return makePara(`p${idx + 1}`, `문단 ${idx + 1}`);
+  });
+  const resCombo = analyzeSeparatorSections(midAndBottomCombo, [...DEFAULT_GLOBAL_SEPARATORS, '――――――――――']);
+  assert.strictEqual(resCombo.topSeparator, null);
+  assert.strictEqual(resCombo.excludedPidMap.has('p31'), false);
+  assert.strictEqual(resCombo.bottomSeparator?.pid, 'p63');
+  assert.strictEqual(resCombo.separatorPids.has('p63'), true);
+  assert.strictEqual(resCombo.afterwordPids.size, 7);
+  assert.strictEqual(resCombo.afterwordPids.has('p64'), true);
+
+  // 6) 상단 머리말 텍스트(あとがき 언급) + 직후 상단 기호(～～～～) + 하단 기호(～～～～) + 하단 あとがき
+  const topAndBottomDouble = Array.from({ length: 60 }, (_, idx) => {
+    if (idx === 2) return makePara(`p${idx + 1}`, '詳細はあとがきにて');
+    if (idx === 3) return makePara(`p${idx + 1}`, '～～～～～～～～');
+    if (idx === 52) return makePara(`p${idx + 1}`, '～～～～～～～～');
+    if (idx === 53) return makePara(`p${idx + 1}`, 'あとがき');
+    return makePara(`p${idx + 1}`, `문단 ${idx + 1}`);
+  });
+  const resTopBottom = analyzeSeparatorSections(topAndBottomDouble, [...DEFAULT_GLOBAL_SEPARATORS, '～～～～～～～～']);
+  assert.strictEqual(resTopBottom.topSeparator?.pid, 'p4');
+  assert.deepStrictEqual([...resTopBottom.prefacePids], ['p1', 'p2', 'p3']);
+  assert.strictEqual(resTopBottom.separatorPids.has('p4'), true);
+  assert.strictEqual(resTopBottom.excludedPidMap.has('p5'), false);
+  assert.strictEqual(resTopBottom.excludedPidMap.has('p52'), false);
+  assert.strictEqual(resTopBottom.bottomSeparator?.pid, 'p53');
+  assert.strictEqual(resTopBottom.afterwordPids.size, 7);
+  assert.strictEqual(resTopBottom.afterwordPids.has('p54'), true);
+
+  // 7) 하단 연속 기호 2줄 (gap === 1): 두 줄 모두 제외
+  const consecutiveBottomSymbols = Array.from({ length: 40 }, (_, idx) => {
+    if (idx === 34 || idx === 35) return makePara(`p${idx + 1}`, '――――――――――');
+    return makePara(`p${idx + 1}`, `문단 ${idx + 1}`);
+  });
+  const resConsec = analyzeSeparatorSections(consecutiveBottomSymbols, ['――――――――――']);
+  assert.strictEqual(resConsec.bottomSeparator?.pid, 'p35');
+  assert.strictEqual(resConsec.separatorPids.has('p35'), true);
+  assert.strictEqual(resConsec.afterwordPids.size, 5);
+  assert.strictEqual(resConsec.afterwordPids.has('p36'), true);
+  assert.strictEqual(resConsec.afterwordPids.has('p40'), true);
+});
+
 test('state & filters: isReviewMode and checkIsVerbatimOrParaphrased work as expected', async () => {
   const { ExtensionState } = await import('../src/core/state.ts');
   const { checkIsVerbatimOrParaphrased } = await import('../src/core/filters.ts');

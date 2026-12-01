@@ -25,14 +25,65 @@ export const PRESET_SEPARATORS: Array<{ name: string; sep: string }> = [
   { name: '＊＊＊', sep: '＊＊＊' },
 ];
 
+const _PIPE_RUBY_STRIP_RE = /[|｜]([^|｜《》\r\n]+)《[^《》\r\n]+》/g;
+// 가타카나 장음(ー, U+30FC)과 가운뎃점(・, U+30FB)은 기호 구분선(ーーー, ・・・)으로 쓰이므로 단어 문자에서 제외한다.
+const SEPARATOR_WORD_CHAR_RE = /[\u3040-\u309f\u30a0-\u30fa\u30fd-\u30ff\u4e00-\u9faf\u3400-\u4dbf\uac00-\ud7a3A-Za-z0-9\uff10-\uff19\uff21-\uff3a\uff41-\uff5a]/;
+
+export function isSymbolOnlySeparator(sep: string): boolean {
+  if (!sep || sep === '— (em-dash)' || sep === '^[\\s—]+$') {
+    return true;
+  }
+  return !SEPARATOR_WORD_CHAR_RE.test(sep);
+}
+
+function selectBottomSeparatorHit<T extends { index: number; sep: string }>(candidates: T[]): T {
+  if (candidates.length === 1) {
+    return candidates[0];
+  }
+
+  // 텍스트/키워드 구분선이 존재하면 가장 먼저 등장하는 텍스트 구분선을 우선 기준으로 삼고,
+  // 바로 앞(문단 거리 <= 2)에 붙은 장식 기호 구분선(예: ―――― + あとがき)도 함께 포함한다.
+  const firstTextIdx = candidates.findIndex((h) => !isSymbolOnlySeparator(h.sep));
+  if (firstTextIdx !== -1) {
+    let chosenIdx = firstTextIdx;
+    while (
+      chosenIdx > 0 &&
+      isSymbolOnlySeparator(candidates[chosenIdx - 1].sep) &&
+      candidates[chosenIdx].index - candidates[chosenIdx - 1].index <= 2
+    ) {
+      chosenIdx -= 1;
+    }
+    return candidates[chosenIdx];
+  }
+
+  // 모든 후보가 순수 기호 구분선인 경우 본문 중간 장면 전환선은 건너뛰고 마지막 구분선을 선택하되,
+  // 빈틈없이 연속 배치된 장식선(문단 거리 === 1)은 하나의 경계로 묶어 시작점을 채택한다.
+  let chosenIdx = candidates.length - 1;
+  while (
+    chosenIdx > 0 &&
+    candidates[chosenIdx].index - candidates[chosenIdx - 1].index === 1
+  ) {
+    chosenIdx -= 1;
+  }
+  return candidates[chosenIdx];
+}
+
 export function checkSeparatorMatch(text: string, separators: string[]): string | null {
   if (!text || !separators || separators.length === 0) return null;
+  let strippedPipe: string | null = null;
   for (const sep of separators) {
     if (!sep) continue;
     if (sep === '— (em-dash)' || sep === '^[\\s—]+$') {
       if (/^[\s—]+$/.test(text)) return sep;
     } else if (text.includes(sep)) {
       return sep;
+    } else if (text.includes('｜') || text.includes('|')) {
+      if (strippedPipe === null) {
+        strippedPipe = text.replace(_PIPE_RUBY_STRIP_RE, '$1');
+      }
+      if (strippedPipe.includes(sep)) {
+        return sep;
+      }
     }
   }
   return null;
@@ -67,53 +118,67 @@ export function analyzeSeparatorSections(validParagraphs: ParagraphItem[], separ
   }
 
   const firstHit = separatorHits[0];
-  const firstIndex = firstHit.index;
 
   // 상단 머리말 구분선 판정:
   // 1) 전체 문단 수 대비 앞쪽 15~20% 이내 (최대 15문단 상한선 Cap 적용)
   // 2) 잔여 본문 단락 수가 5개 이상이고, 머리말 문단 수보다 본문이 더 길 것
   const maxPrefaceCount = Math.max(5, Math.min(15, Math.floor(N * 0.20)));
-  const remainingAfterFirst = N - 1 - firstIndex;
-  const isTopSeparator =
-    firstIndex <= maxPrefaceCount &&
-    remainingAfterFirst >= 5 &&
-    remainingAfterFirst > firstIndex;
+  const isTopPosition = (idx: number): boolean => {
+    const remainingAfter = N - 1 - idx;
+    return idx <= maxPrefaceCount && remainingAfter >= 5 && remainingAfter > idx;
+  };
 
-  if (isTopSeparator) {
-    result.topSeparator = { index: firstIndex, sep: firstHit.sep, pid: firstHit.item.pid };
-    result.separatorPids.add(firstHit.item.pid);
+  if (isTopPosition(firstHit.index)) {
+    let topHitIdx = 0;
+    while (topHitIdx + 1 < separatorHits.length) {
+      const nextHit = separatorHits[topHitIdx + 1];
+      if (
+        nextHit.index === separatorHits[topHitIdx].index + 1 &&
+        isTopPosition(nextHit.index) &&
+        isSymbolOnlySeparator(nextHit.sep)
+      ) {
+        topHitIdx += 1;
+      } else {
+        break;
+      }
+    }
+
+    const topHit = separatorHits[topHitIdx];
+    const topIndex = topHit.index;
+    result.topSeparator = { index: topIndex, sep: topHit.sep, pid: topHit.item.pid };
+    result.separatorPids.add(topHit.item.pid);
 
     // 상단 구분선 이전 단락들 (머리말/잡글)
-    for (let i = 0; i < firstIndex; i++) {
+    for (let i = 0; i < topIndex; i++) {
       const pItem = validParagraphs[i];
       result.prefacePids.add(pItem.pid);
       result.excludedPidMap.set(pItem.pid, {
-        matchedSep: firstHit.sep,
+        matchedSep: topHit.sep,
         isSubsequent: false,
         isPreface: true,
       });
     }
 
     // 상단 구분선 단락 자체
-    result.excludedPidMap.set(firstHit.item.pid, {
-      matchedSep: firstHit.sep,
+    result.excludedPidMap.set(topHit.item.pid, {
+      matchedSep: topHit.sep,
       isSubsequent: false,
       isPreface: false,
     });
 
     // 상단 구분선 이후에 또 다른 구분선이 존재하는지 확인 (하단 후기 구분선)
-    const remainingHits = separatorHits.slice(1);
+    const remainingHits = separatorHits.slice(topHitIdx + 1);
     if (remainingHits.length > 0) {
-      const lastHit = remainingHits[remainingHits.length - 1];
-      const lastIndex = lastHit.index;
+      const bottomHit = selectBottomSeparatorHit(remainingHits);
+      const lastIndex = bottomHit.index;
 
-      if (lastIndex > firstIndex) {
-        result.bottomSeparator = { index: lastIndex, sep: lastHit.sep, pid: lastHit.item.pid };
-        result.separatorPids.add(lastHit.item.pid);
+      if (lastIndex > topIndex) {
+        result.bottomSeparator = { index: lastIndex, sep: bottomHit.sep, pid: bottomHit.item.pid };
+        result.separatorPids.add(bottomHit.item.pid);
 
         // 하단 구분선 단락 자체
-        result.excludedPidMap.set(lastHit.item.pid, {
-          matchedSep: lastHit.sep,
+        result.excludedPidMap.set(bottomHit.item.pid, {
+          matchedSep: bottomHit.sep,
           isSubsequent: false,
           isPreface: false,
         });
@@ -123,7 +188,7 @@ export function analyzeSeparatorSections(validParagraphs: ParagraphItem[], separ
           const nextItem = validParagraphs[j];
           result.afterwordPids.add(nextItem.pid);
           result.excludedPidMap.set(nextItem.pid, {
-            matchedSep: lastHit.sep,
+            matchedSep: bottomHit.sep,
             isSubsequent: true,
             isPreface: false,
           });
@@ -131,14 +196,15 @@ export function analyzeSeparatorSections(validParagraphs: ParagraphItem[], separ
       }
     }
   } else {
-    // 첫 번째 구분선이 상단이 아닌 경우 -> 하단 후기 시작선으로 취급 (레거시 동작 100% 복원)
-    const lastIndex = firstHit.index;
-    result.bottomSeparator = { index: lastIndex, sep: firstHit.sep, pid: firstHit.item.pid };
-    result.separatorPids.add(firstHit.item.pid);
+    // 첫 번째 구분선이 상단이 아닌 경우 -> 본문 중간 장면 전환선을 피해 하단 후기 시작선을 선택
+    const bottomHit = selectBottomSeparatorHit(separatorHits);
+    const lastIndex = bottomHit.index;
+    result.bottomSeparator = { index: lastIndex, sep: bottomHit.sep, pid: bottomHit.item.pid };
+    result.separatorPids.add(bottomHit.item.pid);
 
     // 하단 구분선 단락 자체
-    result.excludedPidMap.set(firstHit.item.pid, {
-      matchedSep: firstHit.sep,
+    result.excludedPidMap.set(bottomHit.item.pid, {
+      matchedSep: bottomHit.sep,
       isSubsequent: false,
       isPreface: false,
     });
@@ -149,7 +215,7 @@ export function analyzeSeparatorSections(validParagraphs: ParagraphItem[], separ
         const nextItem = validParagraphs[j];
         result.afterwordPids.add(nextItem.pid);
         result.excludedPidMap.set(nextItem.pid, {
-          matchedSep: firstHit.sep,
+          matchedSep: bottomHit.sep,
           isSubsequent: true,
           isPreface: false,
         });

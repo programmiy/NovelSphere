@@ -2,6 +2,7 @@ import { serverFetch } from '../core/api_client';
 // separator_panel.ts: 소설별 구분선 설정 패널 및 구분선 기반 자동 제외/복원 검수 패널 모듈
 import { state } from '../core/state';
 import { ParagraphItem, SeparatorExcludedItem } from '../types/novel';
+import { extractParagraphTextWithRuby } from '../core/filters';
 import {
   DEFAULT_GLOBAL_SEPARATORS,
   PRESET_SEPARATORS,
@@ -219,12 +220,13 @@ export async function checkAndExcludeSeparatorTranslations(translationsList: any
   const validParagraphs: ParagraphItem[] = [];
   allParagraphs.forEach((p) => {
     if (!p || p.id === 'tagCount' || /^(la|lp)\d+$/i.test(p.id)) return;
-    const text = p.innerHTML.replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]*>/g, '').trim();
+    const text = extractParagraphTextWithRuby(p);
     if (text) {
       validParagraphs.push({ element: p, text: text, pid: p.id });
     }
   });
 
+  const validPidSet = new Set(validParagraphs.map((v) => v.pid));
   const sepAnalysis = analyzeSeparatorSections(validParagraphs, state.activeSeparators);
   const excludedPidMap = sepAnalysis.excludedPidMap;
   const targetsToExclude: SeparatorExcludedItem[] = [];
@@ -237,7 +239,7 @@ export async function checkAndExcludeSeparatorTranslations(translationsList: any
     let matchedInfo: { matchedSep: string; isSubsequent: boolean; isPreface: boolean } | null = null;
     if (t.pid && excludedPidMap.has(t.pid)) {
       matchedInfo = excludedPidMap.get(t.pid)!;
-    } else if (t.original) {
+    } else if ((!t.pid || !validPidSet.has(t.pid)) && t.original) {
       const matchedSep = checkSeparatorMatch(t.original.trim(), state.activeSeparators);
       if (matchedSep) {
         matchedInfo = { matchedSep, isSubsequent: false, isPreface: false };

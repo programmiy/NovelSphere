@@ -93,18 +93,51 @@
     PRESET_SEPARATORS: () => PRESET_SEPARATORS,
     analyzeSeparatorSections: () => analyzeSeparatorSections,
     checkSeparatorMatch: () => checkSeparatorMatch,
+    isSymbolOnlySeparator: () => isSymbolOnlySeparator,
     loadNovelSeparators: () => loadNovelSeparators,
     resetNovelSeparators: () => resetNovelSeparators,
     saveNovelSeparators: () => saveNovelSeparators
   });
+  function isSymbolOnlySeparator(sep) {
+    if (!sep || sep === "\u2014 (em-dash)" || sep === "^[\\s\u2014]+$") {
+      return true;
+    }
+    return !SEPARATOR_WORD_CHAR_RE.test(sep);
+  }
+  function selectBottomSeparatorHit(candidates) {
+    if (candidates.length === 1) {
+      return candidates[0];
+    }
+    const firstTextIdx = candidates.findIndex((h) => !isSymbolOnlySeparator(h.sep));
+    if (firstTextIdx !== -1) {
+      let chosenIdx2 = firstTextIdx;
+      while (chosenIdx2 > 0 && isSymbolOnlySeparator(candidates[chosenIdx2 - 1].sep) && candidates[chosenIdx2].index - candidates[chosenIdx2 - 1].index <= 2) {
+        chosenIdx2 -= 1;
+      }
+      return candidates[chosenIdx2];
+    }
+    let chosenIdx = candidates.length - 1;
+    while (chosenIdx > 0 && candidates[chosenIdx].index - candidates[chosenIdx - 1].index === 1) {
+      chosenIdx -= 1;
+    }
+    return candidates[chosenIdx];
+  }
   function checkSeparatorMatch(text, separators) {
     if (!text || !separators || separators.length === 0) return null;
+    let strippedPipe = null;
     for (const sep of separators) {
       if (!sep) continue;
       if (sep === "\u2014 (em-dash)" || sep === "^[\\s\u2014]+$") {
         if (/^[\s—]+$/.test(text)) return sep;
       } else if (text.includes(sep)) {
         return sep;
+      } else if (text.includes("\uFF5C") || text.includes("|")) {
+        if (strippedPipe === null) {
+          strippedPipe = text.replace(_PIPE_RUBY_STRIP_RE, "$1");
+        }
+        if (strippedPipe.includes(sep)) {
+          return sep;
+        }
       }
     }
     return null;
@@ -134,36 +167,48 @@
       return result;
     }
     const firstHit = separatorHits[0];
-    const firstIndex = firstHit.index;
     const maxPrefaceCount = Math.max(5, Math.min(15, Math.floor(N * 0.2)));
-    const remainingAfterFirst = N - 1 - firstIndex;
-    const isTopSeparator = firstIndex <= maxPrefaceCount && remainingAfterFirst >= 5 && remainingAfterFirst > firstIndex;
-    if (isTopSeparator) {
-      result.topSeparator = { index: firstIndex, sep: firstHit.sep, pid: firstHit.item.pid };
-      result.separatorPids.add(firstHit.item.pid);
-      for (let i = 0; i < firstIndex; i++) {
+    const isTopPosition = (idx) => {
+      const remainingAfter = N - 1 - idx;
+      return idx <= maxPrefaceCount && remainingAfter >= 5 && remainingAfter > idx;
+    };
+    if (isTopPosition(firstHit.index)) {
+      let topHitIdx = 0;
+      while (topHitIdx + 1 < separatorHits.length) {
+        const nextHit = separatorHits[topHitIdx + 1];
+        if (nextHit.index === separatorHits[topHitIdx].index + 1 && isTopPosition(nextHit.index) && isSymbolOnlySeparator(nextHit.sep)) {
+          topHitIdx += 1;
+        } else {
+          break;
+        }
+      }
+      const topHit = separatorHits[topHitIdx];
+      const topIndex = topHit.index;
+      result.topSeparator = { index: topIndex, sep: topHit.sep, pid: topHit.item.pid };
+      result.separatorPids.add(topHit.item.pid);
+      for (let i = 0; i < topIndex; i++) {
         const pItem = validParagraphs[i];
         result.prefacePids.add(pItem.pid);
         result.excludedPidMap.set(pItem.pid, {
-          matchedSep: firstHit.sep,
+          matchedSep: topHit.sep,
           isSubsequent: false,
           isPreface: true
         });
       }
-      result.excludedPidMap.set(firstHit.item.pid, {
-        matchedSep: firstHit.sep,
+      result.excludedPidMap.set(topHit.item.pid, {
+        matchedSep: topHit.sep,
         isSubsequent: false,
         isPreface: false
       });
-      const remainingHits = separatorHits.slice(1);
+      const remainingHits = separatorHits.slice(topHitIdx + 1);
       if (remainingHits.length > 0) {
-        const lastHit = remainingHits[remainingHits.length - 1];
-        const lastIndex = lastHit.index;
-        if (lastIndex > firstIndex) {
-          result.bottomSeparator = { index: lastIndex, sep: lastHit.sep, pid: lastHit.item.pid };
-          result.separatorPids.add(lastHit.item.pid);
-          result.excludedPidMap.set(lastHit.item.pid, {
-            matchedSep: lastHit.sep,
+        const bottomHit = selectBottomSeparatorHit(remainingHits);
+        const lastIndex = bottomHit.index;
+        if (lastIndex > topIndex) {
+          result.bottomSeparator = { index: lastIndex, sep: bottomHit.sep, pid: bottomHit.item.pid };
+          result.separatorPids.add(bottomHit.item.pid);
+          result.excludedPidMap.set(bottomHit.item.pid, {
+            matchedSep: bottomHit.sep,
             isSubsequent: false,
             isPreface: false
           });
@@ -171,7 +216,7 @@
             const nextItem = validParagraphs[j];
             result.afterwordPids.add(nextItem.pid);
             result.excludedPidMap.set(nextItem.pid, {
-              matchedSep: lastHit.sep,
+              matchedSep: bottomHit.sep,
               isSubsequent: true,
               isPreface: false
             });
@@ -179,11 +224,12 @@
         }
       }
     } else {
-      const lastIndex = firstHit.index;
-      result.bottomSeparator = { index: lastIndex, sep: firstHit.sep, pid: firstHit.item.pid };
-      result.separatorPids.add(firstHit.item.pid);
-      result.excludedPidMap.set(firstHit.item.pid, {
-        matchedSep: firstHit.sep,
+      const bottomHit = selectBottomSeparatorHit(separatorHits);
+      const lastIndex = bottomHit.index;
+      result.bottomSeparator = { index: lastIndex, sep: bottomHit.sep, pid: bottomHit.item.pid };
+      result.separatorPids.add(bottomHit.item.pid);
+      result.excludedPidMap.set(bottomHit.item.pid, {
+        matchedSep: bottomHit.sep,
         isSubsequent: false,
         isPreface: false
       });
@@ -192,7 +238,7 @@
           const nextItem = validParagraphs[j];
           result.afterwordPids.add(nextItem.pid);
           result.excludedPidMap.set(nextItem.pid, {
-            matchedSep: firstHit.sep,
+            matchedSep: bottomHit.sep,
             isSubsequent: true,
             isPreface: false
           });
@@ -287,7 +333,7 @@
       effectiveSeparators: [...DEFAULT_GLOBAL_SEPARATORS]
     };
   }
-  var DEFAULT_GLOBAL_SEPARATORS, PRESET_SEPARATORS;
+  var DEFAULT_GLOBAL_SEPARATORS, PRESET_SEPARATORS, _PIPE_RUBY_STRIP_RE, SEPARATOR_WORD_CHAR_RE;
   var init_separators = __esm({
     "src/core/separators.ts"() {
       "use strict";
@@ -313,6 +359,8 @@
         { name: "\u25C7\u25C6\u25C7\u25C6", sep: "\u25C7\u25C6\u25C7\u25C6" },
         { name: "\uFF0A\uFF0A\uFF0A", sep: "\uFF0A\uFF0A\uFF0A" }
       ];
+      _PIPE_RUBY_STRIP_RE = /[|｜]([^|｜《》\r\n]+)《[^《》\r\n]+》/g;
+      SEPARATOR_WORD_CHAR_RE = /[\u3040-\u309f\u30a0-\u30fa\u30fd-\u30ff\u4e00-\u9faf\u3400-\u4dbf\uac00-\ud7a3A-Za-z0-9\uff10-\uff19\uff21-\uff3a\uff41-\uff5a]/;
     }
   });
 
@@ -3801,11 +3849,12 @@
     const validParagraphs = [];
     allParagraphs.forEach((p) => {
       if (!p || p.id === "tagCount" || /^(la|lp)\d+$/i.test(p.id)) return;
-      const text = p.innerHTML.replace(/<br\s*\/?>/gi, " ").replace(/<[^>]*>/g, "").trim();
+      const text = extractParagraphTextWithRuby(p);
       if (text) {
         validParagraphs.push({ element: p, text, pid: p.id });
       }
     });
+    const validPidSet = new Set(validParagraphs.map((v) => v.pid));
     const sepAnalysis = analyzeSeparatorSections(validParagraphs, state.activeSeparators);
     const excludedPidMap = sepAnalysis.excludedPidMap;
     const targetsToExclude = [];
@@ -3816,7 +3865,7 @@
       let matchedInfo = null;
       if (t.pid && excludedPidMap.has(t.pid)) {
         matchedInfo = excludedPidMap.get(t.pid);
-      } else if (t.original) {
+      } else if ((!t.pid || !validPidSet.has(t.pid)) && t.original) {
         const matchedSep = checkSeparatorMatch(t.original.trim(), state.activeSeparators);
         if (matchedSep) {
           matchedInfo = { matchedSep, isSubsequent: false, isPreface: false };
@@ -4075,6 +4124,7 @@
       "use strict";
       init_api_client();
       init_state();
+      init_filters();
       init_separators();
       init_page_translator();
       init_sidebar();

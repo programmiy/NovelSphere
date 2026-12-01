@@ -44,6 +44,44 @@ _NATURAL_PID_RE = re.compile(r"^([pPlL]?)(\d+)$")
 _SYNTHETIC_PID_RE = re.compile(r"^(la|lp)\d+$", re.IGNORECASE)
 _EM_DASH_LINE_RE = re.compile(r"^[\s—]+$")
 _PIPE_RUBY_STRIP_RE = re.compile(r"[|｜]([^|｜《》\r\n]+)《[^《》\r\n]+》")
+# 가타카나 장음(ー, U+30FC)과 가운뎃점(・, U+30FB)은 기호 구분선(ーーー, ・・・)으로 쓰이므로 단어 문자에서 제외한다.
+_SEPARATOR_WORD_CHAR_RE = re.compile(
+    r"[\u3040-\u309f\u30a0-\u30fa\u30fd-\u30ff\u4e00-\u9faf\u3400-\u4dbf\uac00-\ud7a3A-Za-z0-9\uff10-\uff19\uff21-\uff3a\uff41-\uff5a]"
+)
+
+
+def is_symbol_only_separator(sep: str) -> bool:
+    """구분선 문자열이 문자/숫자 없이 순수 기호·공백만으로 이루어졌는지 판별합니다."""
+    if not sep or sep in ("— (em-dash)", "^[\\s—]+$"):
+        return True
+    return not bool(_SEPARATOR_WORD_CHAR_RE.search(sep))
+
+
+def _select_bottom_separator_hit(
+    candidates: List[Tuple[int, Translation, str]],
+) -> Tuple[int, Translation, str]:
+    """하단 후기 시작 경계로 가장 적합한 구분선 히트를 선택합니다."""
+    if len(candidates) == 1:
+        return candidates[0]
+
+    first_text_idx = next(
+        (i for i, h in enumerate(candidates) if not is_symbol_only_separator(h[2])),
+        -1,
+    )
+    if first_text_idx != -1:
+        chosen_idx = first_text_idx
+        while (
+            chosen_idx > 0
+            and is_symbol_only_separator(candidates[chosen_idx - 1][2])
+            and candidates[chosen_idx][0] - candidates[chosen_idx - 1][0] <= 2
+        ):
+            chosen_idx -= 1
+        return candidates[chosen_idx]
+
+    chosen_idx = len(candidates) - 1
+    while chosen_idx > 0 and candidates[chosen_idx][0] - candidates[chosen_idx - 1][0] == 1:
+        chosen_idx -= 1
+    return candidates[chosen_idx]
 
 
 def _pid_sort_key(row: Translation) -> Tuple[int, int, int]:
@@ -144,26 +182,42 @@ def analyze_separator_sections_rows(
 
     first_idx, _, _ = hits[0]
     max_preface_count = max(5, min(15, int(n_total * 0.20)))
-    remaining_after_first = n_total - 1 - first_idx
-    is_top = (
-        first_idx <= max_preface_count
-        and remaining_after_first >= 5
-        and remaining_after_first > first_idx
-    )
+
+    def _is_top_pos(idx: int) -> bool:
+        remaining_after = n_total - 1 - idx
+        return idx <= max_preface_count and remaining_after >= 5 and remaining_after > idx
 
     target_indices: Set[int] = set()
-    if is_top:
-        for i in range(0, first_idx + 1):
+    if _is_top_pos(first_idx):
+        top_hit_idx = 0
+        while top_hit_idx + 1 < len(hits):
+            next_hit = hits[top_hit_idx + 1]
+            if (
+                next_hit[0] == hits[top_hit_idx][0] + 1
+                and _is_top_pos(next_hit[0])
+                and is_symbol_only_separator(next_hit[2])
+            ):
+                top_hit_idx += 1
+            else:
+                break
+
+        top_idx = hits[top_hit_idx][0]
+        for i in range(0, top_idx + 1):
             target_indices.add(i)
-        if len(hits) > 1:
-            last_idx = hits[-1][0]
-            if last_idx > first_idx:
+
+        remaining_hits = hits[top_hit_idx + 1 :]
+        if remaining_hits:
+            bottom_hit = _select_bottom_separator_hit(remaining_hits)
+            last_idx = bottom_hit[0]
+            if last_idx > top_idx:
                 for j in range(last_idx, n_total):
                     target_indices.add(j)
     else:
-        target_indices.add(first_idx)
-        if first_idx > 0:
-            for j in range(first_idx + 1, n_total):
+        bottom_hit = _select_bottom_separator_hit(hits)
+        last_idx = bottom_hit[0]
+        target_indices.add(last_idx)
+        if last_idx > 0:
+            for j in range(last_idx + 1, n_total):
                 target_indices.add(j)
 
     return [valid_rows[i] for i in sorted(target_indices)]
