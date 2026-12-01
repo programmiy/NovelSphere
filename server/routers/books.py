@@ -210,6 +210,218 @@ def update_folder_name(folder_name: str, req: FolderUpdate):
 
     return {"message": f"폴더 이름이 '{old_name}'에서 '{new_name}'(으)로 변경되었습니다."}
 
+
+@router.delete(
+    "/api/folders/{folder_name:path}",
+    tags=["Books"],
+    summary="폴더(책) 삭제",
+    description="지정된 폴더(책)와 관련 메타데이터를 삭제합니다. 기본값(mode=empty_only)은 빈 폴더만 삭제하며, 내부 번역까지 삭제하려면 mode=delete_all(또는 delete_translations=true), 미분류로 전환하려면 mode=unclassify를 지정합니다."
+)
+def delete_folder(
+    folder_name: str,
+    mode: str = "empty_only",
+    delete_translations: bool = False,
+):
+    decoded_name = unquote(folder_name)
+    if not decoded_name or not decoded_name.strip():
+        raise HTTPException(status_code=400, detail="잘못된 폴더 이름입니다.")
+    if decoded_name.strip() == "미분류":
+        raise HTTPException(status_code=400, detail="특수 폴더('미분류')는 삭제할 수 없습니다.")
+
+    effective_mode = "delete_all" if delete_translations else (mode or "empty_only").strip().lower()
+    if effective_mode not in ("empty_only", "unclassify", "delete_all"):
+        raise HTTPException(
+            status_code=400,
+            detail="지원하지 않는 삭제 모드입니다. (empty_only, unclassify, delete_all)",
+        )
+
+    conn = get_sqlite_conn()
+    cursor = conn.cursor()
+    illust_rel_paths: List[str] = []
+    deleted_translations = 0
+    unclassified_count = 0
+
+    try:
+        exists = False
+        for check_sql in (
+            "SELECT 1 FROM translations WHERE folderName = ? LIMIT 1",
+            "SELECT 1 FROM book_activity WHERE folderName = ? LIMIT 1",
+            "SELECT 1 FROM pinned_books WHERE folderName = ? LIMIT 1",
+            "SELECT 1 FROM book_tags WHERE book_folderName = ? LIMIT 1",
+            "SELECT 1 FROM manual_translation_novels WHERE folderName = ? LIMIT 1",
+            "SELECT 1 FROM novel_separator_settings WHERE novel_title = ? LIMIT 1",
+            "SELECT 1 FROM novel_illustrations WHERE book_name = ? LIMIT 1",
+            "SELECT 1 FROM sentence_highlights WHERE book_name = ? LIMIT 1",
+        ):
+            try:
+                cursor.execute(check_sql, (decoded_name,))
+                if cursor.fetchone():
+                    exists = True
+                    break
+            except sqlite3.OperationalError:
+                continue
+
+        if not exists:
+            raise HTTPException(status_code=404, detail=f"폴더 '{decoded_name}'을(를) 찾을 수 없습니다.")
+
+        if reviewed_service.is_book_reviewed(decoded_name):
+            raise HTTPException(
+                status_code=403,
+                detail=f"검수 완료된 작품('{decoded_name}')은 삭제할 수 없습니다. 삭제를 원하시면 먼저 검수완료를 해제해주세요.",
+            )
+
+        cursor.execute(
+            "SELECT DISTINCT url FROM translations WHERE folderName = ? AND url IS NOT NULL",
+            (decoded_name,),
+        )
+        for row in cursor.fetchall():
+            if row and row[0] and reviewed_service.is_chapter_reviewed(row[0], decoded_name):
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"검수 완료된 회차({row[0]})가 포함된 폴더는 삭제할 수 없습니다. 삭제를 원하시면 먼저 검수완료를 해제해주세요.",
+                )
+
+        cursor.execute(
+            """
+            SELECT COUNT(*), COUNT(DISTINCT CASE WHEN url IS NOT NULL AND url != '' THEN url END)
+            FROM translations
+            WHERE folderName = ?
+            """,
+            (decoded_name,),
+        )
+        count_row = cursor.fetchone()
+        translation_count = int((count_row[0] if count_row else 0) or 0)
+        episode_count = int((count_row[1] if count_row else 0) or 0)
+
+        if translation_count > 0 and effective_mode == "empty_only":
+            raise HTTPException(
+                status_code=409,
+                detail=f"폴더 '{decoded_name}'에 {episode_count}개 회차({translation_count}개 단락)가 남아 있습니다. 내부 번역까지 함께 삭제하려면 mode=delete_all을 지정하세요.",
+            )
+
+        try:
+            now_ts = int(time.time())
+        except Exception:
+            now_ts = int(datetime.utcnow().timestamp())
+
+        if translation_count > 0:
+            if effective_mode == "unclassify":
+                cursor.execute(
+                    "UPDATE translations SET folderName = NULL, updated_at = ? WHERE folderName = ?",
+                    (now_ts, decoded_name),
+                )
+                unclassified_count = cursor.rowcount
+            elif effective_mode == "delete_all":
+                for cleanup_sql in (
+                    "DELETE FROM cleanup_queued_items WHERE translation_id IN (SELECT id FROM translations WHERE folderName = ?)",
+                    "DELETE FROM ai_review_queue WHERE translation_id IN (SELECT id FROM translations WHERE folderName = ?)",
+                    "DELETE FROM abnormal_whitelist WHERE translation_id IN (SELECT id FROM translations WHERE folderName = ?)",
+                ):
+                    try:
+                        cursor.execute(cleanup_sql, (decoded_name,))
+                    except sqlite3.OperationalError:
+                        pass
+
+                cursor.execute("DELETE FROM translations WHERE folderName = ?", (decoded_name,))
+                deleted_translations = cursor.rowcount
+
+        cursor.execute("DELETE FROM book_activity WHERE folderName = ?", (decoded_name,))
+        cursor.execute("DELETE FROM pinned_books WHERE folderName = ?", (decoded_name,))
+        cursor.execute("DELETE FROM book_tags WHERE book_folderName = ?", (decoded_name,))
+
+        for opt_sql in (
+            "DELETE FROM manual_translation_novels WHERE folderName = ?",
+            "DELETE FROM novel_separator_settings WHERE novel_title = ?",
+            "DELETE FROM sentence_highlights WHERE book_name = ?",
+        ):
+            try:
+                cursor.execute(opt_sql, (decoded_name,))
+            except sqlite3.OperationalError:
+                pass
+
+        if effective_mode == "unclassify":
+            try:
+                cursor.execute(
+                    "UPDATE novel_illustrations SET book_name = '미분류', updated_at = ? WHERE book_name = ?",
+                    (now_ts, decoded_name),
+                )
+            except sqlite3.OperationalError:
+                pass
+        else:
+            try:
+                cursor.execute(
+                    "SELECT file_rel_path FROM novel_illustrations WHERE book_name = ?",
+                    (decoded_name,),
+                )
+                illust_rel_paths = [r[0] for r in cursor.fetchall() if r and r[0]]
+                cursor.execute("DELETE FROM novel_illustrations WHERE book_name = ?", (decoded_name,))
+            except sqlite3.OperationalError:
+                illust_rel_paths = []
+
+        for nw_sql in (
+            "UPDATE novel_works SET matched_folder = NULL WHERE matched_folder = ?",
+            "UPDATE novel_works SET custom_folder_name = NULL WHERE custom_folder_name = ?",
+        ):
+            try:
+                cursor.execute(nw_sql, (decoded_name,))
+            except sqlite3.OperationalError:
+                pass
+
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS deleted_records (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                entity_type TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                parent_scope TEXT,
+                deleted_at INTEGER NOT NULL
+            )
+        """)
+        cursor.execute(
+            """
+            INSERT INTO deleted_records (entity_type, entity_id, parent_scope, deleted_at)
+            VALUES (?, ?, NULL, ?)
+            """,
+            ("novel", decoded_name, now_ts),
+        )
+
+        conn.commit()
+    except HTTPException:
+        conn.rollback()
+        raise
+    except Exception as e:
+        conn.rollback()
+        raise HTTPException(status_code=500, detail=f"데이터베이스 오류: {e}")
+    finally:
+        conn.close()
+
+    if illust_rel_paths:
+        from server.services.illustration_service import delete_stored_file
+        for rel_path in illust_rel_paths:
+            delete_stored_file(rel_path)
+
+    if deleted_translations > 0:
+        from server.backup_utils import record_legitimate_deletion
+        from server.quota import invalidate_quota_cache
+        record_legitimate_deletion(deleted_translations, reason=f"delete_folder_{decoded_name}")
+        invalidate_quota_cache()
+
+    if effective_mode == "unclassify":
+        msg = f"폴더 '{decoded_name}'이(가) 삭제되었고 {unclassified_count}개 단락이 미분류로 이동되었습니다."
+    elif effective_mode == "delete_all":
+        msg = f"폴더 '{decoded_name}'과(와) 번역 {deleted_translations}개 단락이 삭제되었습니다."
+    else:
+        msg = f"빈 폴더 '{decoded_name}'이(가) 삭제되었습니다."
+
+    return {
+        "success": True,
+        "folder_name": decoded_name,
+        "mode": effective_mode,
+        "deleted_translations": deleted_translations,
+        "unclassified_translations": unclassified_count,
+        "deleted_illustrations": len(illust_rel_paths),
+        "message": msg,
+    }
+
 @router.post(
     "/api/books/pin",
     tags=["Books"],

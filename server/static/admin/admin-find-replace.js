@@ -5,7 +5,7 @@
 
 import { state, dom, escapeHtml, showToast } from './admin-state.js?v=5.7';
 import { escapeRegExp } from './admin-dock.js?v=5.7';
-import { renderNovelRubyHtml } from './admin-tree.js?v=5.7';
+import { renderNovelRubyHtml } from './admin-tree.js?v=5.8';
 
 let _countRequestSeq = 0;
 

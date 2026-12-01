@@ -1,4 +1,5 @@
 import {
+  apiDelete,
   apiGet,
   apiPost,
   apiPut,
@@ -389,6 +390,44 @@ class TranslationsStore {
       return true;
     } catch (err) {
       toast.show(`폴더 이름 변경 실패: ${err instanceof Error ? err.message : String(err)}`, 'error');
+      return false;
+    }
+  }
+
+  async deleteFolder(
+    folderName: string,
+    mode: 'empty_only' | 'unclassify' | 'delete_all' = 'empty_only'
+  ): Promise<boolean> {
+    if (!folderName) return false;
+    try {
+      const res = await apiDelete<{ message?: string }>(
+        `/api/folders/${encodeURIComponent(folderName)}?mode=${encodeURIComponent(mode)}`
+      );
+      toast.show(res.message || `폴더 '${folderName}'이(가) 삭제되었습니다.`, 'success');
+
+      if (this.selectedFolder === folderName) {
+        this.selectedFolder = null;
+        this.selectedUrl = null;
+        this.selectedIds = new Set();
+      }
+      if (this.expandedFolders.has(folderName)) {
+        const nextExp = new Set(this.expandedFolders);
+        nextExp.delete(folderName);
+        this.expandedFolders = nextExp;
+      }
+
+      const nextCache = new Map(this.episodeCache);
+      const prefix = `${folderName}::`;
+      for (const key of nextCache.keys()) {
+        if (key.startsWith(prefix)) nextCache.delete(key);
+      }
+      this.episodeCache = nextCache;
+
+      await this.loadTreeSummary();
+      void appStore.refreshTelemetry();
+      return true;
+    } catch (err) {
+      toast.show(`폴더 삭제 실패: ${err instanceof Error ? err.message : String(err)}`, 'error');
       return false;
     }
   }

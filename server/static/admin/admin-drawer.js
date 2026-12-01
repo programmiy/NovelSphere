@@ -5,7 +5,7 @@
 
 import { state, dom, escapeHtml, showToast, unclassifiedParagraphsMap } from './admin-state.js?v=5.7';
 import { handleTranslatedFocus } from './admin-dock.js?v=5.7';
-import { renderItem, handleHistoryClick, handleCheckboxChange, loadAndRenderGrouped, renderNovelRubyHtml } from './admin-tree.js?v=5.7';
+import { renderItem, handleHistoryClick, handleCheckboxChange, loadAndRenderGrouped, renderNovelRubyHtml } from './admin-tree.js?v=5.8';
 
 let selectedApkFile = null;
 

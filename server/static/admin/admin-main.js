@@ -28,7 +28,7 @@ import {
     jumpToMatchingNovel,
     renderNovelRubyHtml,
     searchGroupedTranslationsOnServer
-} from './admin-tree.js?v=5.7';
+} from './admin-tree.js?v=5.8';
 
 import {
     closeRecommendPanel,

@@ -510,6 +510,22 @@ function renderGroupedHistory(dataToRender, selectedFolder = '') {
             ? '<span class="folder-censorship-badge" title="원문 수집기(Raw Collector) 검열 소설 (모든 통계 제외 · 검열 서재 표시)">🛡️ 검열</span>'
             : '';
 
+        const realUrlGroups = (state.groupedTranslations && state.groupedTranslations[folderName]) || [];
+        const realEpisodeCount = Math.max(
+            realUrlGroups.length,
+            Number((folderMeta && folderMeta.chapter_count) || 0)
+        );
+        const realItemCount = realUrlGroups.reduce(
+            (sum, g) => sum + (Array.isArray(g.items) ? g.items.length : Number(g.item_count || 0)),
+            0
+        );
+        const folderManageBtnsHtml = (!state.isFindingEmpty && !state.isCleanupQueue)
+            ? `
+                    <button type="button" class="btn btn-outline btn-sm edit-folder-name-btn" data-folder-name="${escapeHtml(folderName)}" title="폴더 이름 변경">✏️ 이름 변경</button>
+                    <button type="button" class="btn btn-danger btn-sm delete-folder-btn" data-folder-name="${escapeHtml(folderName)}" data-episode-count="${realEpisodeCount}" data-item-count="${realItemCount}" title="폴더 삭제">🗑️ 폴더 삭제</button>
+              `
+            : '';
+
         folderContainer.innerHTML = `
             <div class="folder-group-header">
                 <span class="folder-group-toggle material-icons ${isFolderCollapsed ? 'collapsed' : ''}">expand_more</span>
@@ -521,6 +537,7 @@ function renderGroupedHistory(dataToRender, selectedFolder = '') {
                 </div>
                 <div class="list-group-actions">
                     <button class="btn btn-outline btn-sm toggle-all-episodes-btn" title="이 소설의 모든 회차를 한 번에 펼치거나 접습니다.">모든 회차 펼치기</button>
+                    ${folderManageBtnsHtml}
                     <label class="checkbox-container select-all-label">
                         <input type="checkbox" class="folder-select-all-checkbox">
                         <span class="checkmark"></span>
@@ -1101,13 +1118,25 @@ async function handleHistoryClick(e) {
         return;
     }
 
-    // 1. Handle Folder Name Edit
-    if (target.classList.contains('edit-folder-name-btn')) {
-        const oldFolderName = target.dataset.folderName;
-        const newFolderName = prompt(`'${oldFolderName}' 폴더의 새 이름을 입력하세요:`);
-        if (newFolderName && newFolderName.trim() !== '' && newFolderName !== oldFolderName) {
+    // 1. Handle Folder Name Edit & Folder Delete
+    const editFolderBtn = target.closest('.edit-folder-name-btn');
+    if (editFolderBtn) {
+        e.stopPropagation();
+        const oldFolderName = editFolderBtn.dataset.folderName;
+        const newFolderName = prompt(`'${oldFolderName}' 폴더의 새 이름을 입력하세요:`, oldFolderName);
+        if (newFolderName && newFolderName.trim() !== '' && newFolderName.trim() !== oldFolderName) {
             renameFolder(oldFolderName, newFolderName.trim());
         }
+        return; // Action handled
+    }
+
+    const deleteFolderBtn = target.closest('.delete-folder-btn');
+    if (deleteFolderBtn) {
+        e.stopPropagation();
+        const targetFolderName = deleteFolderBtn.dataset.folderName;
+        const epCount = Number(deleteFolderBtn.dataset.episodeCount || 0);
+        const itemCount = Number(deleteFolderBtn.dataset.itemCount || 0);
+        await deleteFolder(targetFolderName, epCount, itemCount);
         return; // Action handled
     }
 
@@ -1230,9 +1259,22 @@ async function handleHistoryClick(e) {
         const deleteBtn = target.closest('.delete-btn');
         if (deleteBtn) {
             if (!confirm('이 번역을 삭제하시겠습니까?')) return;
-            await fetch(`/translations/delete`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: [id] }) });
-            itemRow.remove();
-            showToast('삭제되었습니다.');
+            try {
+                const response = await fetch(`/translations/delete`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ids: [id] })
+                });
+                const result = await response.json().catch(() => ({}));
+                if (!response.ok) {
+                    throw new Error(result.detail || `Server error: ${response.status}`);
+                }
+                itemRow.remove();
+                showToast('삭제되었습니다.', 'success');
+            } catch (error) {
+                console.error('Failed to delete translation:', error);
+                showToast(`삭제 실패: ${error.message}`, 'error');
+            }
             return;
         }
 
@@ -1666,10 +1708,23 @@ async function deleteSelectedTranslations() {
     if (state.selectedIds.size === 0 || !confirm(`정말로 ${state.selectedIds.size}개의 번역을 삭제하시겠습니까?`)) return;
     
     const idsToDelete = Array.from(state.selectedIds);
-    await fetch(`/translations/delete`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: idsToDelete }) });
-    showToast(`${idsToDelete.length}개의 항목이 삭제되었습니다.`, 'success');
-    state.selectedIds.clear();
-    loadAndRenderGrouped();
+    try {
+        const response = await fetch(`/translations/delete`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ids: idsToDelete })
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            throw new Error(result.detail || `Server error: ${response.status}`);
+        }
+        showToast(`${idsToDelete.length}개의 항목이 삭제되었습니다.`, 'success');
+        state.selectedIds.clear();
+        loadAndRenderGrouped();
+    } catch (error) {
+        console.error('Failed to delete selected translations:', error);
+        showToast(`삭제 실패: ${error.message}`, 'error');
+    }
 }
 
 async function moveSelectedTranslationsToFolder(event) {
@@ -1710,6 +1765,34 @@ async function renameFolder(oldName, newName) {
     }
 }
 
+async function deleteFolder(folderName, epCount = 0, itemCount = 0) {
+    if (!folderName) return;
+    const isEmpty = Number(epCount) === 0 && Number(itemCount) === 0;
+    const confirmMsg = isEmpty
+        ? `'${folderName}' 빈 폴더를 삭제하시겠습니까?\n(서재·고정·태그 등 폴더 메타데이터가 함께 정리됩니다.)`
+        : `'${folderName}' 폴더에는 ${Number(epCount).toLocaleString()}개 회차(${Number(itemCount).toLocaleString()}개 단락)가 남아 있습니다.\n폴더와 내부 번역 데이터를 모두 영구 삭제하시겠습니까?\n(번역을 보존하려면 먼저 다른 폴더로 이동해 비운 뒤 삭제하세요.)`;
+    if (!confirm(confirmMsg)) return;
+
+    const mode = isEmpty ? 'empty_only' : 'delete_all';
+    try {
+        const response = await fetch(`/api/folders/${encodeURIComponent(folderName)}?mode=${mode}`, {
+            method: 'DELETE',
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            throw new Error(result.detail || result.message || `Server error: ${response.status}`);
+        }
+        showToast(result.message || `폴더 '${folderName}'이(가) 삭제되었습니다.`, 'success');
+        if (dom.folderFilterDropdown && dom.folderFilterDropdown.value === folderName) {
+            dom.folderFilterDropdown.value = '';
+        }
+        await loadAndRenderGrouped();
+    } catch (error) {
+        console.error("Failed to delete folder:", error);
+        showToast(`폴더 삭제 실패: ${error.message}`, 'error');
+    }
+}
+
 
 export function refreshActiveView() {
     if (state.isFindingEmpty) {
@@ -1739,6 +1822,7 @@ export {
     deleteSelectedTranslations,
     moveSelectedTranslationsToFolder,
     renameFolder,
+    deleteFolder,
     createFolder,
     updateSearchJumpUI,
     jumpToMatchingNovel,

@@ -410,3 +410,11 @@ export async function apiPut<T>(url: string, body?: unknown): Promise<T> {
   });
   return handleResponse<T>(res);
 }
+
+export async function apiDelete<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(url, {
+    method: 'DELETE',
+    signal,
+  });
+  return handleResponse<T>(res);
+}

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { translationsStore, normalizeUrlKey } from '../../stores/translations.svelte';
+  import { confirmStore } from '../../lib/confirm.svelte';
   import { cyberSound } from '../../lib/fx/sound';
 
   let searchInput = $state(translationsStore.searchQuery);
@@ -7,6 +8,7 @@
   let creatingFolder = $state(false);
   let editingFolder = $state<string | null>(null);
   let renameValue = $state('');
+  let deletingFolder = $state<string | null>(null);
 
   function handleSearchKey(e: KeyboardEvent) {
     if (e.isComposing) return;
@@ -46,6 +48,34 @@
     editingFolder = null;
     if (next && next !== oldName) {
       await translationsStore.renameFolder(oldName, next);
+    }
+  }
+
+  async function handleDeleteFolder(folderName: string, e: MouseEvent) {
+    e.stopPropagation();
+    if (deletingFolder) return;
+
+    const realEps = translationsStore.treeFolders[folderName] || [];
+    const folderMeta = translationsStore.folders.find((f) => f.name === folderName);
+    const realEpCount = Math.max(realEps.length, folderMeta?.chapter_count || 0);
+    const realItemCount = realEps.reduce((acc, ep) => acc + (ep.item_count || 0), 0);
+    const isEmpty = realEpCount === 0 && realItemCount === 0;
+
+    const ok = await confirmStore.ask({
+      title: isEmpty ? '빈 폴더 삭제' : '폴더 및 내부 번역 전체 삭제',
+      message: isEmpty
+        ? `'${folderName}' 빈 폴더를 삭제하시겠습니까?\n(서재·고정·태그 등 폴더 메타데이터가 함께 정리됩니다.)`
+        : `'${folderName}' 폴더에는 ${realEpCount.toLocaleString()}개 회차(${realItemCount.toLocaleString()}개 단락)가 남아 있습니다.\n폴더와 내부 번역 데이터를 모두 영구 삭제하시겠습니까?\n(번역을 보존하려면 먼저 다른 폴더로 이동해 비운 뒤 삭제하세요.)`,
+      confirmText: isEmpty ? '폴더 삭제' : '폴더 및 번역 삭제',
+      danger: true,
+    });
+    if (!ok) return;
+
+    deletingFolder = folderName;
+    try {
+      await translationsStore.deleteFolder(folderName, isEmpty ? 'empty_only' : 'delete_all');
+    } finally {
+      deletingFolder = null;
     }
   }
 </script>
@@ -246,15 +276,27 @@
                 {translationsStore.viewMode === 'all' ? `${folder.episodes.length}화` : `${folder.totalItems}건`}
               </span>
               {#if translationsStore.viewMode === 'all'}
-                <button
-                  type="button"
-                  class="rename-btn"
-                  title="폴더 이름 변경"
-                  aria-label={`${folder.name} 이름 변경`}
-                  onclick={(e) => startRename(folder.name, e)}
-                >
-                  <span class="material-icons" style="font-size:14px">edit</span>
-                </button>
+                <div class="folder-actions">
+                  <button
+                    type="button"
+                    class="folder-icon-btn rename-btn"
+                    title="폴더 이름 변경"
+                    aria-label={`${folder.name} 이름 변경`}
+                    onclick={(e) => startRename(folder.name, e)}
+                  >
+                    <span class="material-icons" style="font-size:14px">edit</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="folder-icon-btn delete-folder-btn"
+                    title="폴더 삭제"
+                    aria-label={`${folder.name} 폴더 삭제`}
+                    disabled={deletingFolder === folder.name}
+                    onclick={(e) => void handleDeleteFolder(folder.name, e)}
+                  >
+                    <span class="material-icons" style="font-size:14px">delete_outline</span>
+                  </button>
+                </div>
               {/if}
             {/if}
           </div>
@@ -493,19 +535,39 @@
     flex-shrink: 0;
   }
 
-  .rename-btn {
+  .folder-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+
+  .folder-icon-btn {
     opacity: 0;
     color: var(--text-muted);
     padding: 2px;
     border-radius: 4px;
+    transition: opacity 0.12s ease, color 0.12s ease;
   }
 
-  .folder-header:hover .rename-btn {
+  .folder-header:hover .folder-icon-btn,
+  .folder-header:focus-within .folder-icon-btn,
+  .folder-header.is-selected .folder-icon-btn {
     opacity: 1;
   }
 
   .rename-btn:hover {
     color: var(--accent-cyan);
+  }
+
+  .delete-folder-btn:hover:not(:disabled) {
+    color: var(--accent-ruby);
+  }
+
+  @media (hover: none) {
+    .folder-icon-btn {
+      opacity: 1;
+    }
   }
 
   .rename-input {

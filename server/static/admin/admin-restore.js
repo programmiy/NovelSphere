@@ -4,7 +4,7 @@
  */
 
 import { state, dom, escapeHtml, showToast, showCyberLoader, hideCyberLoader } from './admin-state.js?v=5.7';
-import { renderGroupedHistory, loadAndRenderGrouped, updateBulkActionPanel } from './admin-tree.js?v=5.7';
+import { renderGroupedHistory, loadAndRenderGrouped, updateBulkActionPanel } from './admin-tree.js?v=5.8';
 import { closeRecommendPanel } from './admin-dock.js?v=5.7';
 
 // Event listeners for cross-module decoupled refreshes
