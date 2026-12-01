@@ -23,8 +23,11 @@ from server.models import DecisionEvaluation, ManualTranslationNovel, NovelSepar
 from server.quota import get_decision_quota_summary
 from server.routers.separators import DEFAULT_GLOBAL_SEPARATORS
 from server.services.separator_service import (
+    SYMBOL_SEP_NOTICE_THRESHOLD,
     apply_separators_retroactively,
     compute_effective_separators,
+    decide_separator_action,
+    is_symbol_only_separator,
     notify_separators_updated,
 )
 from server.services.decision_client import DecisionApiError, call_decisions_api
@@ -207,6 +210,52 @@ def _select_inline_noise_candidates(
     return candidates
 
 
+def _resolve_matched_separator_target(
+    paragraphs: List[Dict[str, str]],
+    candidate: Optional[Dict[str, Any]],
+    *,
+    side: str,
+) -> Optional[Dict[str, Any]]:
+    """전달된 상/하단 매칭 구분선 후보의 문단 인덱스와 검증 필요 여부를 정규화합니다."""
+    if not candidate or not isinstance(candidate, dict) or not paragraphs:
+        return None
+    pid = str(candidate.get("pid") or "").strip()
+    sep = str(candidate.get("sep") or "").strip()
+    if not pid or not sep:
+        return None
+
+    total_p = len(paragraphs)
+    resolved_idx: Optional[int] = None
+    raw_idx = candidate.get("index")
+    if isinstance(raw_idx, int) and 0 <= raw_idx < total_p:
+        if str(paragraphs[raw_idx].get("pid") or "").strip() == pid:
+            resolved_idx = raw_idx
+    if resolved_idx is None:
+        for i, p in enumerate(paragraphs):
+            if str(p.get("pid") or "").strip() == pid:
+                resolved_idx = i
+                break
+    if resolved_idx is None:
+        return None
+
+    if side == "top" and not (0 < resolved_idx < total_p):
+        return None
+    if side == "bottom" and not (0 <= resolved_idx < total_p - 1):
+        return None
+
+    is_sym = (
+        is_symbol_only_separator(sep)
+        if candidate.get("is_symbol_only") is None
+        else bool(candidate.get("is_symbol_only"))
+    )
+    return {
+        "pid": pid,
+        "sep": sep,
+        "index": resolved_idx,
+        "is_symbol_only": is_sym,
+    }
+
+
 def run_realtime_precheck(
     db: Session,
     *,
@@ -220,9 +269,12 @@ def run_realtime_precheck(
     enable_separator_detect: bool = True,
     enable_skip_non_story: bool = True,
     enable_inline_noise_filter: bool = True,
+    matched_top_sep: Optional[Dict[str, Any]] = None,
+    matched_bottom_sep: Optional[Dict[str, Any]] = None,
+    enable_separator_verify: bool = True,
 ) -> Dict[str, Any]:
     """
-    실시간 번역 시작 전 단일 Decisions API 호출(#1 + B-8 + B-9 통합)로 사전 필터링을 수행합니다.
+    실시간 번역 시작 전 단일 Decisions API 호출(#1 + B-8 + B-9 + 구분선 유동 검증 통합)로 사전 필터링을 수행합니다.
     한도 도달/오류/검열 서재 시 절대 번역을 막지 않고 즉시 fail-open 기본값을 반환합니다.
     """
     base_resp: Dict[str, Any] = {
@@ -236,6 +288,8 @@ def run_realtime_precheck(
         "afterword_pids": [],
         "separator_pids": [],
         "excluded_pids": [],
+        "verified_top_sep": None,
+        "verified_bottom_sep": None,
         "calls_used": 0,
     }
 
@@ -266,21 +320,47 @@ def run_realtime_precheck(
         and total_p >= 6
     )
 
+    verify_top_target = (
+        _resolve_matched_separator_target(paragraphs, matched_top_sep, side="top")
+        if enable_separator_verify
+        else None
+    )
+    verify_bot_target = (
+        _resolve_matched_separator_target(paragraphs, matched_bottom_sep, side="bottom")
+        if enable_separator_verify
+        else None
+    )
+    need_sep_verify = bool(verify_top_target or verify_bot_target)
+
     noise_candidates = (
         _select_inline_noise_candidates(paragraphs, skip_pids=set(), limit=25)
         if enable_inline_noise_filter
         else []
     )
-    if not enable_skip_non_story and not need_sep_detect and not noise_candidates:
+    if not enable_skip_non_story and not need_sep_detect and not need_sep_verify and not noise_candidates:
         return base_resp
 
-    # 단일 호출 입력 구성: 제목 + 상·하단 + 중간 샘플 + 구분선/잡문단 후보만 압축 전송
+    # 단일 호출 입력 구성: 제목 + 상·하단 + 중간/검증 구분선 앞뒤 샘플 + 잡문단 후보 압축 전송
     context_lines: List[str] = [
         f"작품: {(novel_title or '미상')[:80]}",
         f"회차 제목: {(episode_title or '')[:120]}",
         f"전체 문단 수: {total_p}",
-        "",
     ]
+    if verify_top_target:
+        t_pid = verify_top_target["pid"]
+        t_idx = verify_top_target["index"]
+        t_sep = verify_top_target["sep"]
+        context_lines.append(
+            f"[검증 대상 상단 구분선] [{t_pid} #{t_idx + 1}] ('{t_sep[:25]}'): #1~#{t_idx} 구간이 본문(프롤로그)인지 작가 머리말/공지인지 판별"
+        )
+    if verify_bot_target:
+        b_pid = verify_bot_target["pid"]
+        b_idx = verify_bot_target["index"]
+        b_sep = verify_bot_target["sep"]
+        context_lines.append(
+            f"[검증 대상 하단 구분선] [{b_pid} #{b_idx + 1}] ('{b_sep[:25]}'): #{b_idx + 2}~#{total_p} 구간이 본문(장면 전환)인지 작가 후기/홍보/공지인지 판별"
+        )
+    context_lines.append("")
 
     sample_indices: List[int] = []
     sample_indices.extend(range(min(12, total_p)))
@@ -289,12 +369,17 @@ def run_realtime_precheck(
         sample_indices.extend(range(max(12, mid - 2), min(total_p - 12, mid + 3)))
     if total_p > 12:
         sample_indices.extend(range(max(0, total_p - 15), total_p))
+    if verify_top_target:
+        t_idx = verify_top_target["index"]
+        sample_indices.extend(range(0, min(total_p, t_idx + 4)))
+    if verify_bot_target:
+        b_idx = verify_bot_target["index"]
+        sample_indices.extend(range(max(0, b_idx - 2), min(total_p, b_idx + 7)))
+
     seen_idx: Set[int] = set()
-    ordered_samples: List[int] = []
     for i in sample_indices:
-        if i not in seen_idx:
-            seen_idx.add(i)
-            ordered_samples.append(i)
+        seen_idx.add(i)
+    ordered_samples = sorted(seen_idx)
 
     for i in ordered_samples:
         p = paragraphs[i]
@@ -351,6 +436,29 @@ def run_realtime_precheck(
                 "criteria": bot_crit,
             }
 
+    if verify_top_target:
+        t_pid = verify_top_target["pid"]
+        t_idx = verify_top_target["index"]
+        questions["verify_top_sep"] = {
+            "type": "noul",
+            "instructions": (
+                f"구분선 [{t_pid} #{t_idx + 1}] 이전 상단 구간(#1~#{t_idx})이 소설 본편 서사/대화가 아니라 "
+                f"작가의 머리말·인사말·공지·지난화 요약·홍보입니까? "
+                f"(소설 이야기가 시작되고 구분선이 단순 장면·시점 전환이면 아니요)"
+            ),
+        }
+    if verify_bot_target:
+        b_pid = verify_bot_target["pid"]
+        b_idx = verify_bot_target["index"]
+        questions["verify_bottom_sep"] = {
+            "type": "noul",
+            "instructions": (
+                f"구분선 [{b_pid} #{b_idx + 1}] 이후 하단 구간(#{b_idx + 2}~#{total_p})이 소설 본편 서사/대화가 아니라 "
+                f"작가의 후기·감사인사·홍보·공지·활동보고입니까? "
+                f"(소설 본편 이야기가 계속 이어지는 단순 장면·시점 전환이면 아니요)"
+            ),
+        }
+
     for qk, pid in noise_q_map.items():
         questions[qk] = {
             "type": "noul",
@@ -372,6 +480,8 @@ def run_realtime_precheck(
                 float((ans.get("is_non_story_episode") or {}).get("noul") or 0.0) >= 0.85
                 or (ans.get("preface_sep") or {}).get("choice", "NONE") != "NONE"
                 or (ans.get("afterword_sep") or {}).get("choice", "NONE") != "NONE"
+                or float((ans.get("verify_top_sep") or {}).get("noul") or 0.0) >= SYMBOL_SEP_NOTICE_THRESHOLD
+                or float((ans.get("verify_bottom_sep") or {}).get("noul") or 0.0) >= SYMBOL_SEP_NOTICE_THRESHOLD
                 or any(
                     float((ans.get(k) or {}).get("noul") or 0.0) >= 0.85
                     for k in ans
@@ -429,9 +539,52 @@ def run_realtime_precheck(
         base_resp["afterword_pids"] = aft_pids
         base_resp["separator_pids"] = sep_pids
 
+    # 2-B) 기존 매칭 구분선의 공지/후기 vs 본문(장면 전환) 유동 검증
+    kept_sep_pids: Set[str] = set()
+    verified_excl_pids: Set[str] = set()
+    if verify_top_target and "verify_top_sep" in answers:
+        t_ans = answers.get("verify_top_sep") or {}
+        t_prob = float(t_ans.get("noul") or 0.0)
+        t_action = decide_separator_action(bool(verify_top_target["is_symbol_only"]), t_prob)
+        base_resp["verified_top_sep"] = {
+            "pid": verify_top_target["pid"],
+            "sep": verify_top_target["sep"],
+            "is_notice": t_action == "exclude",
+            "prob": round(t_prob, 4),
+            "action": t_action,
+        }
+        if t_action == "keep":
+            kept_sep_pids.add(verify_top_target["pid"])
+        else:
+            for idx in range(0, verify_top_target["index"] + 1):
+                verified_excl_pids.add(str(paragraphs[idx]["pid"]))
+
+    if verify_bot_target and "verify_bottom_sep" in answers:
+        b_ans = answers.get("verify_bottom_sep") or {}
+        b_prob = float(b_ans.get("noul") or 0.0)
+        b_action = decide_separator_action(bool(verify_bot_target["is_symbol_only"]), b_prob)
+        base_resp["verified_bottom_sep"] = {
+            "pid": verify_bot_target["pid"],
+            "sep": verify_bot_target["sep"],
+            "is_notice": b_action == "exclude",
+            "prob": round(b_prob, 4),
+            "action": b_action,
+        }
+        if b_action == "keep":
+            kept_sep_pids.add(verify_bot_target["pid"])
+        else:
+            for idx in range(verify_bot_target["index"], total_p):
+                verified_excl_pids.add(str(paragraphs[idx]["pid"]))
+
     # 3) B-9 본문 내 홍보/링크 잡문단 제외
     if noise_q_map:
-        boundary_set = set(base_resp["preface_pids"]) | set(base_resp["afterword_pids"]) | set(base_resp["separator_pids"])
+        boundary_set = (
+            set(base_resp["preface_pids"])
+            | set(base_resp["afterword_pids"])
+            | set(base_resp["separator_pids"])
+            | verified_excl_pids
+            | kept_sep_pids
+        )
         excluded_pids: List[str] = []
         for qk, pid in noise_q_map.items():
             if pid in boundary_set:

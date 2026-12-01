@@ -17,6 +17,17 @@ settings.database_url = _test_db_url
 import server.database as sdb
 from server.database import register_sqlite_functions, attach_engine_safety_guards
 from server.models import Base
+import server.services.decision_client as _dc
+
+
+class _BlockedTestDecisionSession:
+    """Mock 없는 pytest 테스트가 실외부 Decisions API를 호출하지 못하도록 0ms 차단합니다."""
+
+    def post(self, *args, **kwargs):
+        raise _dc.DecisionApiError("Blocked real Decisions HTTP in pytest", status_code=503)
+
+
+_dc.get_decision_session = lambda: _BlockedTestDecisionSession()
 
 # 새로운 테스트 엔진 및 세션 생성
 sdb.engine = create_engine(_test_db_url, connect_args={"check_same_thread": False})

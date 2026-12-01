@@ -1,6 +1,12 @@
 import { serverFetch } from './api_client.ts';
 // separators.ts: 소설별 상/하단 구분선 관리 및 영역 분석 모듈
-import type { ParagraphItem, SeparatorConfig, SeparatorAnalysis } from '../types/novel';
+import type {
+  ParagraphItem,
+  SeparatorConfig,
+  SeparatorAnalysis,
+  SeparatorMatch,
+  SeparatorVerificationResult,
+} from '../types/novel';
 
 export const DEFAULT_GLOBAL_SEPARATORS: string[] = [
   '＜あとがき＞',
@@ -224,6 +230,213 @@ export function analyzeSeparatorSections(validParagraphs: ParagraphItem[], separ
   }
 
   return result;
+}
+
+export function applySeparatorVerification(
+  sepAnalysis: SeparatorAnalysis,
+  verification: SeparatorVerificationResult | null | undefined
+): { releasedTop: boolean; releasedBottom: boolean } {
+  let releasedTop = false;
+  let releasedBottom = false;
+  if (!sepAnalysis || !verification) {
+    return { releasedTop, releasedBottom };
+  }
+
+  const topDecision = verification.top;
+  if (
+    topDecision &&
+    topDecision.action === 'keep' &&
+    sepAnalysis.topSeparator &&
+    sepAnalysis.topSeparator.pid === topDecision.pid
+  ) {
+    const topPid = sepAnalysis.topSeparator.pid;
+    sepAnalysis.prefacePids.forEach((pid) => {
+      if (!sepAnalysis.afterwordPids.has(pid) && sepAnalysis.bottomSeparator?.pid !== pid) {
+        sepAnalysis.excludedPidMap.delete(pid);
+      }
+    });
+    sepAnalysis.prefacePids.clear();
+    if (topPid && sepAnalysis.bottomSeparator?.pid !== topPid) {
+      sepAnalysis.separatorPids.delete(topPid);
+      sepAnalysis.excludedPidMap.delete(topPid);
+    }
+    sepAnalysis.topSeparator = null;
+    releasedTop = true;
+  }
+
+  const botDecision = verification.bottom;
+  if (
+    botDecision &&
+    botDecision.action === 'keep' &&
+    sepAnalysis.bottomSeparator &&
+    sepAnalysis.bottomSeparator.pid === botDecision.pid
+  ) {
+    const botPid = sepAnalysis.bottomSeparator.pid;
+    sepAnalysis.afterwordPids.forEach((pid) => {
+      if (!sepAnalysis.prefacePids.has(pid) && sepAnalysis.topSeparator?.pid !== pid) {
+        sepAnalysis.excludedPidMap.delete(pid);
+      }
+    });
+    sepAnalysis.afterwordPids.clear();
+    if (botPid && sepAnalysis.topSeparator?.pid !== botPid) {
+      sepAnalysis.separatorPids.delete(botPid);
+      sepAnalysis.excludedPidMap.delete(botPid);
+    }
+    sepAnalysis.bottomSeparator = null;
+    releasedBottom = true;
+  }
+
+  return { releasedTop, releasedBottom };
+}
+
+export function buildSeparatorCacheSignature(
+  separators: string[],
+  topSep?: SeparatorMatch | null,
+  bottomSep?: SeparatorMatch | null
+): string {
+  if (!topSep && !bottomSep) {
+    return '';
+  }
+  const sortedSeps = [...(separators || [])].sort().join('\u001f');
+  return `${sortedSeps}||T:${topSep?.pid || ''}:${topSep?.sep || ''}||B:${bottomSep?.pid || ''}:${bottomSep?.sep || ''}`;
+}
+
+const SEP_VERIFY_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+interface CachedSepVerifyEntry {
+  sig: string;
+  verification: SeparatorVerificationResult;
+  ts: number;
+}
+const _sepVerifyMemoryCache = new Map<string, CachedSepVerifyEntry>();
+
+function _hasChromeStorageLocal(): boolean {
+  return typeof chrome !== 'undefined' && Boolean(chrome?.storage?.local);
+}
+
+export async function loadCachedSeparatorVerification(
+  cleanUrl: string,
+  sig: string
+): Promise<SeparatorVerificationResult | null> {
+  if (!cleanUrl || !sig) return null;
+  const cacheKey = `sep_verify_${cleanUrl}`;
+  const now = Date.now();
+
+  const mem = _sepVerifyMemoryCache.get(cacheKey);
+  if (mem) {
+    if (mem.sig === sig && now - mem.ts < SEP_VERIFY_CACHE_TTL_MS) {
+      return mem.verification;
+    }
+    if (mem.sig !== sig || now - mem.ts >= SEP_VERIFY_CACHE_TTL_MS) {
+      _sepVerifyMemoryCache.delete(cacheKey);
+    }
+  }
+
+  if (_hasChromeStorageLocal()) {
+    try {
+      const stored = await chrome.storage.local.get(cacheKey);
+      const entry = stored?.[cacheKey] as CachedSepVerifyEntry | undefined;
+      if (entry && entry.sig === sig && entry.verification && now - (entry.ts || 0) < SEP_VERIFY_CACHE_TTL_MS) {
+        _sepVerifyMemoryCache.set(cacheKey, entry);
+        return entry.verification;
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
+export async function saveCachedSeparatorVerification(
+  cleanUrl: string,
+  sig: string,
+  verification: SeparatorVerificationResult
+): Promise<void> {
+  if (!cleanUrl || !sig || !verification) return;
+  const cacheKey = `sep_verify_${cleanUrl}`;
+  const entry: CachedSepVerifyEntry = {
+    sig,
+    verification,
+    ts: Date.now(),
+  };
+  _sepVerifyMemoryCache.set(cacheKey, entry);
+  if (_hasChromeStorageLocal()) {
+    try {
+      await chrome.storage.local.set({ [cacheKey]: entry });
+    } catch (_) {}
+  }
+}
+
+export async function clearCachedSeparatorVerification(cleanUrl: string): Promise<void> {
+  if (!cleanUrl) return;
+  const cacheKey = `sep_verify_${cleanUrl}`;
+  _sepVerifyMemoryCache.delete(cacheKey);
+  if (_hasChromeStorageLocal()) {
+    try {
+      await chrome.storage.local.remove(cacheKey);
+    } catch (_) {}
+  }
+}
+
+export async function requestSeparatorVerification(params: {
+  url: string;
+  novelTitle?: string;
+  episodeTitle?: string;
+  paragraphs: Array<{ pid: string; text: string }>;
+  topSep?: SeparatorMatch | null;
+  bottomSep?: SeparatorMatch | null;
+}): Promise<SeparatorVerificationResult | null> {
+  if (!params.topSep && !params.bottomSep) return null;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;
+  try {
+    const resp = await serverFetch('http://127.0.0.1:8001/api/decisions/realtime/precheck', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller?.signal,
+      body: JSON.stringify({
+        url: params.url,
+        novel_title: params.novelTitle || '',
+        episode_title: params.episodeTitle || '',
+        paragraphs: params.paragraphs,
+        has_saved_separators: true,
+        top_sep_matched: Boolean(params.topSep),
+        bottom_sep_matched: Boolean(params.bottomSep),
+        enable_separator_detect: false,
+        enable_skip_non_story: false,
+        enable_inline_noise_filter: false,
+        enable_separator_verify: true,
+        matched_top_sep:
+          params.topSep && params.topSep.pid
+            ? {
+                pid: params.topSep.pid,
+                sep: params.topSep.sep,
+                index: params.topSep.index,
+                is_symbol_only: isSymbolOnlySeparator(params.topSep.sep),
+              }
+            : null,
+        matched_bottom_sep:
+          params.bottomSep && params.bottomSep.pid
+            ? {
+                pid: params.bottomSep.pid,
+                sep: params.bottomSep.sep,
+                index: params.bottomSep.index,
+                is_symbol_only: isSymbolOnlySeparator(params.bottomSep.sep),
+              }
+            : null,
+      }),
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    if (data?.skipped_precheck) return null;
+    if (!data?.verified_top_sep && !data?.verified_bottom_sep) return null;
+    return {
+      top: data.verified_top_sep || null,
+      bottom: data.verified_bottom_sep || null,
+    };
+  } catch (e) {
+    console.warn('[requestSeparatorVerification] Failed (fail-open):', e);
+    return null;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
 }
 
 export async function loadNovelSeparators(novelTitle: string): Promise<SeparatorConfig> {

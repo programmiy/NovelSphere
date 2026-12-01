@@ -552,6 +552,90 @@ test('separators: multi-divider scenes preserve mid-body dividers and only exclu
   assert.strictEqual(resConsec.afterwordPids.has('p40'), true);
 });
 
+test('separators: applySeparatorVerification releases scene-break dividers and preserves cache isolation', async () => {
+  const {
+    analyzeSeparatorSections,
+    applySeparatorVerification,
+    buildSeparatorCacheSignature,
+    clearCachedSeparatorVerification,
+    loadCachedSeparatorVerification,
+    saveCachedSeparatorVerification,
+  } = await import('../src/core/separators.ts');
+
+  const makePara = (pid: string, text: string) => ({ pid, text, element: {} as any });
+
+  // 1) 단일 순수 기호 구분선(p55, N=80, 822139840258971142 재현) -> action: 'keep' 적용 시 전체 보존
+  const epSingleMid = Array.from({ length: 80 }, (_, idx) => {
+    if (idx === 36) return makePara('p55', '―――――――――――');
+    return makePara(`p${idx + 1}`, `본문 문장 ${idx + 1}`);
+  });
+  const analysisKeep = analyzeSeparatorSections(epSingleMid, ['――――――――――']);
+  assert.strictEqual(analysisKeep.bottomSeparator?.pid, 'p55');
+  assert.strictEqual(analysisKeep.afterwordPids.size, 43);
+
+  const rel1 = applySeparatorVerification(analysisKeep, {
+    bottom: { pid: 'p55', sep: '――――――――――', is_notice: false, prob: 0.04, action: 'keep' },
+  });
+  assert.deepStrictEqual(rel1, { releasedTop: false, releasedBottom: true });
+  assert.strictEqual(analysisKeep.bottomSeparator, null);
+  assert.strictEqual(analysisKeep.separatorPids.size, 0);
+  assert.strictEqual(analysisKeep.afterwordPids.size, 0);
+  assert.strictEqual(analysisKeep.excludedPidMap.size, 0);
+
+  // 2) action: 'exclude' 적용 시 기존 제외 영역 그대로 유지
+  const analysisExclude = analyzeSeparatorSections(epSingleMid, ['――――――――――']);
+  const rel2 = applySeparatorVerification(analysisExclude, {
+    bottom: { pid: 'p55', sep: '――――――――――', is_notice: true, prob: 0.94, action: 'exclude' },
+  });
+  assert.deepStrictEqual(rel2, { releasedTop: false, releasedBottom: false });
+  assert.strictEqual(analysisExclude.bottomSeparator?.pid, 'p55');
+  assert.strictEqual(analysisExclude.separatorPids.has('p55'), true);
+  assert.strictEqual(analysisExclude.afterwordPids.size, 43);
+
+  // 3) 상단+하단 둘 다 매칭된 회차에서 상단만 keep / 하단만 keep 독립 해제 검증
+  const bothSides = Array.from({ length: 40 }, (_, idx) => {
+    if (idx === 3) return makePara('p4', '――――――');
+    if (idx === 34) return makePara('p35', '――――――');
+    return makePara(`p${idx + 1}`, `문단 ${idx + 1}`);
+  });
+  const analysisTopKeep = analyzeSeparatorSections(bothSides, ['――――――']);
+  const relTop = applySeparatorVerification(analysisTopKeep, {
+    top: { pid: 'p4', is_notice: false, action: 'keep' },
+    bottom: { pid: 'p35', is_notice: true, action: 'exclude' },
+  });
+  assert.deepStrictEqual(relTop, { releasedTop: true, releasedBottom: false });
+  assert.strictEqual(analysisTopKeep.topSeparator, null);
+  assert.strictEqual(analysisTopKeep.prefacePids.size, 0);
+  assert.strictEqual(analysisTopKeep.separatorPids.has('p4'), false);
+  assert.strictEqual(analysisTopKeep.bottomSeparator?.pid, 'p35');
+  assert.strictEqual(analysisTopKeep.separatorPids.has('p35'), true);
+  assert.strictEqual(analysisTopKeep.afterwordPids.size, 5);
+
+  // 4) 시그니처 기반 검증 캐시 히트/미스/초기화
+  const epUrl = 'https://kakuyomu.jp/works/16817330665625262475/episodes/822139840258971142';
+  const sig1 = buildSeparatorCacheSignature(['――――――――――'], null, { index: 36, sep: '――――――――――', pid: 'p55' });
+  const sig2 = buildSeparatorCacheSignature(['――――――――――', '***'], null, { index: 36, sep: '――――――――――', pid: 'p55' });
+  await clearCachedSeparatorVerification(epUrl);
+  await saveCachedSeparatorVerification(epUrl, sig1, {
+    bottom: { pid: 'p55', is_notice: false, action: 'keep' },
+  });
+  const hit = await loadCachedSeparatorVerification(epUrl, sig1);
+  assert.strictEqual(hit?.bottom?.action, 'keep');
+  const miss = await loadCachedSeparatorVerification(epUrl, sig2);
+  assert.strictEqual(miss, null);
+  await clearCachedSeparatorVerification(epUrl);
+  assert.strictEqual(await loadCachedSeparatorVerification(epUrl, sig1), null);
+
+  // 5) page_translator.ts / content.ts 정적 연동 가드
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const ptSrc = fs.readFileSync(path.resolve(__dirname, '../src/core/page_translator.ts'), 'utf8');
+  const ctSrc = fs.readFileSync(path.resolve(__dirname, '../src/content.ts'), 'utf8');
+  assert.ok(ptSrc.includes('matched_bottom_sep'));
+  assert.ok(ptSrc.includes('enable_separator_verify'));
+  assert.ok(ptSrc.includes('applySeparatorVerification'));
+  assert.ok(ctSrc.includes('await hasUntranslatedParagraphs()'));
+});
+
 test('state & filters: isReviewMode and checkIsVerbatimOrParaphrased work as expected', async () => {
   const { ExtensionState } = await import('../src/core/state.ts');
   const { checkIsVerbatimOrParaphrased } = await import('../src/core/filters.ts');

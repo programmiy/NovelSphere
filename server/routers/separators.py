@@ -23,6 +23,7 @@ class SeparatorSettingRequest(BaseModel):
     separators: List[str]
     use_defaults: Optional[bool] = True
     apply_retroactively: Optional[bool] = True
+    verify_with_decisions: Optional[bool] = True
 
 def ensure_table_exists(cursor):
     cursor.execute("""
@@ -174,6 +175,7 @@ def save_separator_setting(req: SeparatorSettingRequest):
                 novel_title,
                 effective,
                 reason_tag="api_separator_save",
+                verify_with_decisions=(req.verify_with_decisions is not False),
             )
             db.commit()
 

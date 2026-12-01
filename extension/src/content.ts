@@ -354,7 +354,7 @@ async function init(): Promise<void> {
       if (hasAutoTranslateNext) {
         showLanovelHud('새 회차 자동 번역을 시작합니다!', '⚡', 2500);
       }
-      if (hasUntranslatedParagraphs()) {
+      if (await hasUntranslatedParagraphs()) {
         showSidebar();
         translateAllPTags(false);
       } else {

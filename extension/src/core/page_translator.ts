@@ -27,7 +27,16 @@ import {
   calculateNextCutoffTimestamp,
   checkCutoffTimeReached,
 } from './turbo';
-import { analyzeSeparatorSections, checkSeparatorMatch, loadNovelSeparators } from './separators';
+import {
+  analyzeSeparatorSections,
+  applySeparatorVerification,
+  buildSeparatorCacheSignature,
+  checkSeparatorMatch,
+  isSymbolOnlySeparator,
+  loadCachedSeparatorVerification,
+  loadNovelSeparators,
+  saveCachedSeparatorVerification,
+} from './separators';
 import {
   recordRecentEpisode,
   getRecentEpisodeCount,
@@ -343,7 +352,7 @@ function captureLightweightDomSnapshot(): { html: string | null; hasRubyOrImages
   };
 }
 
-export function hasUntranslatedParagraphs(): boolean {
+export async function hasUntranslatedParagraphs(): Promise<boolean> {
   const allParagraphs = getTargetParagraphs();
   const validParagraphs: ParagraphItem[] = [];
   allParagraphs.forEach((p) => {
@@ -355,13 +364,45 @@ export function hasUntranslatedParagraphs(): boolean {
   });
 
   const sepAnalysis = analyzeSeparatorSections(validParagraphs, state.activeSeparators);
+  const sig = buildSeparatorCacheSignature(
+    state.activeSeparators,
+    sepAnalysis.topSeparator,
+    sepAnalysis.bottomSeparator
+  );
+  const cachedVerify = sig ? await loadCachedSeparatorVerification(getCleanUrl(), sig) : null;
+  if (cachedVerify) {
+    applySeparatorVerification(sepAnalysis, cachedVerify);
+  }
+
+  const hasUnverifiedTopSymbol = Boolean(
+    !cachedVerify &&
+      state.enableRealtimeDecisions &&
+      sepAnalysis.topSeparator &&
+      sepAnalysis.topSeparator.index > 0 &&
+      isSymbolOnlySeparator(sepAnalysis.topSeparator.sep)
+  );
+  const hasUnverifiedBottomSymbol = Boolean(
+    !cachedVerify &&
+      state.enableRealtimeDecisions &&
+      sepAnalysis.bottomSeparator &&
+      sepAnalysis.bottomSeparator.index < validParagraphs.length - 1 &&
+      isSymbolOnlySeparator(sepAnalysis.bottomSeparator.sep)
+  );
+  const unverifiedTopPid = hasUnverifiedTopSymbol ? sepAnalysis.topSeparator?.pid : null;
+  const unverifiedBottomPid = hasUnverifiedBottomSymbol ? sepAnalysis.bottomSeparator?.pid : null;
 
   let bracketDepth = 0;
   let consecutiveBracketLines = 0;
   for (const item of validParagraphs) {
-    if (sepAnalysis.prefacePids.has(item.pid)) continue;
-    if (sepAnalysis.afterwordPids.has(item.pid)) continue;
-    if (sepAnalysis.separatorPids.has(item.pid)) continue;
+    if (!hasUnverifiedTopSymbol && sepAnalysis.prefacePids.has(item.pid)) continue;
+    if (!hasUnverifiedBottomSymbol && sepAnalysis.afterwordPids.has(item.pid)) continue;
+    if (
+      sepAnalysis.separatorPids.has(item.pid) &&
+      item.pid !== unverifiedTopPid &&
+      item.pid !== unverifiedBottomPid
+    ) {
+      continue;
+    }
 
     const cleanedText = item.text.replace(/([あアいイうウえエおオ])\1{2,}/g, '$1ー');
     const wasInBracket = bracketDepth > 0;
@@ -504,6 +545,38 @@ export async function translateAllPTags(isRetranslation = false): Promise<void> 
     });
 
     let sepAnalysis = analyzeSeparatorSections(validParagraphs, state.activeSeparators);
+    const preUrl = getCleanUrl();
+    const initialSig = buildSeparatorCacheSignature(
+      state.activeSeparators,
+      sepAnalysis.topSeparator,
+      sepAnalysis.bottomSeparator
+    );
+    const cachedVerify =
+      !isRetranslation && initialSig
+        ? await loadCachedSeparatorVerification(preUrl, initialSig)
+        : null;
+    if (cachedVerify) {
+      const { releasedTop, releasedBottom } = applySeparatorVerification(sepAnalysis, cachedVerify);
+      if (releasedTop) {
+        logToSidebar(
+          `🤖 [AI 구분선 검증 캐시] 상단 구분선 이전 구간이 본문으로 확인되어 번역에 포함합니다.`
+        );
+      }
+      if (releasedBottom) {
+        logToSidebar(
+          `🤖 [AI 구분선 검증 캐시] 하단 구분선 이후 구간이 본문(장면 전환)으로 확인되어 번역에 포함합니다.`
+        );
+      }
+    }
+
+    const isItemPendingToTranslate = (item: ParagraphItem): boolean => {
+      const cleaned = item.text.replace(/([あアいイうウえエおオ])\1{2,}/g, '$1ー');
+      const cached = state.translationCache.get(item.pid);
+      if (cached && cached.translated && cached.translated.trim()) return false;
+      if (isExcludedByOriginalText(cleaned)) return false;
+      return isTranslatableText(cleaned, false);
+    };
+
     const hasPendingToTranslate = validParagraphs.some((item) => {
       if (
         sepAnalysis.prefacePids.has(item.pid) ||
@@ -512,17 +585,47 @@ export async function translateAllPTags(isRetranslation = false): Promise<void> 
       ) {
         return false;
       }
-      const cleaned = item.text.replace(/([あアいイうウえエおオ])\1{2,}/g, '$1ー');
-      const cached = state.translationCache.get(item.pid);
-      if (cached && cached.translated && cached.translated.trim()) return false;
-      if (isExcludedByOriginalText(cleaned)) return false;
-      return isTranslatableText(cleaned, false);
+      return isItemPendingToTranslate(item);
     });
 
+    const needTopVerify = Boolean(
+      !cachedVerify &&
+        state.enableRealtimeDecisions &&
+        sepAnalysis.topSeparator &&
+        sepAnalysis.topSeparator.index > 0
+    );
+    const needBottomVerify = Boolean(
+      !cachedVerify &&
+        state.enableRealtimeDecisions &&
+        sepAnalysis.bottomSeparator &&
+        sepAnalysis.bottomSeparator.index < validParagraphs.length - 1
+    );
+    const needSepVerify = needTopVerify || needBottomVerify;
+
+    const hasUnverifiedSepPending = Boolean(
+      needSepVerify &&
+        validParagraphs.some((item) => {
+          const inTopCandidate =
+            needTopVerify &&
+            (sepAnalysis.prefacePids.has(item.pid) || sepAnalysis.topSeparator?.pid === item.pid);
+          const inBotCandidate =
+            needBottomVerify &&
+            (sepAnalysis.afterwordPids.has(item.pid) || sepAnalysis.bottomSeparator?.pid === item.pid);
+          if (!inTopCandidate && !inBotCandidate) return false;
+          return isItemPendingToTranslate(item);
+        })
+    );
+
+    const shouldRunFullPrecheck =
+      !isRetranslation &&
+      state.enableRealtimeDecisions &&
+      (hasPendingToTranslate || hasUnverifiedSepPending);
+    const shouldRunVerifyOnlyPrecheck =
+      isRetranslation && state.enableRealtimeDecisions && needSepVerify;
+
     const realtimeExcludedPids = new Set<string>();
-    if (!isRetranslation && state.enableRealtimeDecisions && hasPendingToTranslate) {
+    if (shouldRunFullPrecheck || shouldRunVerifyOnlyPrecheck) {
       try {
-        const preUrl = getCleanUrl();
         const epTitleForPre = prepScraper.extractEpisodeTitle() || document.title || '';
         const preController = new AbortController();
         const preTimer = setTimeout(() => preController.abort(), 14000);
@@ -538,88 +641,132 @@ export async function translateAllPTags(isRetranslation = false): Promise<void> 
             has_saved_separators: (state.separatorConfig?.customSeparators?.length || 0) > 0,
             top_sep_matched: Boolean(sepAnalysis.topSeparator),
             bottom_sep_matched: Boolean(sepAnalysis.bottomSeparator),
-            enable_separator_detect: true,
-            enable_skip_non_story: !!state.enableSkipNonStoryEpisode,
-            enable_inline_noise_filter: true,
+            enable_separator_detect: shouldRunFullPrecheck,
+            enable_skip_non_story: shouldRunFullPrecheck && !!state.enableSkipNonStoryEpisode,
+            enable_inline_noise_filter: shouldRunFullPrecheck,
+            enable_separator_verify: needSepVerify,
+            matched_top_sep:
+              needTopVerify && sepAnalysis.topSeparator?.pid
+                ? {
+                    pid: sepAnalysis.topSeparator.pid,
+                    sep: sepAnalysis.topSeparator.sep,
+                    index: sepAnalysis.topSeparator.index,
+                    is_symbol_only: isSymbolOnlySeparator(sepAnalysis.topSeparator.sep),
+                  }
+                : null,
+            matched_bottom_sep:
+              needBottomVerify && sepAnalysis.bottomSeparator?.pid
+                ? {
+                    pid: sepAnalysis.bottomSeparator.pid,
+                    sep: sepAnalysis.bottomSeparator.sep,
+                    index: sepAnalysis.bottomSeparator.index,
+                    is_symbol_only: isSymbolOnlySeparator(sepAnalysis.bottomSeparator.sep),
+                  }
+                : null,
           }),
         });
         clearTimeout(preTimer);
 
         if (preResp.ok) {
           const pre = await preResp.json();
-          if (pre.skip_episode) {
-            const pct = Math.round((pre.skip_confidence || 0) * 100);
-            logToSidebar(
-              `⏭️ [AI 사전 판별 B-8] ${pre.skip_reason || '비본문 공지 회차'} (${pct}%) → 500 RPD 사용 없이 건너뜁니다.`
-            );
-            showLanovelHud('비본문 공지 회차 감지 — 번역 스킵 (500 RPD 보호)', '⏭️', 2800);
-            if (onNonStoryEpisodeSkipped(pre.skip_reason || '공지/홍보 회차')) {
-              isNonStorySkipNavigating = true;
+          if (shouldRunFullPrecheck) {
+            if (pre.skip_episode) {
+              const pct = Math.round((pre.skip_confidence || 0) * 100);
+              logToSidebar(
+                `⏭️ [AI 사전 판별 B-8] ${pre.skip_reason || '비본문 공지 회차'} (${pct}%) → 500 RPD 사용 없이 건너뜁니다.`
+              );
+              showLanovelHud('비본문 공지 회차 감지 — 번역 스킵 (500 RPD 보호)', '⏭️', 2800);
+              if (onNonStoryEpisodeSkipped(pre.skip_reason || '공지/홍보 회차')) {
+                isNonStorySkipNavigating = true;
+                return;
+              }
+              if (!shouldAutoAdvanceOnNonStorySkip(state.isReviewMode(), state.isTranslationCancelled)) {
+                logToSidebar('🔔 [검수/중지 상태] 공지 화 스킵 후 자동 다음 화 이동을 생략합니다.');
+                return;
+              }
+              let nextLink = prepScraper.findNextEpisodeLink();
+              if (!nextLink) {
+                await new Promise((r) => setTimeout(r, 300));
+                nextLink = prepScraper.findNextEpisodeLink();
+              }
+              if (state.isTranslationCancelled) return;
+              if (nextLink && nextLink.href) {
+                isNonStorySkipNavigating = true;
+                sessionStorage.setItem('lanovel_auto_translate_next', '1');
+                logToSidebar(`⏭️ 다음 페이지로 이동합니다: ${nextLink.href}`);
+                setTimeout(() => {
+                  if (!state.isTranslationCancelled) {
+                    window.location.href = nextLink.href;
+                  } else {
+                    isNonStorySkipNavigating = false;
+                  }
+                }, 1200);
+              } else {
+                logToSidebar('다음 페이지 버튼을 찾을 수 없습니다. (공지 스킵 후 연속 번역 종료)');
+                reportNovelFinished('마지막 화 (공지 스킵)');
+              }
               return;
             }
-            if (!shouldAutoAdvanceOnNonStorySkip(state.isReviewMode(), state.isTranslationCancelled)) {
-              logToSidebar('🔔 [검수/중지 상태] 공지 화 스킵 후 자동 다음 화 이동을 생략합니다.');
-              return;
-            }
-            let nextLink = prepScraper.findNextEpisodeLink();
-            if (!nextLink) {
-              await new Promise((r) => setTimeout(r, 300));
-              nextLink = prepScraper.findNextEpisodeLink();
-            }
-            if (state.isTranslationCancelled) return;
-            if (nextLink && nextLink.href) {
-              isNonStorySkipNavigating = true;
-              sessionStorage.setItem('lanovel_auto_translate_next', '1');
-              logToSidebar(`⏭️ 다음 페이지로 이동합니다: ${nextLink.href}`);
-              setTimeout(() => {
-                if (!state.isTranslationCancelled) {
-                  window.location.href = nextLink.href;
-                } else {
-                  isNonStorySkipNavigating = false;
+
+            if (Array.isArray(pre.detected_separators) && pre.detected_separators.length > 0) {
+              const newlyAdded: string[] = [];
+              for (const s of pre.detected_separators) {
+                if (s && !state.activeSeparators.includes(s)) {
+                  state.activeSeparators.push(s);
+                  newlyAdded.push(s);
                 }
-              }, 1200);
-            } else {
-              logToSidebar('다음 페이지 버튼을 찾을 수 없습니다. (공지 스킵 후 연속 번역 종료)');
-              reportNovelFinished('마지막 화 (공지 스킵)');
-            }
-            return;
-          }
-
-          if (Array.isArray(pre.detected_separators) && pre.detected_separators.length > 0) {
-            const newlyAdded: string[] = [];
-            for (const s of pre.detected_separators) {
-              if (s && !state.activeSeparators.includes(s)) {
-                state.activeSeparators.push(s);
-                newlyAdded.push(s);
               }
-            }
-            if (newlyAdded.length > 0) {
-              if (state.separatorConfig) {
-                state.separatorConfig.customSeparators = [
-                  ...(state.separatorConfig.customSeparators || []),
-                  ...newlyAdded.filter((s) => !state.separatorConfig.customSeparators.includes(s)),
-                ];
-                state.separatorConfig.effectiveSeparators = [...state.activeSeparators];
+              if (newlyAdded.length > 0) {
+                if (state.separatorConfig) {
+                  state.separatorConfig.customSeparators = [
+                    ...(state.separatorConfig.customSeparators || []),
+                    ...newlyAdded.filter((s) => !state.separatorConfig.customSeparators.includes(s)),
+                  ];
+                  state.separatorConfig.effectiveSeparators = [...state.activeSeparators];
+                }
+                sepAnalysis = analyzeSeparatorSections(validParagraphs, state.activeSeparators);
+                logToSidebar(`🛡️ [AI 구분선 감지 #1] 새 구분선 자동 저장·적용: ${newlyAdded.join(', ')}`);
               }
-              sepAnalysis = analyzeSeparatorSections(validParagraphs, state.activeSeparators);
-              logToSidebar(`🛡️ [AI 구분선 감지 #1] 새 구분선 자동 저장·적용: ${newlyAdded.join(', ')}`);
             }
           }
 
-          if (Array.isArray(pre.preface_pids)) {
-            pre.preface_pids.forEach((pid: string) => sepAnalysis.prefacePids.add(String(pid)));
+          if (!pre.skipped_precheck && (pre.verified_top_sep || pre.verified_bottom_sep)) {
+            const verification = {
+              top: pre.verified_top_sep || null,
+              bottom: pre.verified_bottom_sep || null,
+            };
+            const { releasedTop, releasedBottom } = applySeparatorVerification(sepAnalysis, verification);
+            if (initialSig) {
+              await saveCachedSeparatorVerification(preUrl, initialSig, verification);
+            }
+            if (releasedTop) {
+              logToSidebar(
+                `🤖 [AI 구분선 검증] '${verification.top?.sep || ''}' 이전 상단 구간이 본문(프롤로그)으로 판별되어 번역에 포함합니다.`
+              );
+            }
+            if (releasedBottom) {
+              logToSidebar(
+                `🤖 [AI 구분선 검증] '${verification.bottom?.sep || ''}' 이후 하단 구간이 본문(장면 전환)으로 판별되어 번역에 포함합니다.`
+              );
+            }
           }
-          if (Array.isArray(pre.afterword_pids)) {
-            pre.afterword_pids.forEach((pid: string) => sepAnalysis.afterwordPids.add(String(pid)));
-          }
-          if (Array.isArray(pre.separator_pids)) {
-            pre.separator_pids.forEach((pid: string) => sepAnalysis.separatorPids.add(String(pid)));
-          }
-          if (Array.isArray(pre.excluded_pids) && pre.excluded_pids.length > 0) {
-            pre.excluded_pids.forEach((pid: string) => realtimeExcludedPids.add(String(pid)));
-            logToSidebar(
-              `🧹 [AI 잡문단 제외 B-9] 공지·홍보·링크 ${pre.excluded_pids.length}개 문단을 번역에서 제외합니다.`
-            );
+
+          if (shouldRunFullPrecheck) {
+            if (Array.isArray(pre.preface_pids)) {
+              pre.preface_pids.forEach((pid: string) => sepAnalysis.prefacePids.add(String(pid)));
+            }
+            if (Array.isArray(pre.afterword_pids)) {
+              pre.afterword_pids.forEach((pid: string) => sepAnalysis.afterwordPids.add(String(pid)));
+            }
+            if (Array.isArray(pre.separator_pids)) {
+              pre.separator_pids.forEach((pid: string) => sepAnalysis.separatorPids.add(String(pid)));
+            }
+            if (Array.isArray(pre.excluded_pids) && pre.excluded_pids.length > 0) {
+              pre.excluded_pids.forEach((pid: string) => realtimeExcludedPids.add(String(pid)));
+              logToSidebar(
+                `🧹 [AI 잡문단 제외 B-9] 공지·홍보·링크 ${pre.excluded_pids.length}개 문단을 번역에서 제외합니다.`
+              );
+            }
           }
         }
       } catch (preErr) {

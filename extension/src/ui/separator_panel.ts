@@ -7,10 +7,16 @@ import {
   DEFAULT_GLOBAL_SEPARATORS,
   PRESET_SEPARATORS,
   analyzeSeparatorSections,
+  applySeparatorVerification,
+  buildSeparatorCacheSignature,
   checkSeparatorMatch,
+  clearCachedSeparatorVerification,
+  loadCachedSeparatorVerification,
   loadNovelSeparators,
   saveNovelSeparators,
   resetNovelSeparators,
+  requestSeparatorVerification,
+  saveCachedSeparatorVerification,
 } from '../core/separators';
 import {
   getCleanUrl,
@@ -229,6 +235,50 @@ export async function checkAndExcludeSeparatorTranslations(translationsList: any
   const validPidSet = new Set(validParagraphs.map((v) => v.pid));
   const sepAnalysis = analyzeSeparatorSections(validParagraphs, state.activeSeparators);
   const excludedPidMap = sepAnalysis.excludedPidMap;
+
+  const hasBoundaryCandidates = translationsList.some(
+    (t) =>
+      Boolean(t && t.id && t.pid && t.translated && t.translated.trim()) &&
+      !state.exclusionSet.has(t.original) &&
+      excludedPidMap.has(t.pid)
+  );
+  if (
+    hasBoundaryCandidates &&
+    state.enableRealtimeDecisions &&
+    (sepAnalysis.topSeparator || sepAnalysis.bottomSeparator)
+  ) {
+    const cleanUrl = getCleanUrl();
+    const sig = buildSeparatorCacheSignature(
+      state.activeSeparators,
+      sepAnalysis.topSeparator,
+      sepAnalysis.bottomSeparator
+    );
+    let verification = sig ? await loadCachedSeparatorVerification(cleanUrl, sig) : null;
+    if (!verification) {
+      verification = await requestSeparatorVerification({
+        url: cleanUrl,
+        novelTitle: state.currentNovelTitle || '',
+        episodeTitle: document.title || '',
+        paragraphs: validParagraphs.map((v) => ({ pid: v.pid, text: v.text })),
+        topSep:
+          sepAnalysis.topSeparator && sepAnalysis.topSeparator.index > 0
+            ? sepAnalysis.topSeparator
+            : null,
+        bottomSep:
+          sepAnalysis.bottomSeparator &&
+          sepAnalysis.bottomSeparator.index < validParagraphs.length - 1
+            ? sepAnalysis.bottomSeparator
+            : null,
+      });
+      if (verification && sig) {
+        await saveCachedSeparatorVerification(cleanUrl, sig, verification);
+      }
+    }
+    if (verification) {
+      applySeparatorVerification(sepAnalysis, verification);
+    }
+  }
+
   const targetsToExclude: SeparatorExcludedItem[] = [];
   const targetIds: Array<number | string> = [];
 
@@ -483,6 +533,7 @@ export function bindSeparatorPanelEvents(): void {
         useDefaults
       );
       if (saved) {
+        await clearCachedSeparatorVerification(getCleanUrl());
         state.separatorConfig = await loadNovelSeparators(state.currentNovelTitle);
         state.activeSeparators = state.separatorConfig.effectiveSeparators;
         renderSeparatorSettingsPanel();
@@ -507,6 +558,7 @@ export function bindSeparatorPanelEvents(): void {
     resetSepBtn.addEventListener('click', async () => {
       const ok = await resetNovelSeparators(state.currentNovelTitle);
       if (ok) {
+        await clearCachedSeparatorVerification(getCleanUrl());
         state.separatorConfig = await loadNovelSeparators(state.currentNovelTitle);
         state.activeSeparators = state.separatorConfig.effectiveSeparators;
         renderSeparatorSettingsPanel();

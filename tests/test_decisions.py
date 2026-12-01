@@ -3102,5 +3102,161 @@ def test_token_compression_chunking_and_rate_limiter_reconciliation(monkeypatch)
         assert saved_pids == {"L13", "L14", "L15"}
 
 
+def test_realtime_precheck_dynamic_separator_verification(monkeypatch):
+    """실시간 /api/decisions/realtime/precheck가 단일/텍스트 구분선을 공지/본문으로 유동 판별하고 B-9와 충돌하지 않는지 검증"""
+    Base.metadata.create_all(bind=sdb.engine)
+    _clear_decision_tables()
+    monkeypatch.setattr("server.services.decision_client.settings.gemini_api_key", "test-key-123")
+
+    app = FastAPI()
+    app.include_router(decisions_router.router)
+    client = TestClient(app)
+
+    # 1) 단일 순수 기호 구분선(p55 ―――――――――――) 뒤가 본문(장면 전환, noul=0.03) -> keep, B-9 excluded_pids 미포함
+    def fake_post_keep_bottom(url, json=None, headers=None, timeout=60):
+        qs = (json or {}).get("questions") or {}
+        answers = {}
+        for k in qs:
+            if k == "verify_bottom_sep":
+                answers[k] = {"type": "noul", "noul": 0.03, "confidence": 0.96}
+            else:
+                answers[k] = {"type": "noul", "noul": 0.04, "confidence": 0.92}
+        return _FakeResp(200, {"answers": answers, "usage": {"promptTokenCount": 180, "candidatesTokenCount": 0}})
+
+    monkeypatch.setattr(
+        "server.services.decision_client.get_decision_session",
+        lambda: SimpleNamespace(post=fake_post_keep_bottom),
+    )
+
+    paras_scene = [{"pid": f"p{i+1}", "text": "―――――――――――" if i == 36 else f"「台詞 {i}」"} for i in range(80)]
+    paras_scene[36]["pid"] = "p55"
+    res1 = client.post(
+        "/api/decisions/realtime/precheck",
+        json={
+            "url": "https://kakuyomu.jp/works/16817330665625262475/episodes/822139840258971142",
+            "novel_title": "장면전환테스트소설",
+            "episode_title": "第765話",
+            "paragraphs": paras_scene,
+            "has_saved_separators": True,
+            "bottom_sep_matched": True,
+            "matched_bottom_sep": {"pid": "p55", "sep": "――――――――――", "index": 36, "is_symbol_only": True},
+        },
+    )
+    assert res1.status_code == 200
+    d1 = res1.json()
+    assert d1["verified_bottom_sep"]["pid"] == "p55"
+    assert d1["verified_bottom_sep"]["action"] == "keep"
+    assert d1["verified_bottom_sep"]["is_notice"] is False
+    assert "p55" not in d1["excluded_pids"]
+
+    # 2) 단일 순수 기호 구분선(p116 ――――――――――) 뒤가 홍보/후기(noul=0.97) -> exclude
+    def fake_post_exclude_bottom(url, json=None, headers=None, timeout=60):
+        qs = (json or {}).get("questions") or {}
+        answers = {}
+        for k in qs:
+            if k == "verify_bottom_sep":
+                answers[k] = {"type": "noul", "noul": 0.97, "confidence": 0.98}
+            else:
+                answers[k] = {"type": "noul", "noul": 0.05, "confidence": 0.92}
+        return _FakeResp(200, {"answers": answers, "usage": {"promptTokenCount": 190, "candidatesTokenCount": 0}})
+
+    monkeypatch.setattr(
+        "server.services.decision_client.get_decision_session",
+        lambda: SimpleNamespace(post=fake_post_exclude_bottom),
+    )
+    paras_after = [{"pid": f"p{i+1}", "text": "――――――――――" if i == 42 else ("宣伝です！" if i > 42 else f"本文 {i}")} for i in range(50)]
+    paras_after[42]["pid"] = "p116"
+    res2 = client.post(
+        "/api/decisions/realtime/precheck",
+        json={
+            "url": "https://kakuyomu.jp/works/16817330665625262475/episodes/822139839934609383",
+            "novel_title": "후기테스트소설",
+            "episode_title": "第758話",
+            "paragraphs": paras_after,
+            "has_saved_separators": True,
+            "bottom_sep_matched": True,
+            "matched_bottom_sep": {"pid": "p116", "sep": "――――――――――", "index": 42, "is_symbol_only": True},
+        },
+    )
+    assert res2.status_code == 200
+    d2 = res2.json()
+    assert d2["verified_bottom_sep"]["pid"] == "p116"
+    assert d2["verified_bottom_sep"]["action"] == "exclude"
+    assert d2["verified_bottom_sep"]["is_notice"] is True
+
+    # 3) 상단 단일 구분선(p15 ――――――――――) 앞이 프롤로그 본문(noul=0.05) -> verified_top_sep.action == "keep"
+    def fake_post_keep_top(url, json=None, headers=None, timeout=60):
+        qs = (json or {}).get("questions") or {}
+        answers = {}
+        for k in qs:
+            if k == "verify_top_sep":
+                answers[k] = {"type": "noul", "noul": 0.05, "confidence": 0.95}
+            else:
+                answers[k] = {"type": "noul", "noul": 0.05, "confidence": 0.9}
+        return _FakeResp(200, {"answers": answers, "usage": {"promptTokenCount": 160, "candidatesTokenCount": 0}})
+
+    monkeypatch.setattr(
+        "server.services.decision_client.get_decision_session",
+        lambda: SimpleNamespace(post=fake_post_keep_top),
+    )
+    paras_top = [{"pid": f"p{i+1}", "text": "――――――――――" if i == 8 else f"プロローグ {i}"} for i in range(45)]
+    paras_top[8]["pid"] = "p15"
+    res3 = client.post(
+        "/api/decisions/realtime/precheck",
+        json={
+            "url": "https://kakuyomu.jp/works/16817330665625262475/episodes/999000111",
+            "novel_title": "프롤로그테스트",
+            "episode_title": "第1話",
+            "paragraphs": paras_top,
+            "has_saved_separators": True,
+            "top_sep_matched": True,
+            "matched_top_sep": {"pid": "p15", "sep": "――――――――――", "index": 8, "is_symbol_only": True},
+        },
+    )
+    assert res3.status_code == 200
+    d3 = res3.json()
+    assert d3["verified_top_sep"]["pid"] == "p15"
+    assert d3["verified_top_sep"]["action"] == "keep"
+
+    # 4) 텍스트 키워드 구분선(あとがき): 정상 후기(noul=0.92)->exclude, 대사 우연일치(noul=0.05)->keep
+    for prob_val, expected_action in ((0.92, "exclude"), (0.05, "keep")):
+        def _make_text_post(pv):
+            def _fn(url, json=None, headers=None, timeout=60):
+                qs = (json or {}).get("questions") or {}
+                answers = {
+                    k: (
+                        {"type": "noul", "noul": pv, "confidence": 0.94}
+                        if k == "verify_bottom_sep"
+                        else {"type": "noul", "noul": 0.05, "confidence": 0.9}
+                    )
+                    for k in qs
+                }
+                return _FakeResp(200, {"answers": answers, "usage": {"promptTokenCount": 150, "candidatesTokenCount": 0}})
+            return _fn
+
+        monkeypatch.setattr(
+            "server.services.decision_client.get_decision_session",
+            lambda pv=prob_val: SimpleNamespace(post=_make_text_post(pv)),
+        )
+        paras_kw = [{"pid": f"p{i+1}", "text": "あとがき" if i == 25 else f"本文 {i}"} for i in range(30)]
+        r_kw = client.post(
+            "/api/decisions/realtime/precheck",
+            json={
+                "url": "https://ncode.syosetu.com/n1111aa/10/",
+                "novel_title": "키워드테스트",
+                "episode_title": "10화",
+                "paragraphs": paras_kw,
+                "has_saved_separators": False,
+                "bottom_sep_matched": True,
+                "enable_separator_detect": False,
+                "enable_skip_non_story": False,
+                "enable_inline_noise_filter": False,
+                "matched_bottom_sep": {"pid": "p26", "sep": "あとがき", "index": 25, "is_symbol_only": False},
+            },
+        )
+        assert r_kw.status_code == 200
+        assert r_kw.json()["verified_bottom_sep"]["action"] == expected_action
+
+
 
 

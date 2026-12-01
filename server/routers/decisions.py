@@ -153,6 +153,13 @@ class RealtimePrecheckParagraph(BaseModel):
     text: str
 
 
+class MatchedSeparatorCandidate(BaseModel):
+    pid: str
+    sep: str
+    index: int
+    is_symbol_only: bool = True
+
+
 class RealtimePrecheckRequest(BaseModel):
     url: str
     novel_title: Optional[str] = None
@@ -164,6 +171,9 @@ class RealtimePrecheckRequest(BaseModel):
     enable_separator_detect: bool = True
     enable_skip_non_story: bool = True
     enable_inline_noise_filter: bool = True
+    matched_top_sep: Optional[MatchedSeparatorCandidate] = None
+    matched_bottom_sep: Optional[MatchedSeparatorCandidate] = None
+    enable_separator_verify: bool = True
 
 
 class RealtimePostcheckRequest(BaseModel):
@@ -1156,6 +1166,9 @@ def realtime_precheck_endpoint(
         enable_separator_detect=req.enable_separator_detect,
         enable_skip_non_story=req.enable_skip_non_story,
         enable_inline_noise_filter=req.enable_inline_noise_filter,
+        matched_top_sep=req.matched_top_sep.model_dump() if req.matched_top_sep else None,
+        matched_bottom_sep=req.matched_bottom_sep.model_dump() if req.matched_bottom_sep else None,
+        enable_separator_verify=req.enable_separator_verify,
     )
 
 

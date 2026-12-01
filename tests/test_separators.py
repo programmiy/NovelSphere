@@ -230,3 +230,118 @@ def test_multi_divider_preserves_mid_body_scene_breaks_and_excludes_only_afterwo
     ]
     excl_tb = analyze_separator_sections_rows(rows_top_bottom, [*DEFAULT_GLOBAL_SEPARATORS, "～～～～～～～～"])
     assert [r.pid for r in excl_tb] == ["p1", "p2", "p3", "p4", *[f"p{i}" for i in range(53, 61)]]
+
+
+def test_decide_separator_action_and_retroactive_decisions_verify(monkeypatch):
+    """소급 제외 시 Decisions API로 본문 장면전환 단일 구분선은 보존하고 실제 후기만 제외하는지 검증"""
+    import time
+    from types import SimpleNamespace
+    import server.database as sdb
+    from server.models import ExcludedSentence, NovelSeparatorSetting, Translation, TranslationTrash
+    from server.services.separator_service import decide_separator_action
+
+    # 1) 임계치 경계값 단위 검증
+    assert decide_separator_action(True, 0.64) == "keep"
+    assert decide_separator_action(True, 0.65) == "exclude"
+    assert decide_separator_action(False, 0.15) == "keep"
+    assert decide_separator_action(False, 0.16) == "exclude"
+
+    # 2) 소급 제외 배치 Decisions 검증: ep1(장면전환 keep) vs ep2(후기 exclude)
+    novel_title = "테스트_유동구분선_20261201"
+    ep_scene = "https://kakuyomu.jp/works/8888888888888888888/episodes/822139840258971142"
+    ep_afterword = "https://kakuyomu.jp/works/8888888888888888888/episodes/822139839934609383"
+    now = int(time.time())
+
+    with sdb.SessionLocal() as db:
+        db.query(Translation).filter(Translation.folderName == novel_title).delete(synchronize_session=False)
+        db.query(TranslationTrash).filter(TranslationTrash.folderName == novel_title).delete(synchronize_session=False)
+        db.query(ExcludedSentence).filter(ExcludedSentence.url.in_([ep_scene, ep_afterword])).delete(synchronize_session=False)
+        db.query(NovelSeparatorSetting).filter(NovelSeparatorSetting.novel_title == novel_title).delete(synchronize_session=False)
+
+        # ep1: 40문단 중 index 18(p19)이 단일 장면전환 구분선, 이후 전부 본문
+        for i in range(40):
+            orig = "―――――――――――" if i == 18 else f"「会話シーン {i}」"
+            trans = "――――" if i == 18 else f"「대화 장면 {i}」"
+            db.add(
+                Translation(
+                    url=ep_scene,
+                    pid=f"p{i + 1}",
+                    original=orig,
+                    translated=trans,
+                    timestamp=now,
+                    updated_at=now,
+                    folderName=novel_title,
+                    title="장면전환화",
+                )
+            )
+
+        # ep2: 40문단 중 index 34(p35)가 단일 하단 후기 구분선, 이후 홍보/후기
+        for i in range(40):
+            if i == 34:
+                orig, trans = "――――――――――", "――――"
+            elif i >= 35:
+                orig, trans = f"書籍宣伝 {i}", f"서적 홍보 {i}"
+            else:
+                orig, trans = f"本編 {i}", f"본편 {i}"
+            db.add(
+                Translation(
+                    url=ep_afterword,
+                    pid=f"p{i + 1}",
+                    original=orig,
+                    translated=trans,
+                    timestamp=now,
+                    updated_at=now,
+                    folderName=novel_title,
+                    title="후기화",
+                )
+            )
+        db.commit()
+
+    def fake_post(url, json=None, headers=None, timeout=60):
+        qs = (json or {}).get("questions") or {}
+        answers = {}
+        for k, spec in qs.items():
+            instr = str(spec.get("instructions") or "")
+            if "822139840258971142" in instr:
+                answers[k] = {"type": "noul", "noul": 0.04, "confidence": 0.96}
+            else:
+                answers[k] = {"type": "noul", "noul": 0.96, "confidence": 0.97}
+        return SimpleNamespace(
+            status_code=200,
+            text="{}",
+            json=lambda: {"answers": answers, "usage": {"promptTokenCount": 220, "candidatesTokenCount": 0}},
+        )
+
+    monkeypatch.setattr("server.services.decision_client.settings.gemini_api_key", "test-key-123")
+    monkeypatch.setattr("server.services.decision_client.get_decision_session", lambda: SimpleNamespace(post=fake_post))
+
+    try:
+        resp = client.post(
+            "/api/separators",
+            json={
+                "novel_title": novel_title,
+                "separators": ["――――――――――"],
+                "use_defaults": True,
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["retro_episodes_affected"] == 1
+        assert data["retro_excluded_count"] == 6  # ep_afterword p35..p40 만 제외
+
+        with sdb.SessionLocal() as db:
+            # ep_scene 40문단 100% 보존
+            assert db.query(Translation).filter(Translation.url == ep_scene).count() == 40
+            # ep_afterword 앞 34문단 보존, p35..p40만 제외
+            rem_after = {r.pid for r in db.query(Translation).filter(Translation.url == ep_afterword).all()}
+            assert len(rem_after) == 34
+            assert "p34" in rem_after
+            assert "p35" not in rem_after
+            assert "p40" not in rem_after
+    finally:
+        with sdb.SessionLocal() as db:
+            db.query(Translation).filter(Translation.folderName == novel_title).delete(synchronize_session=False)
+            db.query(TranslationTrash).filter(TranslationTrash.folderName == novel_title).delete(synchronize_session=False)
+            db.query(ExcludedSentence).filter(ExcludedSentence.url.in_([ep_scene, ep_afterword])).delete(synchronize_session=False)
+            db.query(NovelSeparatorSetting).filter(NovelSeparatorSetting.novel_title == novel_title).delete(synchronize_session=False)
+            db.commit()

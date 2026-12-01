@@ -15,9 +15,19 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from sqlalchemy.orm import Session
 
 from server.backup_utils import record_legitimate_deletion
-from server.models import ExcludedSentence, NovelSeparatorSetting, Translation, TranslationTrash
+from server.models import (
+    ExcludedSentence,
+    ManualTranslationNovel,
+    NovelSeparatorSetting,
+    Translation,
+    TranslationTrash,
+)
 
 logger = logging.getLogger(__name__)
+
+# 구분선 공지/후기 유동 판정 임계치 SSOT
+SYMBOL_SEP_NOTICE_THRESHOLD: float = 0.65
+TEXT_SEP_KEEP_THRESHOLD: float = 0.15
 
 # 기본 공통 구분선: 명백한 후기 및 공지 키워드 (routers/separators.py SSOT)
 DEFAULT_GLOBAL_SEPARATORS: List[str] = [
@@ -55,6 +65,17 @@ def is_symbol_only_separator(sep: str) -> bool:
     if not sep or sep in ("— (em-dash)", "^[\\s—]+$"):
         return True
     return not bool(_SEPARATOR_WORD_CHAR_RE.search(sep))
+
+
+def decide_separator_action(is_symbol_only: bool, notice_prob: float) -> str:
+    """
+    Decisions API 공지/후기 확률(`noul`)과 구분선 성격을 결합해 제외(`exclude`) vs 본문 보존(`keep`)을 결정합니다.
+    - 순수 기호 구분선: 장면 전환 오제외를 막기 위해 확신 있는 경우(>= 0.65)만 제외합니다.
+    - 텍스트/키워드 구분선: 명백한 후기 키워드 신뢰를 유지하되, 대사 내 우연 일치(<= 0.15)만 예외적으로 보존합니다.
+    """
+    if is_symbol_only:
+        return "exclude" if notice_prob >= SYMBOL_SEP_NOTICE_THRESHOLD else "keep"
+    return "keep" if notice_prob <= TEXT_SEP_KEEP_THRESHOLD else "exclude"
 
 
 def _select_bottom_separator_hit(
@@ -148,17 +169,24 @@ def get_effective_separators_for_novel(db: Session, novel_title: str) -> List[st
     return compute_effective_separators([str(x) for x in custom], bool(row.use_defaults))
 
 
-def analyze_separator_sections_rows(
+def analyze_separator_sections_detail(
     rows: List[Translation],
     separators: List[str],
-) -> List[Translation]:
+) -> Dict[str, Any]:
     """
-    한 회차의 Translation 목록을 PID 문서 순으로 정렬한 뒤
-    extension analyzeSeparatorSections()와 1:1 동일한 상단 머리말/하단 후기 경계 규칙으로
-    제외 대상 Translation 행 목록을 반환합니다.
+    한 회차의 Translation 목록을 PID 문서 순으로 정렬한 뒤 상단/하단 경계 히트와
+    머리말·후기 제외 인덱스 집합을 함께 반환합니다.
     """
+    empty_res: Dict[str, Any] = {
+        "valid_rows": [],
+        "top_hit": None,
+        "bottom_hit": None,
+        "preface_indices": set(),
+        "afterword_indices": set(),
+        "target_indices": set(),
+    }
     if not rows or not separators:
-        return []
+        return empty_res
 
     valid_rows = [
         r
@@ -167,7 +195,7 @@ def analyze_separator_sections_rows(
         and not _SYNTHETIC_PID_RE.match((r.pid or "").strip())
     ]
     if not valid_rows:
-        return []
+        return empty_res
 
     valid_rows.sort(key=_pid_sort_key)
     n_total = len(valid_rows)
@@ -178,7 +206,8 @@ def analyze_separator_sections_rows(
             hits.append((idx, row, matched))
 
     if not hits:
-        return []
+        empty_res["valid_rows"] = valid_rows
+        return empty_res
 
     first_idx, _, _ = hits[0]
     max_preface_count = max(5, min(15, int(n_total * 0.20)))
@@ -187,7 +216,11 @@ def analyze_separator_sections_rows(
         remaining_after = n_total - 1 - idx
         return idx <= max_preface_count and remaining_after >= 5 and remaining_after > idx
 
-    target_indices: Set[int] = set()
+    top_hit: Optional[Tuple[int, Translation, str]] = None
+    bottom_hit: Optional[Tuple[int, Translation, str]] = None
+    preface_indices: Set[int] = set()
+    afterword_indices: Set[int] = set()
+
     if _is_top_pos(first_idx):
         top_hit_idx = 0
         while top_hit_idx + 1 < len(hits):
@@ -201,26 +234,182 @@ def analyze_separator_sections_rows(
             else:
                 break
 
-        top_idx = hits[top_hit_idx][0]
+        top_hit = hits[top_hit_idx]
+        top_idx = top_hit[0]
         for i in range(0, top_idx + 1):
-            target_indices.add(i)
+            preface_indices.add(i)
 
         remaining_hits = hits[top_hit_idx + 1 :]
         if remaining_hits:
-            bottom_hit = _select_bottom_separator_hit(remaining_hits)
-            last_idx = bottom_hit[0]
+            candidate_bottom = _select_bottom_separator_hit(remaining_hits)
+            last_idx = candidate_bottom[0]
             if last_idx > top_idx:
+                bottom_hit = candidate_bottom
                 for j in range(last_idx, n_total):
-                    target_indices.add(j)
+                    afterword_indices.add(j)
     else:
         bottom_hit = _select_bottom_separator_hit(hits)
         last_idx = bottom_hit[0]
-        target_indices.add(last_idx)
+        afterword_indices.add(last_idx)
         if last_idx > 0:
             for j in range(last_idx + 1, n_total):
-                target_indices.add(j)
+                afterword_indices.add(j)
 
-    return [valid_rows[i] for i in sorted(target_indices)]
+    return {
+        "valid_rows": valid_rows,
+        "top_hit": top_hit,
+        "bottom_hit": bottom_hit,
+        "preface_indices": preface_indices,
+        "afterword_indices": afterword_indices,
+        "target_indices": preface_indices | afterword_indices,
+    }
+
+
+def analyze_separator_sections_rows(
+    rows: List[Translation],
+    separators: List[str],
+) -> List[Translation]:
+    """
+    한 회차의 Translation 목록을 PID 문서 순으로 정렬한 뒤
+    extension analyzeSeparatorSections()와 1:1 동일한 상단 머리말/하단 후기 경계 규칙으로
+    제외 대상 Translation 행 목록을 반환합니다.
+    """
+    detail = analyze_separator_sections_detail(rows, separators)
+    valid_rows = detail["valid_rows"]
+    return [valid_rows[i] for i in sorted(detail["target_indices"])]
+
+
+def verify_retroactive_boundaries_with_decisions(
+    db: Session,
+    novel_title: str,
+    episode_details: Dict[str, Dict[str, Any]],
+) -> Dict[Tuple[str, str], str]:
+    """
+    소급 제외 대상 회차의 상단/하단 구분선 앞·뒤 문맥을 Gemini Decisions API로 배치 검증하여
+    각 경계별 액션(`"keep"` 또는 `"exclude"`)을 반환합니다. 오류/한도 도달 시 `{}`(fail-open).
+    """
+    clean_title = (novel_title or "").strip()
+    if not clean_title or not episode_details:
+        return {}
+
+    from server.quota import get_decision_quota_summary
+    from server.services.decision_client import call_decisions_api
+    from server.settings import settings
+
+    if not getattr(settings, "gemini_api_key", None):
+        return {}
+
+    censored_hit = (
+        db.query(ManualTranslationNovel.id)
+        .filter(ManualTranslationNovel.folderName == clean_title)
+        .first()
+    )
+    if censored_hit:
+        return {}
+
+    q_summary = get_decision_quota_summary()
+    if int(q_summary.get("remaining_rpd") or 0) <= 0:
+        return {}
+    if int(q_summary.get("tpm_current") or q_summary.get("tpm_60s") or 0) >= 45000:
+        return {}
+
+    boundaries: List[Tuple[str, str, int, Translation, str, List[Translation]]] = []
+    for ep_url, detail in episode_details.items():
+        valid_rows: List[Translation] = detail.get("valid_rows") or []
+        n_total = len(valid_rows)
+        if n_total == 0:
+            continue
+
+        top_hit = detail.get("top_hit")
+        if top_hit and top_hit[0] > 0:
+            pref_indices: Set[int] = detail.get("preface_indices") or set()
+            if any((valid_rows[i].translated or "").strip() for i in pref_indices):
+                boundaries.append((ep_url, "top", top_hit[0], top_hit[1], top_hit[2], valid_rows))
+
+        bottom_hit = detail.get("bottom_hit")
+        if bottom_hit and bottom_hit[0] < n_total - 1:
+            aft_indices: Set[int] = detail.get("afterword_indices") or set()
+            if any((valid_rows[i].translated or "").strip() for i in aft_indices):
+                boundaries.append((ep_url, "bottom", bottom_hit[0], bottom_hit[1], bottom_hit[2], valid_rows))
+
+    if not boundaries:
+        return {}
+
+    verdicts: Dict[Tuple[str, str], str] = {}
+    batch_size = 10
+    max_batches = 8
+
+    for batch_idx in range(min(max_batches, (len(boundaries) + batch_size - 1) // batch_size)):
+        batch = boundaries[batch_idx * batch_size : (batch_idx + 1) * batch_size]
+        context_lines: List[str] = [
+            f"소설 '{clean_title[:60]}'의 회차 구분선 앞·뒤가 작가 머리말/후기/공지인지 소설 본편(장면 전환)인지 판별하세요."
+        ]
+        questions: Dict[str, Dict[str, Any]] = {}
+        q_meta: Dict[str, Tuple[str, str, str]] = {}
+
+        for idx_in_batch, (ep_url, side, b_idx, b_row, b_sep, v_rows) in enumerate(batch, start=1):
+            n_rows = len(v_rows)
+            ep_tag = (ep_url.rstrip("/").split("/")[-1] or ep_url)[:24]
+            b_pid = (b_row.pid or f"idx{b_idx}").strip()
+
+            if side == "top":
+                ctx_indices = list(range(0, min(n_rows, b_idx + 4)))
+            else:
+                ctx_indices = list(range(max(0, b_idx - 2), min(n_rows, b_idx + 7)))
+                for tail_i in range(max(0, n_rows - 2), n_rows):
+                    if tail_i not in ctx_indices:
+                        ctx_indices.append(tail_i)
+
+            context_lines.append(f"\n=== 항목 #{idx_in_batch} ({ep_tag}, {side}, 구분선={b_pid}: '{b_sep[:25]}') ===")
+            for r_idx in ctx_indices:
+                r = v_rows[r_idx]
+                r_pid = (r.pid or f"#{r_idx + 1}").strip()
+                marker = " <-- [구분선]" if r_idx == b_idx else ""
+                orig_s = (r.original or "").strip()[:120]
+                context_lines.append(f"[{r_pid} #{r_idx + 1}]{marker} {orig_s}")
+
+            qk = f"v_{idx_in_batch}"
+            q_meta[qk] = (ep_url, side, b_sep)
+            if side == "top":
+                instr = (
+                    f"항목 #{idx_in_batch} [{ep_tag}] 구분선 [{b_pid}] 이전 상단 구간이 소설 본편 서사/대화가 아니라 "
+                    f"작가 머리말·인사말·공지·요약·홍보입니까? (소설 본편이 시작되고 단순 장면 전환이면 아니요)"
+                )
+            else:
+                instr = (
+                    f"항목 #{idx_in_batch} [{ep_tag}] 구분선 [{b_pid}] 이후 하단 구간이 소설 본편 서사/대화가 아니라 "
+                    f"작가 후기·감사인사·홍보·공지·활동보고입니까? (소설 본편이 이어지는 단순 장면 전환이면 아니요)"
+                )
+            questions[qk] = {"type": "noul", "instructions": instr}
+
+        try:
+            res = call_decisions_api(
+                "\n".join(context_lines),
+                questions,
+                module_key="separator_verify",
+                target_label=f"소급 구분선 검증: {clean_title[:30]} ({len(batch)}건)",
+                items_processed=len(batch),
+                hits_counter=lambda ans: sum(
+                    1
+                    for k in ans
+                    if float((ans.get(k) or {}).get("noul") or 0.0) >= SYMBOL_SEP_NOTICE_THRESHOLD
+                ),
+                timeout=15,
+                max_retries=0,
+            )
+        except Exception as exc:
+            logger.warning(f"[SeparatorVerify] '{clean_title}' 배치 검증 실패(정적 규칙 폴백): {exc}")
+            continue
+
+        answers = res.get("answers") or {}
+        for qk, (ep_url, side, b_sep) in q_meta.items():
+            if qk not in answers:
+                continue
+            prob = float((answers.get(qk) or {}).get("noul") or 0.0)
+            action = decide_separator_action(is_symbol_only_separator(b_sep), prob)
+            verdicts[(ep_url, side)] = action
+
+    return verdicts
 
 
 def apply_separators_retroactively(
@@ -230,6 +419,7 @@ def apply_separators_retroactively(
     *,
     reason_tag: str = "separator_auto",
     batch_id: Optional[str] = None,
+    verify_with_decisions: bool = True,
 ) -> Dict[str, Any]:
     """
     소설의 기존 번역본(`translations`) 전 회차를 스캔해 구분선·머리말·후기를
@@ -262,12 +452,39 @@ def apply_separators_retroactively(
             continue
         by_url.setdefault(u, []).append(row)
 
+    candidate_details: Dict[str, Dict[str, Any]] = {}
+    for ep_url, ep_rows in by_url.items():
+        detail = analyze_separator_sections_detail(ep_rows, seps)
+        target_indices: Set[int] = detail["target_indices"]
+        if not target_indices:
+            continue
+        valid_rows: List[Translation] = detail["valid_rows"]
+        if any((valid_rows[i].translated or "").strip() for i in target_indices):
+            candidate_details[ep_url] = detail
+
+    verdicts: Dict[Tuple[str, str], str] = {}
+    if verify_with_decisions and candidate_details:
+        verdicts = verify_retroactive_boundaries_with_decisions(db, clean_title, candidate_details)
+
     to_exclude: List[Translation] = []
     affected_urls: Set[str] = set()
-    for ep_url, ep_rows in by_url.items():
-        matched_rows = analyze_separator_sections_rows(ep_rows, seps)
+    for ep_url, detail in candidate_details.items():
+        valid_rows = detail["valid_rows"]
+        preface_indices: Set[int] = detail["preface_indices"]
+        afterword_indices: Set[int] = detail["afterword_indices"]
+        final_indices: Set[int] = set(detail["target_indices"])
+
+        if verdicts.get((ep_url, "top")) == "keep":
+            final_indices -= (preface_indices - afterword_indices)
+        if verdicts.get((ep_url, "bottom")) == "keep":
+            final_indices -= (afterword_indices - preface_indices)
+
         # 실제 번역문이 저장된 행만 휴지통 이전 (원문수집기 미번역 원문 행은 보존)
-        translated_matches = [r for r in matched_rows if (r.translated or "").strip()]
+        translated_matches = [
+            valid_rows[i]
+            for i in sorted(final_indices)
+            if (valid_rows[i].translated or "").strip()
+        ]
         if translated_matches:
             to_exclude.extend(translated_matches)
             affected_urls.add(ep_url)

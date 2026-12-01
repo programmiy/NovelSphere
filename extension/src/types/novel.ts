@@ -44,6 +44,19 @@ export interface SeparatorAnalysis {
   excludedPidMap: Map<string, ExcludedPidInfo>;
 }
 
+export interface SeparatorVerificationDecision {
+  pid: string;
+  sep?: string;
+  is_notice: boolean;
+  prob?: number;
+  action: 'keep' | 'exclude';
+}
+
+export interface SeparatorVerificationResult {
+  top?: SeparatorVerificationDecision | null;
+  bottom?: SeparatorVerificationDecision | null;
+}
+
 export interface SeparatorExcludedItem {
   id: string | number;
   pid: string;

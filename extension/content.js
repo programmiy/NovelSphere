@@ -92,10 +92,16 @@
     DEFAULT_GLOBAL_SEPARATORS: () => DEFAULT_GLOBAL_SEPARATORS,
     PRESET_SEPARATORS: () => PRESET_SEPARATORS,
     analyzeSeparatorSections: () => analyzeSeparatorSections,
+    applySeparatorVerification: () => applySeparatorVerification,
+    buildSeparatorCacheSignature: () => buildSeparatorCacheSignature,
     checkSeparatorMatch: () => checkSeparatorMatch,
+    clearCachedSeparatorVerification: () => clearCachedSeparatorVerification,
     isSymbolOnlySeparator: () => isSymbolOnlySeparator,
+    loadCachedSeparatorVerification: () => loadCachedSeparatorVerification,
     loadNovelSeparators: () => loadNovelSeparators,
+    requestSeparatorVerification: () => requestSeparatorVerification,
     resetNovelSeparators: () => resetNovelSeparators,
+    saveCachedSeparatorVerification: () => saveCachedSeparatorVerification,
     saveNovelSeparators: () => saveNovelSeparators
   });
   function isSymbolOnlySeparator(sep) {
@@ -247,6 +253,159 @@
     }
     return result;
   }
+  function applySeparatorVerification(sepAnalysis, verification) {
+    let releasedTop = false;
+    let releasedBottom = false;
+    if (!sepAnalysis || !verification) {
+      return { releasedTop, releasedBottom };
+    }
+    const topDecision = verification.top;
+    if (topDecision && topDecision.action === "keep" && sepAnalysis.topSeparator && sepAnalysis.topSeparator.pid === topDecision.pid) {
+      const topPid = sepAnalysis.topSeparator.pid;
+      sepAnalysis.prefacePids.forEach((pid) => {
+        if (!sepAnalysis.afterwordPids.has(pid) && sepAnalysis.bottomSeparator?.pid !== pid) {
+          sepAnalysis.excludedPidMap.delete(pid);
+        }
+      });
+      sepAnalysis.prefacePids.clear();
+      if (topPid && sepAnalysis.bottomSeparator?.pid !== topPid) {
+        sepAnalysis.separatorPids.delete(topPid);
+        sepAnalysis.excludedPidMap.delete(topPid);
+      }
+      sepAnalysis.topSeparator = null;
+      releasedTop = true;
+    }
+    const botDecision = verification.bottom;
+    if (botDecision && botDecision.action === "keep" && sepAnalysis.bottomSeparator && sepAnalysis.bottomSeparator.pid === botDecision.pid) {
+      const botPid = sepAnalysis.bottomSeparator.pid;
+      sepAnalysis.afterwordPids.forEach((pid) => {
+        if (!sepAnalysis.prefacePids.has(pid) && sepAnalysis.topSeparator?.pid !== pid) {
+          sepAnalysis.excludedPidMap.delete(pid);
+        }
+      });
+      sepAnalysis.afterwordPids.clear();
+      if (botPid && sepAnalysis.topSeparator?.pid !== botPid) {
+        sepAnalysis.separatorPids.delete(botPid);
+        sepAnalysis.excludedPidMap.delete(botPid);
+      }
+      sepAnalysis.bottomSeparator = null;
+      releasedBottom = true;
+    }
+    return { releasedTop, releasedBottom };
+  }
+  function buildSeparatorCacheSignature(separators, topSep, bottomSep) {
+    if (!topSep && !bottomSep) {
+      return "";
+    }
+    const sortedSeps = [...separators || []].sort().join("");
+    return `${sortedSeps}||T:${topSep?.pid || ""}:${topSep?.sep || ""}||B:${bottomSep?.pid || ""}:${bottomSep?.sep || ""}`;
+  }
+  function _hasChromeStorageLocal() {
+    return typeof chrome !== "undefined" && Boolean(chrome?.storage?.local);
+  }
+  async function loadCachedSeparatorVerification(cleanUrl, sig) {
+    if (!cleanUrl || !sig) return null;
+    const cacheKey = `sep_verify_${cleanUrl}`;
+    const now = Date.now();
+    const mem = _sepVerifyMemoryCache.get(cacheKey);
+    if (mem) {
+      if (mem.sig === sig && now - mem.ts < SEP_VERIFY_CACHE_TTL_MS) {
+        return mem.verification;
+      }
+      if (mem.sig !== sig || now - mem.ts >= SEP_VERIFY_CACHE_TTL_MS) {
+        _sepVerifyMemoryCache.delete(cacheKey);
+      }
+    }
+    if (_hasChromeStorageLocal()) {
+      try {
+        const stored = await chrome.storage.local.get(cacheKey);
+        const entry = stored?.[cacheKey];
+        if (entry && entry.sig === sig && entry.verification && now - (entry.ts || 0) < SEP_VERIFY_CACHE_TTL_MS) {
+          _sepVerifyMemoryCache.set(cacheKey, entry);
+          return entry.verification;
+        }
+      } catch (_) {
+      }
+    }
+    return null;
+  }
+  async function saveCachedSeparatorVerification(cleanUrl, sig, verification) {
+    if (!cleanUrl || !sig || !verification) return;
+    const cacheKey = `sep_verify_${cleanUrl}`;
+    const entry = {
+      sig,
+      verification,
+      ts: Date.now()
+    };
+    _sepVerifyMemoryCache.set(cacheKey, entry);
+    if (_hasChromeStorageLocal()) {
+      try {
+        await chrome.storage.local.set({ [cacheKey]: entry });
+      } catch (_) {
+      }
+    }
+  }
+  async function clearCachedSeparatorVerification(cleanUrl) {
+    if (!cleanUrl) return;
+    const cacheKey = `sep_verify_${cleanUrl}`;
+    _sepVerifyMemoryCache.delete(cacheKey);
+    if (_hasChromeStorageLocal()) {
+      try {
+        await chrome.storage.local.remove(cacheKey);
+      } catch (_) {
+      }
+    }
+  }
+  async function requestSeparatorVerification(params) {
+    if (!params.topSep && !params.bottomSep) return null;
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 12e3) : null;
+    try {
+      const resp = await serverFetch("http://127.0.0.1:8001/api/decisions/realtime/precheck", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller?.signal,
+        body: JSON.stringify({
+          url: params.url,
+          novel_title: params.novelTitle || "",
+          episode_title: params.episodeTitle || "",
+          paragraphs: params.paragraphs,
+          has_saved_separators: true,
+          top_sep_matched: Boolean(params.topSep),
+          bottom_sep_matched: Boolean(params.bottomSep),
+          enable_separator_detect: false,
+          enable_skip_non_story: false,
+          enable_inline_noise_filter: false,
+          enable_separator_verify: true,
+          matched_top_sep: params.topSep && params.topSep.pid ? {
+            pid: params.topSep.pid,
+            sep: params.topSep.sep,
+            index: params.topSep.index,
+            is_symbol_only: isSymbolOnlySeparator(params.topSep.sep)
+          } : null,
+          matched_bottom_sep: params.bottomSep && params.bottomSep.pid ? {
+            pid: params.bottomSep.pid,
+            sep: params.bottomSep.sep,
+            index: params.bottomSep.index,
+            is_symbol_only: isSymbolOnlySeparator(params.bottomSep.sep)
+          } : null
+        })
+      });
+      if (!resp.ok) return null;
+      const data = await resp.json();
+      if (data?.skipped_precheck) return null;
+      if (!data?.verified_top_sep && !data?.verified_bottom_sep) return null;
+      return {
+        top: data.verified_top_sep || null,
+        bottom: data.verified_bottom_sep || null
+      };
+    } catch (e) {
+      console.warn("[requestSeparatorVerification] Failed (fail-open):", e);
+      return null;
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  }
   async function loadNovelSeparators(novelTitle) {
     const title = novelTitle || "\uAE30\uBCF8 \uC18C\uC124";
     try {
@@ -333,7 +492,7 @@
       effectiveSeparators: [...DEFAULT_GLOBAL_SEPARATORS]
     };
   }
-  var DEFAULT_GLOBAL_SEPARATORS, PRESET_SEPARATORS, _PIPE_RUBY_STRIP_RE, SEPARATOR_WORD_CHAR_RE;
+  var DEFAULT_GLOBAL_SEPARATORS, PRESET_SEPARATORS, _PIPE_RUBY_STRIP_RE, SEPARATOR_WORD_CHAR_RE, SEP_VERIFY_CACHE_TTL_MS, _sepVerifyMemoryCache;
   var init_separators = __esm({
     "src/core/separators.ts"() {
       "use strict";
@@ -361,6 +520,8 @@
       ];
       _PIPE_RUBY_STRIP_RE = /[|｜]([^|｜《》\r\n]+)《[^《》\r\n]+》/g;
       SEPARATOR_WORD_CHAR_RE = /[\u3040-\u309f\u30a0-\u30fa\u30fd-\u30ff\u4e00-\u9faf\u3400-\u4dbf\uac00-\ud7a3A-Za-z0-9\uff10-\uff19\uff21-\uff3a\uff41-\uff5a]/;
+      SEP_VERIFY_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1e3;
+      _sepVerifyMemoryCache = /* @__PURE__ */ new Map();
     }
   });
 
@@ -3857,6 +4018,34 @@
     const validPidSet = new Set(validParagraphs.map((v) => v.pid));
     const sepAnalysis = analyzeSeparatorSections(validParagraphs, state.activeSeparators);
     const excludedPidMap = sepAnalysis.excludedPidMap;
+    const hasBoundaryCandidates = translationsList.some(
+      (t) => Boolean(t && t.id && t.pid && t.translated && t.translated.trim()) && !state.exclusionSet.has(t.original) && excludedPidMap.has(t.pid)
+    );
+    if (hasBoundaryCandidates && state.enableRealtimeDecisions && (sepAnalysis.topSeparator || sepAnalysis.bottomSeparator)) {
+      const cleanUrl = getCleanUrl();
+      const sig = buildSeparatorCacheSignature(
+        state.activeSeparators,
+        sepAnalysis.topSeparator,
+        sepAnalysis.bottomSeparator
+      );
+      let verification = sig ? await loadCachedSeparatorVerification(cleanUrl, sig) : null;
+      if (!verification) {
+        verification = await requestSeparatorVerification({
+          url: cleanUrl,
+          novelTitle: state.currentNovelTitle || "",
+          episodeTitle: document.title || "",
+          paragraphs: validParagraphs.map((v) => ({ pid: v.pid, text: v.text })),
+          topSep: sepAnalysis.topSeparator && sepAnalysis.topSeparator.index > 0 ? sepAnalysis.topSeparator : null,
+          bottomSep: sepAnalysis.bottomSeparator && sepAnalysis.bottomSeparator.index < validParagraphs.length - 1 ? sepAnalysis.bottomSeparator : null
+        });
+        if (verification && sig) {
+          await saveCachedSeparatorVerification(cleanUrl, sig, verification);
+        }
+      }
+      if (verification) {
+        applySeparatorVerification(sepAnalysis, verification);
+      }
+    }
     const targetsToExclude = [];
     const targetIds = [];
     translationsList.forEach((t) => {
@@ -4073,6 +4262,7 @@
           useDefaults
         );
         if (saved) {
+          await clearCachedSeparatorVerification(getCleanUrl());
           state.separatorConfig = await loadNovelSeparators(state.currentNovelTitle);
           state.activeSeparators = state.separatorConfig.effectiveSeparators;
           renderSeparatorSettingsPanel();
@@ -4095,6 +4285,7 @@
       resetSepBtn.addEventListener("click", async () => {
         const ok = await resetNovelSeparators(state.currentNovelTitle);
         if (ok) {
+          await clearCachedSeparatorVerification(getCleanUrl());
           state.separatorConfig = await loadNovelSeparators(state.currentNovelTitle);
           state.activeSeparators = state.separatorConfig.effectiveSeparators;
           renderSeparatorSettingsPanel();
@@ -5911,7 +6102,7 @@
       hasRubyOrImages: true
     };
   }
-  function hasUntranslatedParagraphs() {
+  async function hasUntranslatedParagraphs() {
     const allParagraphs = getTargetParagraphs();
     const validParagraphs = [];
     allParagraphs.forEach((p) => {
@@ -5922,12 +6113,31 @@
       }
     });
     const sepAnalysis = analyzeSeparatorSections(validParagraphs, state.activeSeparators);
+    const sig = buildSeparatorCacheSignature(
+      state.activeSeparators,
+      sepAnalysis.topSeparator,
+      sepAnalysis.bottomSeparator
+    );
+    const cachedVerify = sig ? await loadCachedSeparatorVerification(getCleanUrl(), sig) : null;
+    if (cachedVerify) {
+      applySeparatorVerification(sepAnalysis, cachedVerify);
+    }
+    const hasUnverifiedTopSymbol = Boolean(
+      !cachedVerify && state.enableRealtimeDecisions && sepAnalysis.topSeparator && sepAnalysis.topSeparator.index > 0 && isSymbolOnlySeparator(sepAnalysis.topSeparator.sep)
+    );
+    const hasUnverifiedBottomSymbol = Boolean(
+      !cachedVerify && state.enableRealtimeDecisions && sepAnalysis.bottomSeparator && sepAnalysis.bottomSeparator.index < validParagraphs.length - 1 && isSymbolOnlySeparator(sepAnalysis.bottomSeparator.sep)
+    );
+    const unverifiedTopPid = hasUnverifiedTopSymbol ? sepAnalysis.topSeparator?.pid : null;
+    const unverifiedBottomPid = hasUnverifiedBottomSymbol ? sepAnalysis.bottomSeparator?.pid : null;
     let bracketDepth = 0;
     let consecutiveBracketLines = 0;
     for (const item of validParagraphs) {
-      if (sepAnalysis.prefacePids.has(item.pid)) continue;
-      if (sepAnalysis.afterwordPids.has(item.pid)) continue;
-      if (sepAnalysis.separatorPids.has(item.pid)) continue;
+      if (!hasUnverifiedTopSymbol && sepAnalysis.prefacePids.has(item.pid)) continue;
+      if (!hasUnverifiedBottomSymbol && sepAnalysis.afterwordPids.has(item.pid)) continue;
+      if (sepAnalysis.separatorPids.has(item.pid) && item.pid !== unverifiedTopPid && item.pid !== unverifiedBottomPid) {
+        continue;
+      }
       const cleanedText = item.text.replace(/([あアいイうウえエおオ])\1{2,}/g, "$1\u30FC");
       const wasInBracket = bracketDepth > 0;
       bracketDepth = updateBracketDepth(bracketDepth, cleanedText);
@@ -6048,20 +6258,59 @@
         }
       });
       let sepAnalysis = analyzeSeparatorSections(validParagraphs, state.activeSeparators);
-      const hasPendingToTranslate = validParagraphs.some((item) => {
-        if (sepAnalysis.prefacePids.has(item.pid) || sepAnalysis.afterwordPids.has(item.pid) || sepAnalysis.separatorPids.has(item.pid)) {
-          return false;
+      const preUrl = getCleanUrl();
+      const initialSig = buildSeparatorCacheSignature(
+        state.activeSeparators,
+        sepAnalysis.topSeparator,
+        sepAnalysis.bottomSeparator
+      );
+      const cachedVerify = !isRetranslation && initialSig ? await loadCachedSeparatorVerification(preUrl, initialSig) : null;
+      if (cachedVerify) {
+        const { releasedTop, releasedBottom } = applySeparatorVerification(sepAnalysis, cachedVerify);
+        if (releasedTop) {
+          logToSidebar(
+            `\u{1F916} [AI \uAD6C\uBD84\uC120 \uAC80\uC99D \uCE90\uC2DC] \uC0C1\uB2E8 \uAD6C\uBD84\uC120 \uC774\uC804 \uAD6C\uAC04\uC774 \uBCF8\uBB38\uC73C\uB85C \uD655\uC778\uB418\uC5B4 \uBC88\uC5ED\uC5D0 \uD3EC\uD568\uD569\uB2C8\uB2E4.`
+          );
         }
+        if (releasedBottom) {
+          logToSidebar(
+            `\u{1F916} [AI \uAD6C\uBD84\uC120 \uAC80\uC99D \uCE90\uC2DC] \uD558\uB2E8 \uAD6C\uBD84\uC120 \uC774\uD6C4 \uAD6C\uAC04\uC774 \uBCF8\uBB38(\uC7A5\uBA74 \uC804\uD658)\uC73C\uB85C \uD655\uC778\uB418\uC5B4 \uBC88\uC5ED\uC5D0 \uD3EC\uD568\uD569\uB2C8\uB2E4.`
+          );
+        }
+      }
+      const isItemPendingToTranslate = (item) => {
         const cleaned = item.text.replace(/([あアいイうウえエおオ])\1{2,}/g, "$1\u30FC");
         const cached = state.translationCache.get(item.pid);
         if (cached && cached.translated && cached.translated.trim()) return false;
         if (isExcludedByOriginalText(cleaned)) return false;
         return isTranslatableText(cleaned, false);
+      };
+      const hasPendingToTranslate = validParagraphs.some((item) => {
+        if (sepAnalysis.prefacePids.has(item.pid) || sepAnalysis.afterwordPids.has(item.pid) || sepAnalysis.separatorPids.has(item.pid)) {
+          return false;
+        }
+        return isItemPendingToTranslate(item);
       });
+      const needTopVerify = Boolean(
+        !cachedVerify && state.enableRealtimeDecisions && sepAnalysis.topSeparator && sepAnalysis.topSeparator.index > 0
+      );
+      const needBottomVerify = Boolean(
+        !cachedVerify && state.enableRealtimeDecisions && sepAnalysis.bottomSeparator && sepAnalysis.bottomSeparator.index < validParagraphs.length - 1
+      );
+      const needSepVerify = needTopVerify || needBottomVerify;
+      const hasUnverifiedSepPending = Boolean(
+        needSepVerify && validParagraphs.some((item) => {
+          const inTopCandidate = needTopVerify && (sepAnalysis.prefacePids.has(item.pid) || sepAnalysis.topSeparator?.pid === item.pid);
+          const inBotCandidate = needBottomVerify && (sepAnalysis.afterwordPids.has(item.pid) || sepAnalysis.bottomSeparator?.pid === item.pid);
+          if (!inTopCandidate && !inBotCandidate) return false;
+          return isItemPendingToTranslate(item);
+        })
+      );
+      const shouldRunFullPrecheck = !isRetranslation && state.enableRealtimeDecisions && (hasPendingToTranslate || hasUnverifiedSepPending);
+      const shouldRunVerifyOnlyPrecheck = isRetranslation && state.enableRealtimeDecisions && needSepVerify;
       const realtimeExcludedPids = /* @__PURE__ */ new Set();
-      if (!isRetranslation && state.enableRealtimeDecisions && hasPendingToTranslate) {
+      if (shouldRunFullPrecheck || shouldRunVerifyOnlyPrecheck) {
         try {
-          const preUrl = getCleanUrl();
           const epTitleForPre = prepScraper.extractEpisodeTitle() || document.title || "";
           const preController = new AbortController();
           const preTimer = setTimeout(() => preController.abort(), 14e3);
@@ -6077,85 +6326,122 @@
               has_saved_separators: (state.separatorConfig?.customSeparators?.length || 0) > 0,
               top_sep_matched: Boolean(sepAnalysis.topSeparator),
               bottom_sep_matched: Boolean(sepAnalysis.bottomSeparator),
-              enable_separator_detect: true,
-              enable_skip_non_story: !!state.enableSkipNonStoryEpisode,
-              enable_inline_noise_filter: true
+              enable_separator_detect: shouldRunFullPrecheck,
+              enable_skip_non_story: shouldRunFullPrecheck && !!state.enableSkipNonStoryEpisode,
+              enable_inline_noise_filter: shouldRunFullPrecheck,
+              enable_separator_verify: needSepVerify,
+              matched_top_sep: needTopVerify && sepAnalysis.topSeparator?.pid ? {
+                pid: sepAnalysis.topSeparator.pid,
+                sep: sepAnalysis.topSeparator.sep,
+                index: sepAnalysis.topSeparator.index,
+                is_symbol_only: isSymbolOnlySeparator(sepAnalysis.topSeparator.sep)
+              } : null,
+              matched_bottom_sep: needBottomVerify && sepAnalysis.bottomSeparator?.pid ? {
+                pid: sepAnalysis.bottomSeparator.pid,
+                sep: sepAnalysis.bottomSeparator.sep,
+                index: sepAnalysis.bottomSeparator.index,
+                is_symbol_only: isSymbolOnlySeparator(sepAnalysis.bottomSeparator.sep)
+              } : null
             })
           });
           clearTimeout(preTimer);
           if (preResp.ok) {
             const pre = await preResp.json();
-            if (pre.skip_episode) {
-              const pct = Math.round((pre.skip_confidence || 0) * 100);
-              logToSidebar(
-                `\u23ED\uFE0F [AI \uC0AC\uC804 \uD310\uBCC4 B-8] ${pre.skip_reason || "\uBE44\uBCF8\uBB38 \uACF5\uC9C0 \uD68C\uCC28"} (${pct}%) \u2192 500 RPD \uC0AC\uC6A9 \uC5C6\uC774 \uAC74\uB108\uB701\uB2C8\uB2E4.`
-              );
-              showLanovelHud("\uBE44\uBCF8\uBB38 \uACF5\uC9C0 \uD68C\uCC28 \uAC10\uC9C0 \u2014 \uBC88\uC5ED \uC2A4\uD0B5 (500 RPD \uBCF4\uD638)", "\u23ED\uFE0F", 2800);
-              if (onNonStoryEpisodeSkipped(pre.skip_reason || "\uACF5\uC9C0/\uD64D\uBCF4 \uD68C\uCC28")) {
-                isNonStorySkipNavigating = true;
+            if (shouldRunFullPrecheck) {
+              if (pre.skip_episode) {
+                const pct = Math.round((pre.skip_confidence || 0) * 100);
+                logToSidebar(
+                  `\u23ED\uFE0F [AI \uC0AC\uC804 \uD310\uBCC4 B-8] ${pre.skip_reason || "\uBE44\uBCF8\uBB38 \uACF5\uC9C0 \uD68C\uCC28"} (${pct}%) \u2192 500 RPD \uC0AC\uC6A9 \uC5C6\uC774 \uAC74\uB108\uB701\uB2C8\uB2E4.`
+                );
+                showLanovelHud("\uBE44\uBCF8\uBB38 \uACF5\uC9C0 \uD68C\uCC28 \uAC10\uC9C0 \u2014 \uBC88\uC5ED \uC2A4\uD0B5 (500 RPD \uBCF4\uD638)", "\u23ED\uFE0F", 2800);
+                if (onNonStoryEpisodeSkipped(pre.skip_reason || "\uACF5\uC9C0/\uD64D\uBCF4 \uD68C\uCC28")) {
+                  isNonStorySkipNavigating = true;
+                  return;
+                }
+                if (!shouldAutoAdvanceOnNonStorySkip(state.isReviewMode(), state.isTranslationCancelled)) {
+                  logToSidebar("\u{1F514} [\uAC80\uC218/\uC911\uC9C0 \uC0C1\uD0DC] \uACF5\uC9C0 \uD654 \uC2A4\uD0B5 \uD6C4 \uC790\uB3D9 \uB2E4\uC74C \uD654 \uC774\uB3D9\uC744 \uC0DD\uB7B5\uD569\uB2C8\uB2E4.");
+                  return;
+                }
+                let nextLink = prepScraper.findNextEpisodeLink();
+                if (!nextLink) {
+                  await new Promise((r) => setTimeout(r, 300));
+                  nextLink = prepScraper.findNextEpisodeLink();
+                }
+                if (state.isTranslationCancelled) return;
+                if (nextLink && nextLink.href) {
+                  isNonStorySkipNavigating = true;
+                  sessionStorage.setItem("lanovel_auto_translate_next", "1");
+                  logToSidebar(`\u23ED\uFE0F \uB2E4\uC74C \uD398\uC774\uC9C0\uB85C \uC774\uB3D9\uD569\uB2C8\uB2E4: ${nextLink.href}`);
+                  setTimeout(() => {
+                    if (!state.isTranslationCancelled) {
+                      window.location.href = nextLink.href;
+                    } else {
+                      isNonStorySkipNavigating = false;
+                    }
+                  }, 1200);
+                } else {
+                  logToSidebar("\uB2E4\uC74C \uD398\uC774\uC9C0 \uBC84\uD2BC\uC744 \uCC3E\uC744 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4. (\uACF5\uC9C0 \uC2A4\uD0B5 \uD6C4 \uC5F0\uC18D \uBC88\uC5ED \uC885\uB8CC)");
+                  reportNovelFinished("\uB9C8\uC9C0\uB9C9 \uD654 (\uACF5\uC9C0 \uC2A4\uD0B5)");
+                }
                 return;
               }
-              if (!shouldAutoAdvanceOnNonStorySkip(state.isReviewMode(), state.isTranslationCancelled)) {
-                logToSidebar("\u{1F514} [\uAC80\uC218/\uC911\uC9C0 \uC0C1\uD0DC] \uACF5\uC9C0 \uD654 \uC2A4\uD0B5 \uD6C4 \uC790\uB3D9 \uB2E4\uC74C \uD654 \uC774\uB3D9\uC744 \uC0DD\uB7B5\uD569\uB2C8\uB2E4.");
-                return;
-              }
-              let nextLink = prepScraper.findNextEpisodeLink();
-              if (!nextLink) {
-                await new Promise((r) => setTimeout(r, 300));
-                nextLink = prepScraper.findNextEpisodeLink();
-              }
-              if (state.isTranslationCancelled) return;
-              if (nextLink && nextLink.href) {
-                isNonStorySkipNavigating = true;
-                sessionStorage.setItem("lanovel_auto_translate_next", "1");
-                logToSidebar(`\u23ED\uFE0F \uB2E4\uC74C \uD398\uC774\uC9C0\uB85C \uC774\uB3D9\uD569\uB2C8\uB2E4: ${nextLink.href}`);
-                setTimeout(() => {
-                  if (!state.isTranslationCancelled) {
-                    window.location.href = nextLink.href;
-                  } else {
-                    isNonStorySkipNavigating = false;
+              if (Array.isArray(pre.detected_separators) && pre.detected_separators.length > 0) {
+                const newlyAdded = [];
+                for (const s of pre.detected_separators) {
+                  if (s && !state.activeSeparators.includes(s)) {
+                    state.activeSeparators.push(s);
+                    newlyAdded.push(s);
                   }
-                }, 1200);
-              } else {
-                logToSidebar("\uB2E4\uC74C \uD398\uC774\uC9C0 \uBC84\uD2BC\uC744 \uCC3E\uC744 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4. (\uACF5\uC9C0 \uC2A4\uD0B5 \uD6C4 \uC5F0\uC18D \uBC88\uC5ED \uC885\uB8CC)");
-                reportNovelFinished("\uB9C8\uC9C0\uB9C9 \uD654 (\uACF5\uC9C0 \uC2A4\uD0B5)");
-              }
-              return;
-            }
-            if (Array.isArray(pre.detected_separators) && pre.detected_separators.length > 0) {
-              const newlyAdded = [];
-              for (const s of pre.detected_separators) {
-                if (s && !state.activeSeparators.includes(s)) {
-                  state.activeSeparators.push(s);
-                  newlyAdded.push(s);
+                }
+                if (newlyAdded.length > 0) {
+                  if (state.separatorConfig) {
+                    state.separatorConfig.customSeparators = [
+                      ...state.separatorConfig.customSeparators || [],
+                      ...newlyAdded.filter((s) => !state.separatorConfig.customSeparators.includes(s))
+                    ];
+                    state.separatorConfig.effectiveSeparators = [...state.activeSeparators];
+                  }
+                  sepAnalysis = analyzeSeparatorSections(validParagraphs, state.activeSeparators);
+                  logToSidebar(`\u{1F6E1}\uFE0F [AI \uAD6C\uBD84\uC120 \uAC10\uC9C0 #1] \uC0C8 \uAD6C\uBD84\uC120 \uC790\uB3D9 \uC800\uC7A5\xB7\uC801\uC6A9: ${newlyAdded.join(", ")}`);
                 }
               }
-              if (newlyAdded.length > 0) {
-                if (state.separatorConfig) {
-                  state.separatorConfig.customSeparators = [
-                    ...state.separatorConfig.customSeparators || [],
-                    ...newlyAdded.filter((s) => !state.separatorConfig.customSeparators.includes(s))
-                  ];
-                  state.separatorConfig.effectiveSeparators = [...state.activeSeparators];
-                }
-                sepAnalysis = analyzeSeparatorSections(validParagraphs, state.activeSeparators);
-                logToSidebar(`\u{1F6E1}\uFE0F [AI \uAD6C\uBD84\uC120 \uAC10\uC9C0 #1] \uC0C8 \uAD6C\uBD84\uC120 \uC790\uB3D9 \uC800\uC7A5\xB7\uC801\uC6A9: ${newlyAdded.join(", ")}`);
+            }
+            if (!pre.skipped_precheck && (pre.verified_top_sep || pre.verified_bottom_sep)) {
+              const verification = {
+                top: pre.verified_top_sep || null,
+                bottom: pre.verified_bottom_sep || null
+              };
+              const { releasedTop, releasedBottom } = applySeparatorVerification(sepAnalysis, verification);
+              if (initialSig) {
+                await saveCachedSeparatorVerification(preUrl, initialSig, verification);
+              }
+              if (releasedTop) {
+                logToSidebar(
+                  `\u{1F916} [AI \uAD6C\uBD84\uC120 \uAC80\uC99D] '${verification.top?.sep || ""}' \uC774\uC804 \uC0C1\uB2E8 \uAD6C\uAC04\uC774 \uBCF8\uBB38(\uD504\uB864\uB85C\uADF8)\uC73C\uB85C \uD310\uBCC4\uB418\uC5B4 \uBC88\uC5ED\uC5D0 \uD3EC\uD568\uD569\uB2C8\uB2E4.`
+                );
+              }
+              if (releasedBottom) {
+                logToSidebar(
+                  `\u{1F916} [AI \uAD6C\uBD84\uC120 \uAC80\uC99D] '${verification.bottom?.sep || ""}' \uC774\uD6C4 \uD558\uB2E8 \uAD6C\uAC04\uC774 \uBCF8\uBB38(\uC7A5\uBA74 \uC804\uD658)\uC73C\uB85C \uD310\uBCC4\uB418\uC5B4 \uBC88\uC5ED\uC5D0 \uD3EC\uD568\uD569\uB2C8\uB2E4.`
+                );
               }
             }
-            if (Array.isArray(pre.preface_pids)) {
-              pre.preface_pids.forEach((pid) => sepAnalysis.prefacePids.add(String(pid)));
-            }
-            if (Array.isArray(pre.afterword_pids)) {
-              pre.afterword_pids.forEach((pid) => sepAnalysis.afterwordPids.add(String(pid)));
-            }
-            if (Array.isArray(pre.separator_pids)) {
-              pre.separator_pids.forEach((pid) => sepAnalysis.separatorPids.add(String(pid)));
-            }
-            if (Array.isArray(pre.excluded_pids) && pre.excluded_pids.length > 0) {
-              pre.excluded_pids.forEach((pid) => realtimeExcludedPids.add(String(pid)));
-              logToSidebar(
-                `\u{1F9F9} [AI \uC7A1\uBB38\uB2E8 \uC81C\uC678 B-9] \uACF5\uC9C0\xB7\uD64D\uBCF4\xB7\uB9C1\uD06C ${pre.excluded_pids.length}\uAC1C \uBB38\uB2E8\uC744 \uBC88\uC5ED\uC5D0\uC11C \uC81C\uC678\uD569\uB2C8\uB2E4.`
-              );
+            if (shouldRunFullPrecheck) {
+              if (Array.isArray(pre.preface_pids)) {
+                pre.preface_pids.forEach((pid) => sepAnalysis.prefacePids.add(String(pid)));
+              }
+              if (Array.isArray(pre.afterword_pids)) {
+                pre.afterword_pids.forEach((pid) => sepAnalysis.afterwordPids.add(String(pid)));
+              }
+              if (Array.isArray(pre.separator_pids)) {
+                pre.separator_pids.forEach((pid) => sepAnalysis.separatorPids.add(String(pid)));
+              }
+              if (Array.isArray(pre.excluded_pids) && pre.excluded_pids.length > 0) {
+                pre.excluded_pids.forEach((pid) => realtimeExcludedPids.add(String(pid)));
+                logToSidebar(
+                  `\u{1F9F9} [AI \uC7A1\uBB38\uB2E8 \uC81C\uC678 B-9] \uACF5\uC9C0\xB7\uD64D\uBCF4\xB7\uB9C1\uD06C ${pre.excluded_pids.length}\uAC1C \uBB38\uB2E8\uC744 \uBC88\uC5ED\uC5D0\uC11C \uC81C\uC678\uD569\uB2C8\uB2E4.`
+                );
+              }
             }
           }
         } catch (preErr) {
@@ -7240,7 +7526,7 @@
         if (hasAutoTranslateNext) {
           showLanovelHud("\uC0C8 \uD68C\uCC28 \uC790\uB3D9 \uBC88\uC5ED\uC744 \uC2DC\uC791\uD569\uB2C8\uB2E4!", "\u26A1", 2500);
         }
-        if (hasUntranslatedParagraphs()) {
+        if (await hasUntranslatedParagraphs()) {
           showSidebar();
           translateAllPTags(false);
         } else {
