@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { apiGet, apiPost, type DictionaryLookupResponse } from '../../lib/api';
   import { cyberDialog } from '../../lib/dialog';
   import { router } from '../../lib/router.svelte';
   import { appStore } from '../../stores/app.svelte';
   import { translationsStore } from '../../stores/translations.svelte';
+  import { toast } from '../../lib/toast.svelte';
   import { theme } from '../../lib/fx/theme.svelte';
   import { cyberSound } from '../../lib/fx/sound';
 
@@ -20,6 +22,40 @@
   let query = $state('');
   let activeIndex = $state(0);
   let inputEl: HTMLInputElement | undefined = $state();
+  let dictLoading = $state(false);
+  let dictResult = $state<DictionaryLookupResponse | null>(null);
+  let dictSeq = 0;
+  let dictTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const isDictMode = $derived(query.trim().startsWith('?'));
+  const dictTerm = $derived(isDictMode ? query.trim().slice(1).trim() : '');
+
+  $effect(() => {
+    const active = appStore.commandPaletteOpen && isDictMode;
+    const term = dictTerm;
+    if (dictTimer) clearTimeout(dictTimer);
+    if (!active || !term) {
+      dictResult = null;
+      dictLoading = false;
+      return;
+    }
+    const seq = ++dictSeq;
+    dictLoading = true;
+    dictTimer = setTimeout(() => {
+      void apiGet<DictionaryLookupResponse>(
+        `/api/dictionary/lookup?keyword=${encodeURIComponent(term)}`
+      )
+        .then((res) => {
+          if (seq === dictSeq) dictResult = res;
+        })
+        .catch(() => {
+          if (seq === dictSeq) dictResult = null;
+        })
+        .finally(() => {
+          if (seq === dictSeq) dictLoading = false;
+        });
+    }, 220);
+  });
 
   const actions = $derived.by<PaletteAction[]>(() => {
     const list: PaletteAction[] = [
@@ -42,7 +78,39 @@
       { id: 'ext-lib', group: '이동', label: '서재 차분기관으로 귀환 (/)', icon: 'home', run: () => (window.location.href = '/') },
     ];
 
-    for (const folder of translationsStore.folders.slice(0, 80)) {
+    const curFolder = translationsStore.selectedFolder;
+    const curEp = translationsStore.currentEpisodeSummary;
+    if (curFolder) {
+      list.unshift({
+        id: 'cur-settings',
+        group: '현재 작품',
+        label: `'${curFolder}' 통합 설정 열기 (구분선·워처·EPUB·삽화)`,
+        icon: 'tune',
+        run: () => appStore.openBookSettings(curFolder, 'separators'),
+      });
+    }
+    if (curEp) {
+      list.unshift({
+        id: 'cur-handoff',
+        group: '현재 회차',
+        label: `모바일/태블릿 이어보기 Handoff (${curEp.title || curEp.url})`,
+        icon: 'send_to_mobile',
+        run: () => {
+          void apiPost('/api/remote/handoff', {
+            book_name: curFolder || translationsStore.currentEpisodeItems[0]?.folderName || '',
+            chapter_url: curEp.url,
+            chapter_title: curEp.title || curEp.url,
+            pid: translationsStore.currentEpisodeItems[0]?.pid || 'p1',
+            source: 'command_palette',
+            open_on_pc: false,
+          })
+            .then(() => toast.show('모바일/태블릿 이어보기 좌표를 전송했습니다.', 'success'))
+            .catch((err) => toast.show(`Handoff 실패: ${err instanceof Error ? err.message : String(err)}`, 'error'));
+        },
+      });
+    }
+
+    for (const folder of translationsStore.folders) {
       list.push({
         id: `book-${folder.name}`,
         group: folder.is_censored ? '검열 서재 소설' : '소설 바로가기',
@@ -64,12 +132,61 @@
     return list;
   });
 
-  const filtered = $derived.by(() => {
-    const q = query.trim().toLowerCase();
+  const filtered = $derived.by<PaletteAction[]>(() => {
+    const raw = query.trim();
+    const q = raw.toLowerCase();
     if (!q) return actions.slice(0, 14);
-    return actions.filter(
-      (a) => a.label.toLowerCase().includes(q) || a.group.toLowerCase().includes(q)
-    ).slice(0, 20);
+
+    if (q.startsWith('#')) {
+      const pidTerm = q.slice(1).trim();
+      return translationsStore.currentEpisodeItems
+        .filter((it) => !pidTerm || (it.pid || '').toLowerCase().includes(pidTerm) || (it.translated || '').toLowerCase().includes(pidTerm))
+        .slice(0, 20)
+        .map((it) => ({
+          id: `pid-${it.id}`,
+          group: '현재 회차 단락 점프',
+          label: `${it.pid}: ${(it.translated || it.original || '').slice(0, 56)}`,
+          icon: 'my_location',
+          run: () => {
+            router.navigate('translations');
+            translationsStore.pendingHighlightPid = it.pid;
+          },
+        }));
+    }
+
+    if (q.startsWith('> epub') || q.startsWith('> sep')) {
+      const isEpub = q.startsWith('> epub');
+      const bookFilter = q.replace(/^>\s*(epub|sep)\s*/, '').trim();
+      return translationsStore.folders
+        .filter((f) => !bookFilter || f.name.toLowerCase().includes(bookFilter))
+        .slice(0, 24)
+        .map((f) => ({
+          id: `cmd-${isEpub ? 'epub' : 'sep'}-${f.name}`,
+          group: isEpub ? 'EPUB 3.0 내보내기' : '구분선 설정 열기',
+          label: f.name,
+          hint: `${f.chapter_count}화`,
+          icon: isEpub ? 'menu_book' : 'content_cut',
+          run: () => appStore.openBookSettings(f.name, isEpub ? 'epub' : 'separators'),
+        }));
+    }
+
+    if (q.startsWith('?')) {
+      return (dictResult?.examples || []).slice(0, 10).map((ex) => ({
+        id: `dict-ex-${ex.id}`,
+        group: `코퍼스 용례 (${ex.folderName || '소설'})`,
+        label: ex.translated || ex.original,
+        hint: ex.pid || '',
+        icon: 'translate',
+        run: () => {
+          void navigator.clipboard.writeText(ex.translated || '');
+          toast.show('코퍼스 용례 번역을 클립보드에 복사했습니다.', 'success');
+        },
+      }));
+    }
+
+    return actions
+      .filter((a) => a.label.toLowerCase().includes(q) || a.group.toLowerCase().includes(q))
+      .slice(0, 40);
   });
 
   $effect(() => {
@@ -135,7 +252,7 @@
         bind:this={inputEl}
         type="search"
         class="cmd-input font-mono"
-        placeholder="명령어, 워크스페이스 또는 소설 이름 검색..."
+        placeholder="검색어 · #p12 단락점프 · ? 용어조회 · > epub / > sep..."
         bind:value={query}
         oninput={() => (activeIndex = 0)}
         onkeydown={onInputKey}
@@ -150,6 +267,51 @@
       </button>
     </div>
     <h1 id="cmd-palette-label" class="sr-only">커맨드 팔레트</h1>
+
+    {#if isDictMode}
+      <div class="dict-bar">
+        {#if !dictTerm}
+          <span class="font-mono dict-muted">? 뒤에 일본어/한국어 단어를 입력하면 No-AI 코퍼스 빈도와 사전 링크를 즉시 조회합니다.</span>
+        {:else if dictLoading}
+          <span class="font-mono dict-muted">코퍼스 &amp; 사전 조회 중...</span>
+        {:else if dictResult}
+          <div class="dict-summary font-mono">
+            <span><strong>"{dictResult.keyword}"</strong> · {dictResult.total_occurrences.toLocaleString()}회 ({dictResult.novel_count}작품)</span>
+            <span class="cyber-badge badge-purple">{dictResult.frequency_level}</span>
+          </div>
+          {#if dictResult.candidate_terms.length > 0}
+            <div class="dict-terms">
+              {#each dictResult.candidate_terms.slice(0, 6) as term}
+                <button
+                  type="button"
+                  class="btn btn-xs btn-cyber"
+                  onclick={() => {
+                    void navigator.clipboard.writeText(term);
+                    toast.show(`후보 역어 '${term}' 복사됨`, 'success');
+                  }}
+                >
+                  {term}
+                </button>
+              {/each}
+            </div>
+          {/if}
+          <div class="dict-links">
+            {#if dictResult.dictionary_links.naver}
+              <a href={dictResult.dictionary_links.naver} target="_blank" rel="noopener noreferrer" class="btn btn-xs">네이버 ↗</a>
+            {/if}
+            {#if dictResult.dictionary_links.weblio}
+              <a href={dictResult.dictionary_links.weblio} target="_blank" rel="noopener noreferrer" class="btn btn-xs">Weblio ↗</a>
+            {/if}
+            {#if dictResult.dictionary_links.jisho}
+              <a href={dictResult.dictionary_links.jisho} target="_blank" rel="noopener noreferrer" class="btn btn-xs">Jisho ↗</a>
+            {/if}
+            {#if dictResult.dictionary_links.goo}
+              <a href={dictResult.dictionary_links.goo} target="_blank" rel="noopener noreferrer" class="btn btn-xs">goo ↗</a>
+            {/if}
+          </div>
+        {/if}
+      </div>
+    {/if}
 
     <ul class="cmd-results" role="listbox">
       {#if filtered.length === 0}
@@ -258,6 +420,35 @@
   .cmd-row-group {
     font-size: 11px;
     color: var(--text-muted);
+  }
+
+  .dict-bar {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--surface-tile);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .dict-muted {
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .dict-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12.5px;
+  }
+
+  .dict-terms,
+  .dict-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
   }
 
   .cmd-empty {

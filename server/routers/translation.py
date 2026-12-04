@@ -12,10 +12,10 @@ import threading
 import time
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 import requests
-from sqlalchemy import text
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from server.database import get_db
@@ -177,6 +177,10 @@ class RestoreExcludedRequest(BaseModel):
     url: str
     originals: Optional[List[str]] = None
     items: Optional[List[RestoreExcludedItem]] = None
+
+
+class RestoreExcludedByIdsRequest(BaseModel):
+    ids: List[int]
 
 
 class FindReplaceRequest(BaseModel):
@@ -917,6 +921,230 @@ def get_excluded_details(url: str, db: Session = Depends(get_db)):
         })
 
     return {"url": url, "excluded_items": items}
+
+
+@router.get(
+    "/translations/excluded_list",
+    tags=["Translation"],
+    summary="전체 영구 제외 문장 목록 조회",
+    description="ExcludedSentence 테이블의 제외 문장들을 작품·회차·휴지통 백업 정보와 결합해 전역 조회합니다."
+)
+def get_all_excluded_sentences(
+    search: Optional[str] = Query(None, description="원문/번역문/소설/회차/URL 검색어"),
+    folder: Optional[str] = Query(None, description="특정 소설 폴더 필터"),
+    limit: int = Query(200, ge=1, le=1000, description="최대 반환 건수"),
+    offset: int = Query(0, ge=0, description="오프셋"),
+    db: Session = Depends(get_db),
+):
+    excluded_rows = db.query(ExcludedSentence).order_by(ExcludedSentence.id.desc()).all()
+    if not excluded_rows:
+        return {"total": 0, "items": []}
+
+    unique_urls = list({r.url for r in excluded_rows if r.url})
+    trash_map = {}
+    url_folder_map = {}
+    url_title_map = {}
+
+    chunk_size = 900
+    for i in range(0, len(unique_urls), chunk_size):
+        chunk = unique_urls[i:i + chunk_size]
+        trash_rows = (
+            db.query(TranslationTrash)
+            .filter(TranslationTrash.url.in_(chunk))
+            .order_by(TranslationTrash.deleted_at.desc(), TranslationTrash.id.desc())
+            .all()
+        )
+        for tr in trash_rows:
+            k = (tr.url, tr.original)
+            if k not in trash_map:
+                trash_map[k] = tr
+            if tr.url and tr.folderName and tr.folderName not in ("Unknown", "미분류") and tr.url not in url_folder_map:
+                url_folder_map[tr.url] = tr.folderName
+            if tr.url and tr.title and tr.url not in url_title_map:
+                url_title_map[tr.url] = tr.title
+
+        trans_meta_rows = (
+            db.query(
+                Translation.url,
+                func.max(Translation.folderName).label("folderName"),
+                func.max(Translation.title).label("title"),
+            )
+            .filter(Translation.url.in_(chunk))
+            .group_by(Translation.url)
+            .all()
+        )
+        for u, fn, ttl in trans_meta_rows:
+            if u not in url_folder_map and fn and fn not in ("Unknown", "미분류"):
+                url_folder_map[u] = fn
+            if u not in url_title_map and ttl:
+                url_title_map[u] = ttl
+
+    clean_folder = (folder or "").strip()
+    clean_search = (search or "").strip().lower()
+
+    filtered = []
+    for r in excluded_rows:
+        tr = trash_map.get((r.url, r.original))
+        resolved_folder = (
+            tr.folderName if tr and tr.folderName and tr.folderName not in ("Unknown", "미분류")
+            else url_folder_map.get(r.url)
+        )
+        resolved_title = (tr.title if tr and tr.title else url_title_map.get(r.url))
+
+        if clean_folder:
+            if clean_folder == "미분류":
+                if resolved_folder:
+                    continue
+            elif resolved_folder != clean_folder:
+                continue
+
+        if clean_search:
+            haystack = "\n".join([
+                r.original or "",
+                (tr.translated if tr and tr.translated else ""),
+                resolved_folder or "",
+                resolved_title or "",
+                r.url or "",
+            ]).lower()
+            if clean_search not in haystack:
+                continue
+
+        filtered.append({
+            "id": r.id,
+            "url": r.url,
+            "original": r.original,
+            "pid": tr.pid if tr else None,
+            "translated": tr.translated if tr else None,
+            "folderName": resolved_folder,
+            "title": resolved_title,
+            "deleted_at": tr.deleted_at if tr else None,
+            "reason_category": tr.reason_category if tr else "excluded",
+            "cleanup_batch_id": tr.cleanup_batch_id if tr else None,
+            "has_trash_backup": bool(tr),
+        })
+
+    return {
+        "total": len(filtered),
+        "items": filtered[offset:offset + limit],
+    }
+
+
+@router.post(
+    "/translations/excluded/restore_by_ids",
+    tags=["Translation"],
+    summary="선택한 영구 제외 문장 ID 기반 복원",
+    description="ExcludedSentence ID 목록을 기반으로 제외를 해제하고, 휴지통 백업이 존재하면 원래 번역 테이블로 복원합니다."
+)
+def restore_excluded_by_ids(req: RestoreExcludedByIdsRequest, db: Session = Depends(get_db)):
+    if not req.ids:
+        return {
+            "success": True,
+            "removed_excluded_count": 0,
+            "restored_translation_count": 0,
+            "message": "복원할 항목이 선택되지 않았습니다.",
+        }
+
+    excluded_rows = db.query(ExcludedSentence).filter(ExcludedSentence.id.in_(req.ids)).all()
+    if not excluded_rows:
+        return {
+            "success": True,
+            "removed_excluded_count": 0,
+            "restored_translation_count": 0,
+            "message": "일치하는 영구 제외 항목을 찾을 수 없습니다.",
+        }
+
+    target_pairs = {(r.url, r.original) for r in excluded_rows}
+    target_urls = list({r.url for r in excluded_rows if r.url})
+    now = int(time.time())
+
+    url_to_folder = {}
+    trash_rows = []
+    if target_urls:
+        valid_folders = db.query(Translation.url, Translation.folderName).filter(
+            Translation.url.in_(target_urls),
+            Translation.folderName.isnot(None),
+            Translation.folderName != "",
+            Translation.folderName != "Unknown",
+            Translation.folderName != "미분류",
+        ).all()
+        for u, fn in valid_folders:
+            if u not in url_to_folder and fn and fn.strip():
+                url_to_folder[u] = fn.strip()
+
+        trash_rows = (
+            db.query(TranslationTrash)
+            .filter(TranslationTrash.url.in_(target_urls))
+            .order_by(TranslationTrash.deleted_at.desc(), TranslationTrash.id.desc())
+            .all()
+        )
+
+    restored_translation_count = 0
+    restored_pair_keys = set()
+    for tr in trash_rows:
+        pair_key = (tr.url, tr.original)
+        if pair_key not in target_pairs:
+            continue
+        if pair_key in restored_pair_keys:
+            db.delete(tr)
+            continue
+
+        inherited_folder = url_to_folder.get(tr.url) if tr.url else None
+        target_folder = (
+            tr.folderName.strip()
+            if (tr.folderName and tr.folderName.strip() and tr.folderName.strip() not in ("Unknown", "미분류"))
+            else inherited_folder
+        )
+
+        existing = db.query(Translation).filter(
+            Translation.url == tr.url,
+            Translation.pid == tr.pid,
+            Translation.original == tr.original,
+        ).first()
+
+        if existing:
+            existing.translated = tr.translated
+            if not existing.timestamp:
+                existing.timestamp = tr.timestamp or now
+            existing.updated_at = now
+            if target_folder:
+                existing.folderName = target_folder
+            if tr.title and not existing.title:
+                existing.title = tr.title
+            if tr.toc_sort_order is not None and existing.toc_sort_order is None:
+                existing.toc_sort_order = tr.toc_sort_order
+        else:
+            db.add(Translation(
+                url=tr.url,
+                pid=tr.pid,
+                original=tr.original,
+                translated=tr.translated,
+                timestamp=tr.timestamp or now,
+                updated_at=now,
+                folderName=target_folder,
+                title=tr.title,
+                toc_sort_order=tr.toc_sort_order,
+            ))
+
+        restored_pair_keys.add(pair_key)
+        restored_translation_count += 1
+        db.delete(tr)
+
+    removed_excluded_count = 0
+    for r in excluded_rows:
+        db.delete(r)
+        removed_excluded_count += 1
+
+    db.commit()
+    if restored_translation_count > 0:
+        from server.quota import invalidate_quota_cache
+        invalidate_quota_cache()
+
+    return {
+        "success": True,
+        "removed_excluded_count": removed_excluded_count,
+        "restored_translation_count": restored_translation_count,
+        "message": f"제외 해제 {removed_excluded_count}건 (번역문 복원 {restored_translation_count}건) 완료되었습니다.",
+    }
 
 
 @router.post(

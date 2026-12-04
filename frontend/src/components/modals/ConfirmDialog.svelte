@@ -16,14 +16,23 @@
 
   function handleClose(returnValue: string) {
     if (confirmStore.current) {
-      confirmStore.finish(returnValue === 'confirm');
+      confirmStore.finish(returnValue);
     }
+  }
+
+  function choiceClass(variant?: 'primary' | 'amber' | 'danger' | 'cyber'): string {
+    if (variant === 'danger') return 'btn-danger';
+    if (variant === 'amber') return 'btn-amber';
+    if (variant === 'cyber') return 'btn-cyber';
+    return 'btn-primary';
   }
 </script>
 
 <dialog
   bind:this={dialogEl}
   class="cyber-dialog dialog-sm"
+  class:dialog-choices={confirmStore.current?.mode === 'choose'}
+  closedby="any"
   aria-labelledby="confirm-dialog-title"
   use:cyberDialog={{ lightDismiss: true, onClose: handleClose }}
 >
@@ -40,20 +49,36 @@
       <button type="submit" value="cancel" class="btn touch-target" autofocus>
         {confirmStore.current.cancelText}
       </button>
-      <button
-        type="submit"
-        value="confirm"
-        class="btn touch-target"
-        class:btn-danger={confirmStore.current.danger}
-        class:btn-primary={!confirmStore.current.danger}
-      >
-        {confirmStore.current.confirmText}
-      </button>
+      {#if confirmStore.current.mode === 'choose'}
+        {#each confirmStore.current.choices as ch (ch.value)}
+          <button
+            type="submit"
+            value={ch.value}
+            class={`btn touch-target ${choiceClass(ch.variant)}`}
+          >
+            {ch.label}
+          </button>
+        {/each}
+      {:else}
+        <button
+          type="submit"
+          value="confirm"
+          class="btn touch-target"
+          class:btn-danger={confirmStore.current.danger}
+          class:btn-primary={!confirmStore.current.danger}
+        >
+          {confirmStore.current.confirmText}
+        </button>
+      {/if}
     </form>
   {/if}
 </dialog>
 
 <style>
+  dialog.dialog-choices {
+    width: min(94vw, 560px);
+  }
+
   .confirm-head {
     display: flex;
     align-items: center;
@@ -85,6 +110,7 @@
   .confirm-actions {
     display: flex;
     justify-content: flex-end;
+    flex-wrap: wrap;
     gap: 8px;
     padding: 12px 20px 16px;
     border-top: 1px solid var(--border-subtle);

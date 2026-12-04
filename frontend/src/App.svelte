@@ -10,6 +10,7 @@
   import CommandPalette from './components/modals/CommandPalette.svelte';
   import FindReplaceModal from './components/modals/FindReplaceModal.svelte';
   import AppReleaseModal from './components/modals/AppReleaseModal.svelte';
+  import BookSettingsDrawer from './components/modals/BookSettingsDrawer.svelte';
   import ConfirmDialog from './components/modals/ConfirmDialog.svelte';
 
   import TranslationsView from './views/TranslationsView.svelte';
@@ -19,10 +20,28 @@
   import HighlightsView from './views/HighlightsView.svelte';
 
   onMount(() => {
-    void appStore.refreshTelemetry();
-    if (Object.keys(translationsStore.treeFolders).length === 0) {
-      void translationsStore.loadTreeSummary();
+    const dl = router.consumeInitialDeeplink();
+    if (dl.openStats === 'decisions') {
+      appStore.analyticsInitialSource = 'decisions';
+      router.navigate('analytics');
+    } else if (dl.openStats) {
+      router.navigate('analytics');
+    } else if (dl.restoreTab) {
+      appStore.restoreInitialTab = dl.restoreTab;
+      router.navigate('restore');
     }
+
+    void appStore.refreshTelemetry();
+    const treeReady =
+      Object.keys(translationsStore.treeFolders).length === 0
+        ? translationsStore.loadTreeSummary()
+        : Promise.resolve();
+
+    if (dl.folder || dl.search) {
+      router.navigate('translations');
+      void treeReady.then(() => translationsStore.applyDeeplink(dl.folder, dl.search));
+    }
+
     const stopSse = appStore.startSse();
     return () => {
       stopSse?.();
@@ -57,6 +76,7 @@
 <CommandPalette />
 <FindReplaceModal />
 <AppReleaseModal />
+<BookSettingsDrawer />
 <ConfirmDialog />
 <ToastHost />
 

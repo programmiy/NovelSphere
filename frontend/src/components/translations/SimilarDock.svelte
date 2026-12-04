@@ -16,6 +16,15 @@
     void navigator.clipboard.writeText(text || '');
     toast.show('추천 번역문이 클립보드에 복사되었습니다.', 'success');
   }
+
+  function applyToActiveEdit(text: string) {
+    const ok = translationsStore.applySimilarToActiveEdit(text || '');
+    if (ok) {
+      toast.show('열려 있는 편집창에 추천 번역을 적용했습니다.', 'success');
+    } else {
+      toast.show('먼저 단락 편집창을 여세요.', 'warning');
+    }
+  }
 </script>
 
 {#if dock.open}
@@ -96,6 +105,11 @@
               <div class="sim-ori font-jp">{@html highlight(ex.original, dock.keyword)}</div>
               <div class="sim-tra">{@html highlight(ex.translated, dock.keyword)}</div>
               <div class="sim-actions">
+                {#if translationsStore.activeEditItemId !== null}
+                  <button type="button" class="btn btn-xs btn-emerald" onclick={() => applyToActiveEdit(ex.translated)}>
+                    ✨ 편집창 적용
+                  </button>
+                {/if}
                 <button type="button" class="btn btn-xs btn-cyber" onclick={() => copyTranslation(ex.translated)}>
                   📋 복사
                 </button>

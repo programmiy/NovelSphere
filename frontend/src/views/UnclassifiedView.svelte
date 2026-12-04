@@ -11,7 +11,7 @@
     type UnclassifiedFilterPreset,
   } from '../lib/unclassifiedUtils';
   import { formatCompactChars, getDensityMeta } from '../lib/formatMetrics';
-  import type { ParagraphRowHandlers } from '../lib/paragraphHandlers';
+  import type { ParagraphRowHandlers, RetranslateEngine } from '../lib/paragraphHandlers';
   import { confirmStore } from '../lib/confirm.svelte';
   import { toast } from '../lib/toast.svelte';
   import { cyberSound } from '../lib/fx/sound';
@@ -35,7 +35,7 @@
     isSelected: (id) => unclassifiedStore.selectedIds.has(id),
     onToggleSelect: (id) => unclassifiedStore.toggleSelectId(id),
     onSave: (item, nextText) => unclassifiedStore.saveParagraph(item, nextText),
-    onRetranslate: (item) => unclassifiedStore.retranslateParagraph(item),
+    onRetranslate: (item, engine = 'gemini') => unclassifiedStore.retranslateParagraph(item, engine),
     onDelete: (ids) => unclassifiedStore.deleteParagraphs(ids),
     onExclude: (ids) => unclassifiedStore.excludeParagraphs(ids),
     showAbnormalActions: false,
@@ -206,15 +206,16 @@
     bulkWorking = false;
   }
 
-  async function handleBulkRetranslate() {
+  async function handleBulkRetranslate(engine: RetranslateEngine = 'gemini') {
+    const label = engine === 'hdtrans' ? 'hdTrans (0-RPD)' : '고성능 AI 모델';
     const ok = await confirmStore.ask({
-      title: '일괄 AI 재번역',
-      message: `선택한 ${selectedCount}개의 단락을 고성능 모델로 일괄 재번역하시겠습니까?`,
+      title: `일괄 ${label} 재번역`,
+      message: `선택한 ${selectedCount}개의 단락을 ${label}로 일괄 재번역하시겠습니까?`,
       confirmText: '재번역 시작',
     });
     if (!ok) return;
     bulkWorking = true;
-    await unclassifiedStore.bulkRetranslateSelected();
+    await unclassifiedStore.bulkRetranslateSelected(engine);
     bulkWorking = false;
   }
 
@@ -753,9 +754,18 @@
             type="button"
             class="btn btn-xs btn-amber"
             disabled={bulkWorking}
-            onclick={() => void handleBulkRetranslate()}
+            onclick={() => void handleBulkRetranslate('gemini')}
           >
             {bulkWorking ? '⏳ 진행 중...' : '🔄 일괄 재번역'}
+          </button>
+          <button
+            type="button"
+            class="btn btn-xs btn-cyber"
+            disabled={bulkWorking}
+            onclick={() => void handleBulkRetranslate('hdtrans')}
+            title="AI 쿼터를 소모하지 않는 hdTrans 일괄 재번역"
+          >
+            ⚡ hdTrans 일괄
           </button>
           <button type="button" class="btn btn-xs" onclick={handleBulkCopyOriginals}>
             📋 원문 복사

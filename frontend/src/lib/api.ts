@@ -1,8 +1,28 @@
+export interface BookActivityMeta {
+  folderName?: string;
+  last_read_timestamp?: number | null;
+  last_read_pid?: string | null;
+  last_read_chapter_title?: string | null;
+  is_completed?: number;
+  is_visible?: number;
+  is_bookmarked?: number;
+  notes?: string | null;
+  summary?: string | null;
+  summary_source_url?: string | null;
+  watch_updates?: number;
+  auto_enqueue?: number;
+  overview_url?: string | null;
+  last_checked_at?: number | null;
+  remote_episode_count?: number | null;
+  new_episodes_count?: number;
+  [key: string]: unknown;
+}
+
 export interface FolderInfo {
   name: string;
   pinned: boolean;
   tags: Array<{ id: number; name: string }>;
-  activity: Record<string, unknown> | null;
+  activity: BookActivityMeta | null;
   chapter_count: number;
   is_visible: number;
   is_reviewed: boolean;
@@ -245,7 +265,10 @@ export interface DailyTrendItem {
   kr_chars: number;
   jp_chars?: number;
   episodes: number;
+  avg_chars_per_ep?: number;
   api_calls?: number | null;
+  api_ok_calls?: number | null;
+  api_error_calls?: number | null;
   cum_count: number;
   cum_chars: number;
   cum_episodes: number;
@@ -314,6 +337,10 @@ export interface AnalyticsResponse {
     whitelist_count: number;
     trash_total_count: number;
     pending_folder_count: number;
+    cleansing_glossary_match_pct?: number;
+    special_char_optimization_pct?: number;
+    ruby_tag_cleansing_pct?: number;
+    consistency_score?: number;
   };
   novels: Array<{
     rank: number;
@@ -370,6 +397,87 @@ export interface DecisionsAnalyticsResponse {
   daily_history: Array<Record<string, any>>;
   hourly_distribution: { hours: Array<Record<string, any>>; peak_hour: number | null; peak_hour_calls: number };
   dow_distribution: { days: Array<Record<string, any>>; peak_dow_label: string; weekday_pct: number; weekend_pct: number };
+}
+
+export interface ExcludedListItem {
+  id: number;
+  url: string;
+  original: string;
+  pid: string | null;
+  translated: string | null;
+  folderName: string | null;
+  title: string | null;
+  deleted_at: number | null;
+  reason_category: string;
+  cleanup_batch_id: string | null;
+  has_trash_backup: boolean;
+}
+
+export interface ExcludedListResponse {
+  total: number;
+  items: ExcludedListItem[];
+}
+
+export interface SeparatorSettingResponse {
+  novel_title: string;
+  is_custom: boolean;
+  use_defaults: boolean;
+  custom_separators: string[];
+  effective_separators: string[];
+  global_defaults: string[];
+  presets: string[];
+  updated_at: number | null;
+}
+
+export interface SeparatorSaveResponse {
+  message: string;
+  novel_title: string;
+  custom_separators: string[];
+  use_defaults: boolean;
+  effective_separators: string[];
+  retro_excluded_count: number;
+  retro_episodes_affected: number;
+  retro_batch_id: string | null;
+  updated_at: number;
+}
+
+export interface SeparatorRetroBatch {
+  batch_id: string;
+  folderName: string;
+  episode_count: number;
+  paragraph_count: number;
+  deleted_at: number;
+  sample_original: string;
+  sample_title: string;
+}
+
+export interface IllustrationItem {
+  id: number;
+  book_name: string;
+  chapter_url: string;
+  chapter_title: string;
+  after_pid: string;
+  sort_order: number;
+  caption: string | null;
+  image_url: string;
+  width?: number | null;
+  height?: number | null;
+  created_at?: number | null;
+}
+
+export interface DictionaryLookupResponse {
+  keyword: string;
+  total_occurrences: number;
+  novel_count: number;
+  frequency_level: string;
+  dictionary_links: {
+    naver?: string;
+    weblio?: string;
+    jisho?: string;
+    goo?: string;
+  };
+  candidate_terms: string[];
+  examples: SimilarExample[];
 }
 
 async function handleResponse<T>(res: Response): Promise<T> {

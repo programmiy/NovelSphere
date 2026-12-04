@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { translationsStore, normalizeUrlKey } from '../../stores/translations.svelte';
+  import { appStore } from '../../stores/app.svelte';
   import { confirmStore } from '../../lib/confirm.svelte';
   import { cyberSound } from '../../lib/fx/sound';
 
@@ -9,12 +11,53 @@
   let editingFolder = $state<string | null>(null);
   let renameValue = $state('');
   let deletingFolder = $state<string | null>(null);
+  let treeEl = $state<HTMLElement | null>(null);
+  let pulsedFolder = $state<string | null>(null);
+  let pulseTimer: ReturnType<typeof setTimeout> | null = null;
+
+  $effect(() => {
+    searchInput = translationsStore.searchQuery;
+  });
+
+  $effect(() => {
+    const seq = translationsStore.lastJumpedSeq;
+    const target = translationsStore.lastJumpedFolder;
+    if (!seq || !target || !treeEl) return;
+    void tick().then(() => {
+      if (!treeEl) return;
+      const rows = treeEl.querySelectorAll<HTMLElement>('[data-folder-name]');
+      for (const row of rows) {
+        if (row.dataset.folderName === target) {
+          row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          break;
+        }
+      }
+      pulsedFolder = target;
+      if (pulseTimer) clearTimeout(pulseTimer);
+      pulseTimer = setTimeout(() => {
+        if (pulsedFolder === target) pulsedFolder = null;
+      }, 1500);
+    });
+  });
 
   function handleSearchKey(e: KeyboardEvent) {
     if (e.isComposing) return;
     if (e.key === 'Enter') {
       e.preventDefault();
-      void translationsStore.runSearch(searchInput);
+      const trimmed = searchInput.trim();
+      if (!trimmed) {
+        translationsStore.clearSearch();
+        return;
+      }
+      if (trimmed !== translationsStore.activeSearchQuery) {
+        void translationsStore.runSearch(trimmed).then(() => {
+          if (translationsStore.activeSearchQuery) {
+            translationsStore.jumpToMatchingNovel(e.shiftKey ? 'prev' : 'first');
+          }
+        });
+      } else {
+        translationsStore.jumpToMatchingNovel(e.shiftKey ? 'prev' : 'next');
+      }
     } else if (e.key === 'Escape') {
       e.preventDefault();
       searchInput = '';
@@ -61,19 +104,39 @@
     const realItemCount = realEps.reduce((acc, ep) => acc + (ep.item_count || 0), 0);
     const isEmpty = realEpCount === 0 && realItemCount === 0;
 
-    const ok = await confirmStore.ask({
-      title: isEmpty ? '빈 폴더 삭제' : '폴더 및 내부 번역 전체 삭제',
-      message: isEmpty
-        ? `'${folderName}' 빈 폴더를 삭제하시겠습니까?\n(서재·고정·태그 등 폴더 메타데이터가 함께 정리됩니다.)`
-        : `'${folderName}' 폴더에는 ${realEpCount.toLocaleString()}개 회차(${realItemCount.toLocaleString()}개 단락)가 남아 있습니다.\n폴더와 내부 번역 데이터를 모두 영구 삭제하시겠습니까?\n(번역을 보존하려면 먼저 다른 폴더로 이동해 비운 뒤 삭제하세요.)`,
-      confirmText: isEmpty ? '폴더 삭제' : '폴더 및 번역 삭제',
+    if (isEmpty) {
+      const ok = await confirmStore.ask({
+        title: '빈 폴더 삭제',
+        message: `'${folderName}' 빈 폴더를 삭제하시겠습니까?\n(서재·고정·태그 등 폴더 메타데이터가 함께 정리됩니다.)`,
+        confirmText: '폴더 삭제',
+        danger: true,
+      });
+      if (!ok) return;
+
+      deletingFolder = folderName;
+      try {
+        await translationsStore.deleteFolder(folderName, 'empty_only');
+      } finally {
+        deletingFolder = null;
+      }
+      return;
+    }
+
+    const choice = await confirmStore.choose({
+      title: '폴더 삭제 방식 선택',
+      message: `'${folderName}' 폴더에는 ${realEpCount.toLocaleString()}개 회차(${realItemCount.toLocaleString()}개 단락)가 남아 있습니다.\n처리 방식을 선택하세요.`,
+      cancelText: '취소',
       danger: true,
+      choices: [
+        { value: 'unclassify', label: '폴더만 삭제 (미분류로 이동)', variant: 'amber' },
+        { value: 'delete_all', label: '폴더 + 번역 영구 삭제', variant: 'danger' },
+      ],
     });
-    if (!ok) return;
+    if (choice !== 'unclassify' && choice !== 'delete_all') return;
 
     deletingFolder = folderName;
     try {
-      await translationsStore.deleteFolder(folderName, isEmpty ? 'empty_only' : 'delete_all');
+      await translationsStore.deleteFolder(folderName, choice);
     } finally {
       deletingFolder = null;
     }
@@ -154,22 +217,52 @@
     </div>
 
     {#if translationsStore.activeSearchQuery}
+      {@const summary = translationsStore.searchMatchSummary}
+      {@const totalBooks = summary.normalBooks + summary.censoredBooks}
+      {@const totalParas = summary.normalParas + summary.censoredParas}
       <div class="search-status-bar">
-        <span class="font-mono">"{translationsStore.activeSearchQuery}" · {translationsStore.visibleFolderEntries.length}개 작품</span>
-        <button
-          type="button"
-          class="btn btn-xs btn-ghost"
-          onclick={() => {
-            searchInput = '';
-            translationsStore.clearSearch();
-          }}
-        >
-          초기화
-        </button>
+        <div class="search-summary-info font-mono">
+          <span class="search-q-tag">"{translationsStore.activeSearchQuery}"</span>
+          <span>{totalBooks}작품 · {totalParas.toLocaleString()}단락</span>
+          {#if totalBooks > 0 && translationsStore.currentMatchFolderIndex >= 0}
+            <span class="match-pos">({translationsStore.currentMatchFolderIndex + 1}/{totalBooks})</span>
+          {/if}
+        </div>
+        <div class="search-jump-actions">
+          {#if totalBooks > 0}
+            <button
+              type="button"
+              class="btn btn-xs btn-ghost"
+              onclick={() => translationsStore.jumpToMatchingNovel('prev')}
+              title="이전 일치 작품 (Shift+Enter)"
+            >
+              ◀
+            </button>
+            <button
+              type="button"
+              class="btn btn-xs btn-ghost"
+              onclick={() => translationsStore.jumpToMatchingNovel('next')}
+              title="다음 일치 작품 (Enter)"
+            >
+              ▶
+            </button>
+          {/if}
+          <button
+            type="button"
+            class="btn btn-xs btn-ghost"
+            onclick={() => {
+              searchInput = '';
+              translationsStore.clearSearch();
+            }}
+          >
+            초기화
+          </button>
+        </div>
       </div>
     {/if}
 
     {#if translationsStore.viewMode === 'all'}
+      {@const sSummary = translationsStore.searchMatchSummary}
       <div class="library-split-row">
         <button
           type="button"
@@ -181,6 +274,9 @@
           }}
         >
           <span>일반 서재</span>
+          {#if translationsStore.activeSearchQuery && sSummary.normalBooks > 0}
+            <span class="cyber-badge badge-cyan">{sSummary.normalBooks}권</span>
+          {/if}
         </button>
         <button
           type="button"
@@ -192,7 +288,13 @@
           }}
         >
           <span>🛡️ 검열 서재</span>
-          <span class="cyber-badge badge-purple">{translationsStore.censoredCounts.books}</span>
+          {#if translationsStore.activeSearchQuery}
+            {#if sSummary.censoredBooks > 0}
+              <span class="cyber-badge badge-purple">{sSummary.censoredBooks}권</span>
+            {/if}
+          {:else}
+            <span class="cyber-badge badge-purple">{translationsStore.censoredCounts.books}</span>
+          {/if}
         </button>
       </div>
 
@@ -220,7 +322,7 @@
     {/if}
   </div>
 
-  <div class="explorer-tree">
+  <div class="explorer-tree" bind:this={treeEl}>
     {#if translationsStore.isLoadingTree || translationsStore.isLoadingMode}
       <div class="tree-empty font-mono">데이터 스캔 중...</div>
     {:else if translationsStore.visibleFolderEntries.length === 0}
@@ -229,10 +331,11 @@
       {#each translationsStore.visibleFolderEntries as folder (folder.name)}
         {@const isExpanded = translationsStore.expandedFolders.has(folder.name)}
         {@const isFolderSelected = translationsStore.selectedFolder === folder.name}
-        <div class="folder-block">
+        <div class="folder-block" data-folder-name={folder.name}>
           <div
             class="folder-header touch-target"
             class:is-selected={isFolderSelected}
+            class:is-match-pulsed={pulsedFolder === folder.name}
             role="button"
             tabindex="0"
             onclick={() => {
@@ -272,11 +375,45 @@
               />
             {:else}
               <span class="folder-name" title={folder.name}>{folder.name}</span>
-              <span class="folder-count font-mono">
-                {translationsStore.viewMode === 'all' ? `${folder.episodes.length}화` : `${folder.totalItems}건`}
-              </span>
-              {#if translationsStore.viewMode === 'all'}
-                <div class="folder-actions">
+              {#if translationsStore.activeSearchQuery && folder.totalItems > 0}
+                <span class="novel-match-lamp" title={`검색 일치 ${folder.totalItems}단락 (${folder.episodes.length}화)`}>
+                  <span class="match-pulse-dot"></span>
+                  일치 {folder.totalItems}단락 ({folder.episodes.length}화)
+                </span>
+              {:else}
+                <span class="folder-count font-mono">
+                  {translationsStore.viewMode === 'all' ? `${folder.episodes.length}화` : `${folder.totalItems}건`}
+                </span>
+              {/if}
+              <div class="folder-actions">
+                <button
+                  type="button"
+                  class="folder-icon-btn select-all-btn"
+                  title="작품 전체 단락 선택"
+                  aria-label={`${folder.name} 전체 단락 선택`}
+                  disabled={translationsStore.loadingSelectFolder === folder.name}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    void translationsStore.selectFolderAll(folder.name);
+                  }}
+                >
+                  <span class="material-icons" style="font-size:14px">
+                    {translationsStore.loadingSelectFolder === folder.name ? 'sync' : 'done_all'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="folder-icon-btn settings-btn"
+                  title="작품 통합 설정 (구분자·워처·EPUB·삽화)"
+                  aria-label={`${folder.name} 작품 통합 설정`}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    appStore.openBookSettings(folder.name);
+                  }}
+                >
+                  <span class="material-icons" style="font-size:14px">tune</span>
+                </button>
+                {#if translationsStore.viewMode === 'all'}
                   <button
                     type="button"
                     class="folder-icon-btn rename-btn"
@@ -296,8 +433,8 @@
                   >
                     <span class="material-icons" style="font-size:14px">delete_outline</span>
                   </button>
-                </div>
-              {/if}
+                {/if}
+              </div>
             {/if}
           </div>
 
@@ -320,7 +457,9 @@
                   >
                     <span class="ep-dot" class:is-applied={isApplied} title={isApplied ? '적용됨' : '미적용'}></span>
                     <span class="ep-title">{ep.title || ep.url}</span>
-                    <span class="ep-cnt font-mono">{ep.item_count}</span>
+                    <span class="ep-cnt font-mono" class:is-search-hit={Boolean(translationsStore.activeSearchQuery)}>
+                      {translationsStore.activeSearchQuery ? `${ep.item_count}건` : ep.item_count}
+                    </span>
                   </button>
                 </li>
               {/each}
@@ -633,6 +772,64 @@
     font-size: 11px;
     color: var(--text-muted);
     flex-shrink: 0;
+  }
+
+  .ep-cnt.is-search-hit {
+    color: var(--accent-cyan);
+    font-weight: 700;
+  }
+
+  .search-summary-info {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .search-q-tag {
+    color: var(--accent-cyan);
+    font-weight: 700;
+    max-width: 90px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .match-pos {
+    color: var(--accent-amber);
+  }
+
+  .search-jump-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+
+  .folder-header.is-match-pulsed {
+    border-color: var(--accent-cyan);
+    box-shadow: 0 0 14px rgba(34, 211, 238, 0.35);
+    animation: matchPulseGlow 1.3s ease;
+  }
+
+  @keyframes matchPulseGlow {
+    0% {
+      background: rgba(34, 211, 238, 0.25);
+    }
+    100% {
+      background: var(--tint-cyan);
+    }
+  }
+
+  .select-all-btn:hover {
+    color: var(--accent-emerald);
+  }
+
+  .settings-btn:hover {
+    color: var(--accent-amber);
   }
 
   @media (max-width: 1024px) {

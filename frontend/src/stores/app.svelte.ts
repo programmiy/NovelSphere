@@ -17,16 +17,27 @@ class AppStore {
   restoreNotifCount = $state(0);
   trashCount = $state(0);
   whitelistCount = $state(0);
+  excludedCount = $state(0);
+  retroBatchCount = $state(0);
 
   autoStart = $state(false);
   railCollapsed = $state(false);
   sseConnected = $state(false);
+  sseEventSeq = $state(0);
 
-  // Global dialog states
+  // Global dialog & drawer states
   commandPaletteOpen = $state(false);
   findReplaceOpen = $state(false);
   findReplacePresetScope = $state<string | null>(null);
+  findReplacePresetFind = $state('');
   appReleaseOpen = $state(false);
+  bookSettingsFolder = $state<string | null>(null);
+  bookSettingsInitialTab = $state<'separators' | 'watcher' | 'epub' | 'illustrations'>('separators');
+
+  // Cross-view handoff/deeplink states
+  analyticsInitialSource = $state<'translation' | 'decisions' | null>(null);
+  analyticsInitialFolder = $state<string | null>(null);
+  restoreInitialTab = $state<'notifications' | 'trash' | 'whitelist' | 'excluded' | null>(null);
 
   private sse: EventSource | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -54,9 +65,19 @@ class AppStore {
     }
   }
 
-  openFindReplace(presetScope: string | null = null) {
+  openFindReplace(presetScope: string | null = null, presetFind = '') {
     this.findReplacePresetScope = presetScope;
+    this.findReplacePresetFind = presetFind;
     this.findReplaceOpen = true;
+  }
+
+  openBookSettings(
+    folderName: string,
+    tab: 'separators' | 'watcher' | 'epub' | 'illustrations' = 'separators'
+  ) {
+    if (!folderName) return;
+    this.bookSettingsInitialTab = tab;
+    this.bookSettingsFolder = folderName;
   }
 
   async refreshTelemetry() {
@@ -69,6 +90,8 @@ class AppStore {
       apiGet<{ trash?: unknown[] }>(`/translations/trash?t=${ts}`),
       apiGet<{ whitelist?: unknown[] }>(`/translations/abnormal_whitelist?t=${ts}`),
       apiGet<{ autostart?: boolean }>(`/api/settings/autostart?t=${ts}`),
+      apiGet<{ total?: number }>(`/translations/excluded_list?limit=1&t=${ts}`),
+      apiGet<{ batches?: unknown[] }>(`/api/separators/retro_batches?t=${ts}`),
     ]);
 
     if (results[0].status === 'fulfilled') this.summary = results[0].value;
@@ -87,6 +110,12 @@ class AppStore {
     }
     if (results[6].status === 'fulfilled') {
       this.autoStart = Boolean(results[6].value.autostart);
+    }
+    if (results[7].status === 'fulfilled') {
+      this.excludedCount = Number(results[7].value.total || 0);
+    }
+    if (results[8].status === 'fulfilled') {
+      this.retroBatchCount = (results[8].value.batches || []).length;
     }
   }
 
@@ -144,6 +173,7 @@ class AppStore {
         };
 
         const handlePayload = () => {
+          this.sseEventSeq += 1;
           if (this.summaryDebounceTimer) clearTimeout(this.summaryDebounceTimer);
           this.summaryDebounceTimer = setTimeout(() => {
             void this.refreshSummaryLight();
@@ -180,6 +210,7 @@ class AppStore {
     };
 
     const onFocus = () => {
+      this.sseEventSeq += 1;
       void this.refreshSummaryLight();
     };
 

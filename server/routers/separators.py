@@ -6,12 +6,14 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 import server.database as sdb
 from server.database import get_sqlite_conn
+from server.models import TranslationTrash
 from server.services.separator_service import (
     DEFAULT_GLOBAL_SEPARATORS,
     PRESET_SEPARATORS,
     apply_separators_retroactively,
     compute_effective_separators,
     notify_separators_updated,
+    undo_separator_retroactive_batch,
 )
 from server.utils import normalize_url
 
@@ -24,6 +26,10 @@ class SeparatorSettingRequest(BaseModel):
     use_defaults: Optional[bool] = True
     apply_retroactively: Optional[bool] = True
     verify_with_decisions: Optional[bool] = True
+
+
+class SeparatorRetroUndoRequest(BaseModel):
+    batch_id: str
 
 def ensure_table_exists(cursor):
     cursor.execute("""
@@ -193,7 +199,95 @@ def save_separator_setting(req: SeparatorSettingRequest):
         "effective_separators": effective,
         "retro_excluded_count": retro["excluded_count"],
         "retro_episodes_affected": retro["episodes_affected"],
+        "retro_batch_id": retro.get("batch_id"),
         "updated_at": now_ts,
+    }
+
+
+@router.get(
+    "/api/separators/retro_batches",
+    tags=["Separators"],
+    summary="구분선 소급 제외 배치 이력 조회",
+    description="구분선 저장 시 자동으로 휴지통·제외 처리된 배치 목록을 최신순으로 조회합니다."
+)
+def list_separator_retro_batches():
+    with sdb.SessionLocal() as db:
+        rows = (
+            db.query(TranslationTrash)
+            .filter(TranslationTrash.cleanup_batch_id.like("sep_auto_%"))
+            .order_by(TranslationTrash.deleted_at.desc(), TranslationTrash.id.desc())
+            .all()
+        )
+        grouped: Dict[str, Dict[str, Any]] = {}
+        for tr in rows:
+            bid = tr.cleanup_batch_id
+            if not bid:
+                continue
+            if bid not in grouped:
+                if len(grouped) >= 50:
+                    continue
+                grouped[bid] = {
+                    "batch_id": bid,
+                    "folderName": tr.folderName or "미분류",
+                    "episode_urls": set(),
+                    "paragraph_count": 0,
+                    "deleted_at": tr.deleted_at or 0,
+                    "sample_original": (tr.original or "")[:100],
+                    "sample_title": tr.title or tr.url or "",
+                }
+            entry = grouped[bid]
+            if (not entry["folderName"] or entry["folderName"] == "미분류") and tr.folderName:
+                entry["folderName"] = tr.folderName
+            if tr.url:
+                entry["episode_urls"].add(tr.url)
+            entry["paragraph_count"] += 1
+            if (tr.deleted_at or 0) > entry["deleted_at"]:
+                entry["deleted_at"] = tr.deleted_at or 0
+            if not entry["sample_title"] and (tr.title or tr.url):
+                entry["sample_title"] = tr.title or tr.url or ""
+
+        batches = []
+        for entry in grouped.values():
+            batches.append({
+                "batch_id": entry["batch_id"],
+                "folderName": entry["folderName"],
+                "episode_count": len(entry["episode_urls"]),
+                "paragraph_count": entry["paragraph_count"],
+                "deleted_at": entry["deleted_at"],
+                "sample_original": entry["sample_original"],
+                "sample_title": entry["sample_title"],
+            })
+
+    return {"batches": batches}
+
+
+@router.post(
+    "/api/separators/retro_undo",
+    tags=["Separators"],
+    summary="구분선 소급 제외 배치 되돌리기",
+    description="구분선 소급 제외 배치 ID로 제외·휴지통 처리되었던 문단을 일괄 복원합니다."
+)
+def undo_separator_retro_batch_endpoint(req: SeparatorRetroUndoRequest):
+    clean_batch_id = (req.batch_id or "").strip()
+    if not clean_batch_id:
+        raise HTTPException(status_code=400, detail="batch_id가 필요합니다.")
+
+    with sdb.SessionLocal() as db:
+        restored_cnt = undo_separator_retroactive_batch(db, clean_batch_id)
+        db.commit()
+
+    if restored_cnt > 0:
+        from server.quota import invalidate_quota_cache
+        invalidate_quota_cache()
+        return {
+            "success": True,
+            "restored_count": restored_cnt,
+            "message": f"구분선 소급 제외 배치에서 {restored_cnt}개 문단을 복원했습니다.",
+        }
+    return {
+        "success": True,
+        "restored_count": 0,
+        "message": "되돌릴 항목이 없거나 이미 복원되었습니다.",
     }
 
 @router.delete(

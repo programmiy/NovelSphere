@@ -4,6 +4,7 @@
   import { escapeRegExp } from '../../lib/ruby';
   import { appStore } from '../../stores/app.svelte';
   import { translationsStore } from '../../stores/translations.svelte';
+  import { unclassifiedStore } from '../../stores/unclassified.svelte';
   import { confirmStore } from '../../lib/confirm.svelte';
   import { toast } from '../../lib/toast.svelte';
 
@@ -26,7 +27,8 @@
     const el = dialogEl;
     if (!el) return;
     if (appStore.findReplaceOpen && !el.open) {
-      findText = '';
+      const presetFind = (appStore.findReplacePresetFind || '').trim();
+      findText = presetFind;
       replaceText = '';
       conditionText = '';
       useRegex = false;
@@ -37,8 +39,14 @@
           ? '__selected__'
           : appStore.findReplacePresetScope || '__all__';
       el.showModal();
-      queueMicrotask(() => findInputEl?.focus());
+      queueMicrotask(() => {
+        findInputEl?.focus();
+        if (presetFind) {
+          scheduleCount();
+        }
+      });
     } else if (!appStore.findReplaceOpen && el.open) {
+      appStore.findReplacePresetFind = '';
       el.close();
     }
   });
@@ -89,9 +97,8 @@
     }
 
     let cnt = 0;
-    const idSet = translationsStore.selectedIds;
-    for (const item of translationsStore.currentEpisodeItems) {
-      if (isSelected && !idSet.has(item.id)) continue;
+    const pool = isSelected ? translationsStore.getSelectedItems() : translationsStore.currentEpisodeItems;
+    for (const item of pool) {
       if (!isSelected && folderScope !== '__all__' && item.folderName !== folderScope) continue;
       if (conditionText) {
         const ori = caseSensitive ? item.original || '' : (item.original || '').toLowerCase();
@@ -144,7 +151,7 @@
       }
 
       const res = await apiPost<{ message?: string }>('/translations/find_replace', payload);
-      translationsStore.applyFindReplaceLocal({
+      const replaceParams = {
         findText,
         replaceText,
         conditionText,
@@ -152,8 +159,11 @@
         useRegex,
         caseSensitive,
         targetIds,
-      });
+      };
+      translationsStore.applyFindReplaceLocal(replaceParams);
+      unclassifiedStore.applyFindReplaceLocal(replaceParams);
       toast.show(res.message || '치환이 완료되었습니다.', 'success');
+      appStore.findReplacePresetFind = '';
       appStore.findReplaceOpen = false;
     } catch (err) {
       toast.show(`치환 실패: ${err instanceof Error ? err.message : String(err)}`, 'error');
@@ -171,6 +181,7 @@
   use:cyberDialog={{
     lightDismiss: true,
     onClose: () => {
+      appStore.findReplacePresetFind = '';
       appStore.findReplaceOpen = false;
     },
   }}

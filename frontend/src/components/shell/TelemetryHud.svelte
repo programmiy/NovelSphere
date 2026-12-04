@@ -10,6 +10,7 @@
   let sfxEnabled = $state(cyberSound.enabled);
   let supportsNativePopover = $state(true);
   let manualPopoverOpen = $state(false);
+  let activeJobOpen = $state(false);
   let popoverEl: HTMLDivElement | undefined = $state();
   let triggerBtnEl: HTMLButtonElement | undefined = $state();
 
@@ -80,6 +81,12 @@
   const effAxisShort = $derived(
     eff && eff.dominant_axis !== 'none' ? eff.dominant_axis_label : ''
   );
+  const avgCharsPerPara = $derived(
+    appStore.treeStats && appStore.treeStats.total_count > 0
+      ? Math.round(appStore.treeStats.total_length / appStore.treeStats.total_count)
+      : 0
+  );
+  const resetHour = $derived(appStore.summary?.quota_reset_hour ?? 17);
   const err503 = $derived(appStore.summary?.error_503_calls_today ?? 0);
   const err429 = $derived(appStore.summary?.error_429_calls_today ?? 0);
 
@@ -114,11 +121,34 @@
     </div>
     <h1 class="hud-title font-hud">{pageTitle}</h1>
     {#if appStore.summary?.is_active}
-      <div class="active-job-chip">
-        <span class="material-icons spin-icon">sync</span>
-        <span class="active-job-text">
-          {appStore.summary.book_title || '번역 진행 중'} · {appStore.summary.current_sentence}/{appStore.summary.total_sentences}
-        </span>
+      <div class="active-job-wrap">
+        <button
+          type="button"
+          class="active-job-chip"
+          onclick={() => (activeJobOpen = !activeJobOpen)}
+          title="클릭하여 진행 중인 작업 상세 보기"
+        >
+          <span class="material-icons spin-icon">sync</span>
+          <span class="active-job-text">
+            {appStore.summary.book_title || '번역 진행 중'} · {appStore.summary.current_sentence}/{appStore.summary.total_sentences}
+          </span>
+        </button>
+        {#if activeJobOpen}
+          <div class="active-job-popover cyber-panel" role="status">
+            <div class="aj-head">
+              <strong class="font-hud">{appStore.summary.book_title || '번역 작업'}</strong>
+              <button type="button" class="btn btn-xs btn-ghost" onclick={() => (activeJobOpen = false)}>✕</button>
+            </div>
+            <div class="aj-ep">{appStore.summary.current_episode_title || appStore.summary.status_text}</div>
+            <div class="aj-stats font-mono">
+              <span>진행 {appStore.summary.current_sentence}/{appStore.summary.total_sentences} ({appStore.summary.percentage}%)</span>
+              <span>RPM {appStore.summary.current_rpm ?? 0}</span>
+            </div>
+            <div class="aj-track">
+              <div class="aj-fill" style:width={`${Math.min(100, Math.max(0, appStore.summary.percentage || 0))}%`}></div>
+            </div>
+          </div>
+        {/if}
       </div>
     {/if}
   </div>
@@ -140,6 +170,10 @@
       <span class="m-label">글자</span>
       <span class="m-val font-mono">{(appStore.treeStats?.total_length ?? 0).toLocaleString()}</span>
     </div>
+    <div class="metric-chip hide-tablet" title="문단당 평균 번역 글자 수">
+      <span class="m-label">평균</span>
+      <span class="m-val font-mono">{avgCharsPerPara}자</span>
+    </div>
     <div
       class="metric-chip metric-today"
       title={`오늘 번역 실적: ${todayEpisodes}화 · ${todayParagraphs.toLocaleString()}문단 · 한글 ${todayKrChars.toLocaleString()}자 (원문 ${todayJpChars.toLocaleString()}자)`}
@@ -154,7 +188,7 @@
       class="metric-chip metric-quota"
       class:is-warn={quotaPct >= 70 && quotaPct < 90}
       class:is-danger={quotaPct >= 90}
-      title="오늘 Gemini API 쿼터 사용량 · 클릭하여 /rpd 일별 이력 보기"
+      title={`오늘 Gemini API 쿼터 사용량 · 리셋 매일 ${resetHour}:00 KST · 클릭하여 /rpd 이력 보기`}
     >
       <span class="m-label">RPD</span>
       <span class="m-val font-mono">{quotaCalls}/{quotaLimit} ({quotaPct}%)</span>
@@ -320,7 +354,7 @@
 
     <div class="eff-pop-foot">
       <span class="font-mono eff-today-chars">
-        오늘 누적 KR {todayKrChars.toLocaleString()}자 · JP {todayJpChars.toLocaleString()}자
+        오늘 KR {todayKrChars.toLocaleString()}자 · JP {todayJpChars.toLocaleString()}자 · 리셋 {resetHour}:00
       </span>
       <a href="/rpd" class="btn btn-xs btn-cyber">/rpd 이력 ↗</a>
     </div>
@@ -845,6 +879,58 @@
     font-size: 12px;
     color: var(--text-muted);
     padding-left: 4px;
+  }
+
+  .active-job-wrap {
+    position: relative;
+  }
+
+  .active-job-popover {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 0;
+    width: 300px;
+    padding: 10px 12px;
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    border-color: var(--accent-cyan);
+    box-shadow: var(--glow-cyan);
+  }
+
+  .aj-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12.5px;
+  }
+
+  .aj-ep {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .aj-stats {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--accent-cyan);
+  }
+
+  .aj-track {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--surface-original);
+    overflow: hidden;
+  }
+
+  .aj-fill {
+    height: 100%;
+    background: linear-gradient(90deg, var(--accent-blue), var(--accent-cyan));
   }
 
   @media (max-width: 1199px) {

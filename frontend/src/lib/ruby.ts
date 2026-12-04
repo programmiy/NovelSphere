@@ -121,3 +121,28 @@ export function renderNovelRubyHtml(text: string | null | undefined): string {
 
   return result;
 }
+
+/**
+ * 6대 루비·방점을 안전 변환한 HTML에서 태그/<rt>/<rp> 내부를 건드리지 않고
+ * 가시 텍스트 세그먼트에만 검색어 하이라이트(<mark class="search-mark">)를 적용합니다.
+ */
+export function renderHighlightedRubyHtml(
+  text: string | null | undefined,
+  query?: string | null
+): string {
+  const html = renderNovelRubyHtml(text);
+  const q = (query ?? '').trim();
+  if (!html || !q) return html;
+
+  const escapedQ = escapeRegExp(escapeHtml(q));
+  if (!escapedQ) return html;
+
+  const matchRe = new RegExp(`(${escapedQ})`, 'gi');
+  const parts = html.split(/(<rp>[^<]*<\/rp>|<rt>[^<]*<\/rt>|<[^>]+>)/gi);
+  for (let i = 0; i < parts.length; i += 2) {
+    if (parts[i]) {
+      parts[i] = parts[i].replace(matchRe, '<mark class="search-mark">$1</mark>');
+    }
+  }
+  return parts.join('');
+}

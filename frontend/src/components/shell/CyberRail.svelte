@@ -235,9 +235,21 @@
 
           <div class="setting-row setting-inline">
             <span class="setting-key font-hud">시작 시 자동 실행</span>
-            <span class="cyber-badge" class:badge-emerald={appStore.autoStart} class:badge-amber={!appStore.autoStart}>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={appStore.autoStart}
+              class="autostart-switch cyber-badge touch-target"
+              class:badge-emerald={appStore.autoStart}
+              class:badge-amber={!appStore.autoStart}
+              onclick={() => {
+                cyberSound.play('toggle');
+                void appStore.toggleAutoStart(!appStore.autoStart);
+              }}
+              title="Windows/서버 시작 시 자동 실행 전환"
+            >
               {appStore.autoStart ? 'ON' : 'OFF'}
-            </span>
+            </button>
           </div>
 
           <button

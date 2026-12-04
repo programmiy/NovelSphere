@@ -11,6 +11,7 @@ import {
   filterAndSortUnclassifiedNovels,
   type UnclassifiedFilterPreset,
 } from '../lib/unclassifiedUtils';
+import type { RetranslateEngine } from '../lib/paragraphHandlers';
 import { toast } from '../lib/toast.svelte';
 import { appStore } from './app.svelte';
 import { translationsStore } from './translations.svelte';
@@ -328,13 +329,17 @@ class UnclassifiedStore {
     toast.show('저장되었습니다.', 'success');
   }
 
-  async retranslateParagraph(item: EpisodeItem): Promise<string | null> {
+  async retranslateParagraph(
+    item: EpisodeItem,
+    engine: RetranslateEngine = 'gemini'
+  ): Promise<string | null> {
     const data = await apiPost<{ translations?: Array<{ id: string; translated: string }> }>(
       '/translate',
       {
         items: [{ id: String(item.pid || item.id), text: item.original }],
         url: item.url || '',
         is_retranslation: true,
+        force_hdtrans: engine === 'hdtrans',
       }
     );
     const nextText = data.translations?.[0]?.translated;
@@ -355,7 +360,12 @@ class UnclassifiedStore {
     this.mutateParagraph(item.id, (target) => {
       target.translated = nextText;
     });
-    toast.show('고성능 모델로 재번역 및 저장되었습니다.', 'success');
+    toast.show(
+      engine === 'hdtrans'
+        ? 'hdTrans(0 RPD)로 재번역 및 저장되었습니다.'
+        : '고성능 모델로 재번역 및 저장되었습니다.',
+      'success'
+    );
     return nextText;
   }
 
@@ -382,7 +392,7 @@ class UnclassifiedStore {
     void translationsStore.loadTreeSummary();
   }
 
-  async bulkRetranslateSelected() {
+  async bulkRetranslateSelected(engine: RetranslateEngine = 'gemini') {
     const idSet = this.selectedIds;
     const targets = this.currentItems.filter((it) => idSet.has(it.id));
     if (targets.length === 0) return;
@@ -399,6 +409,7 @@ class UnclassifiedStore {
             items: chunk.map((it) => ({ id: String(it.pid || it.id), text: it.original })),
             url: chunk[0].url || '',
             is_retranslation: true,
+            force_hdtrans: engine === 'hdtrans',
           }
         );
         const list = res.translations || [];
@@ -431,9 +442,50 @@ class UnclassifiedStore {
     }
     this.selectedIds = new Set();
     toast.show(
-      `일괄 재번역 완료: ${ok}건 성공${fail > 0 ? `, ${fail}건 실패` : ''}`,
+      `${engine === 'hdtrans' ? 'hdTrans ' : ''}일괄 재번역 완료: ${ok}건 성공${fail > 0 ? `, ${fail}건 실패` : ''}`,
       ok > 0 ? 'success' : 'error'
     );
+  }
+
+  applyFindReplaceLocal(params: {
+    findText: string;
+    replaceText: string;
+    conditionText: string;
+    folderScope: string;
+    useRegex: boolean;
+    caseSensitive: boolean;
+    targetIds: number[] | null;
+  }) {
+    if (params.folderScope !== '__all__' && params.folderScope !== '__selected__') {
+      return;
+    }
+    const flags = params.caseSensitive ? 'g' : 'gi';
+    const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    let regex: RegExp;
+    try {
+      regex = new RegExp(params.useRegex ? params.findText : esc(params.findText), flags);
+    } catch {
+      return;
+    }
+
+    const idSet = params.targetIds ? new Set(params.targetIds) : null;
+    const nextMap = new Map(this.episodeParagraphs);
+    for (const [url, list] of nextMap.entries()) {
+      const updated = list.map((it) => {
+        if (idSet && !idSet.has(it.id)) return it;
+        if (params.conditionText) {
+          const ori = params.caseSensitive ? it.original || '' : (it.original || '').toLowerCase();
+          const cond = params.caseSensitive ? params.conditionText : params.conditionText.toLowerCase();
+          if (!ori.includes(cond)) return it;
+        }
+        if (!it.translated) return it;
+        const nextTrans = it.translated.replace(regex, () => params.replaceText);
+        if (nextTrans === it.translated) return it;
+        return { ...it, translated: nextTrans };
+      });
+      nextMap.set(url, updated);
+    }
+    this.episodeParagraphs = nextMap;
   }
 
   toggleSelectId(id: number) {

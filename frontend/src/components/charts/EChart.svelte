@@ -8,6 +8,8 @@
     LegendComponent,
     DataZoomComponent,
     MarkLineComponent,
+    MarkAreaComponent,
+    MarkPointComponent,
   } from 'echarts/components';
   import { CanvasRenderer } from 'echarts/renderers';
   import type { EChartsCoreOption, EChartsType } from 'echarts/core';
@@ -22,6 +24,8 @@
     LegendComponent,
     DataZoomComponent,
     MarkLineComponent,
+    MarkAreaComponent,
+    MarkPointComponent,
     CanvasRenderer,
   ]);
 
@@ -29,10 +33,12 @@
     option,
     height = 240,
     title = 'chart',
+    onAxisHover,
   }: {
     option: EChartsCoreOption;
     height?: number;
     title?: string;
+    onAxisHover?: (dataIndex: number | null) => void;
   } = $props();
 
   let containerEl: HTMLDivElement | undefined = $state();
@@ -55,6 +61,14 @@
       if (chart) chart.dispose();
       chart = echarts.init(el, undefined, { renderer: 'canvas' });
       chart.setOption(option, true);
+      chart.on('updateAxisPointer', (event: unknown) => {
+        const ev = event as { axesInfo?: Array<{ value?: number }> };
+        const idx = ev?.axesInfo?.[0]?.value;
+        onAxisHover?.(typeof idx === 'number' && Number.isFinite(idx) ? idx : null);
+      });
+      chart.on('globalout', () => {
+        onAxisHover?.(null);
+      });
     };
 
     initChart();

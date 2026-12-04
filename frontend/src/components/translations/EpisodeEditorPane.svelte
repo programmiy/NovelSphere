@@ -2,8 +2,11 @@
   import { untrack } from 'svelte';
   import { get } from 'svelte/store';
   import { createVirtualizer } from '@tanstack/svelte-virtual';
+  import { apiPost } from '../../lib/api';
   import { translationsStore, normalizeUrlKey } from '../../stores/translations.svelte';
+  import { appStore } from '../../stores/app.svelte';
   import { confirmStore } from '../../lib/confirm.svelte';
+  import { toast } from '../../lib/toast.svelte';
   import { cyberSound } from '../../lib/fx/sound';
   import DotMatrixLoader from '../../lib/fx/DotMatrixLoader.svelte';
   import ParagraphRow from './ParagraphRow.svelte';
@@ -12,16 +15,46 @@
   let editingTitle = $state(false);
   let titleDraft = $state('');
   let activeHighlightPid = $state<string | null>(null);
+  let highlightTimer: ReturnType<typeof setTimeout> | null = null;
+  let currentMatchPtr = $state(-1);
+  let sendingHandoff = $state(false);
 
   const items = $derived(translationsStore.currentEpisodeItems);
   const epSummary = $derived(translationsStore.currentEpisodeSummary);
+  const activeSearchLower = $derived(
+    translationsStore.viewMode === 'all' ? translationsStore.activeSearchQuery.trim().toLowerCase() : ''
+  );
+  const matchedIndices = $derived.by<number[]>(() => {
+    if (!activeSearchLower) return [];
+    const hits: number[] = [];
+    for (let i = 0; i < items.length; i += 1) {
+      const it = items[i];
+      if (
+        (it.original || '').toLowerCase().includes(activeSearchLower) ||
+        (it.translated || '').toLowerCase().includes(activeSearchLower)
+      ) {
+        hits.push(i);
+      }
+    }
+    return hits;
+  });
+  const visibleItems = $derived(
+    translationsStore.filterSearchMatchesOnly && activeSearchLower
+      ? matchedIndices.map((i) => items[i])
+      : items
+  );
   const isApplied = $derived(
     translationsStore.selectedUrl
       ? translationsStore.appliedUrlsSet.has(normalizeUrlKey(translationsStore.selectedUrl))
       : false
   );
   const allSelected = $derived(
-    items.length > 0 && items.every((it) => translationsStore.selectedIds.has(it.id))
+    visibleItems.length > 0 && visibleItems.every((it) => translationsStore.selectedIds.has(it.id))
+  );
+  const selectedAbnormalIds = $derived(
+    translationsStore.viewMode === 'abnormal'
+      ? items.filter((it) => translationsStore.selectedIds.has(it.id)).map((it) => it.id)
+      : []
   );
 
   const virtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
@@ -32,8 +65,8 @@
   });
 
   $effect(() => {
-    const count = items.length;
-    const currentItems = items;
+    const count = visibleItems.length;
+    const currentItems = visibleItems;
     const el = scrollEl;
     untrack(() => {
       get(virtualizer).setOptions({
@@ -47,20 +80,92 @@
   });
 
   $effect(() => {
+    void activeSearchLower;
+    void items;
+    currentMatchPtr = -1;
+  });
+
+  function pulsePid(pid: string) {
+    activeHighlightPid = pid;
+    if (highlightTimer) clearTimeout(highlightTimer);
+    highlightTimer = setTimeout(() => {
+      if (activeHighlightPid === pid) activeHighlightPid = null;
+    }, 3200);
+  }
+
+  $effect(() => {
     const targetPid = translationsStore.pendingHighlightPid;
-    if (!targetPid || items.length === 0) return;
-    const idx = items.findIndex((it) => it.pid === targetPid);
+    if (!targetPid || visibleItems.length === 0) return;
+    const idx = visibleItems.findIndex((it) => it.pid === targetPid);
     if (idx >= 0) {
-      activeHighlightPid = targetPid;
       translationsStore.pendingHighlightPid = null;
+      pulsePid(targetPid);
       queueMicrotask(() => {
         get(virtualizer).scrollToIndex(idx, { align: 'center' });
       });
-      setTimeout(() => {
-        if (activeHighlightPid === targetPid) activeHighlightPid = null;
-      }, 3200);
     }
   });
+
+  function jumpToRowIndex(rowIndex: number) {
+    const rowItem = visibleItems[rowIndex];
+    if (!rowItem) return;
+    get(virtualizer).scrollToIndex(rowIndex, { align: 'center' });
+    pulsePid(rowItem.pid);
+  }
+
+  function jumpMatchInEpisode(dir: 'prev' | 'next') {
+    if (matchedIndices.length === 0) return;
+    if (dir === 'next') {
+      currentMatchPtr = currentMatchPtr < 0 ? 0 : (currentMatchPtr + 1) % matchedIndices.length;
+    } else {
+      currentMatchPtr = currentMatchPtr <= 0 ? matchedIndices.length - 1 : currentMatchPtr - 1;
+    }
+    const rawIdx = matchedIndices[currentMatchPtr];
+    const targetIdx = translationsStore.filterSearchMatchesOnly ? currentMatchPtr : rawIdx;
+    jumpToRowIndex(targetIdx);
+  }
+
+  function isEditableTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    const tag = target.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+  }
+
+  function handleWindowKeydown(e: KeyboardEvent) {
+    if (e.isComposing || isEditableTarget(e.target)) return;
+    if (translationsStore.viewMode === 'all' && e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      e.preventDefault();
+      void translationsStore.navigateEpisode(e.key === 'ArrowUp' ? -1 : 1);
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z') {
+      if (translationsStore.undoStack.length > 0) {
+        e.preventDefault();
+        void translationsStore.undoLastEdit();
+      }
+    }
+  }
+
+  async function handleHandoff() {
+    if (!epSummary || sendingHandoff) return;
+    sendingHandoff = true;
+    try {
+      const pid = activeHighlightPid || visibleItems[0]?.pid || 'p1';
+      await apiPost('/api/remote/handoff', {
+        book_name: translationsStore.selectedFolder || visibleItems[0]?.folderName || '',
+        chapter_url: epSummary.url,
+        chapter_title: epSummary.title || epSummary.url,
+        pid,
+        source: 'admin_v2',
+        open_on_pc: false,
+      });
+      toast.show('모바일/태블릿 뷰어 Handoff 위치를 전송했습니다.', 'success');
+    } catch (err) {
+      toast.show(`Handoff 전송 실패: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    } finally {
+      sendingHandoff = false;
+    }
+  }
 
   function measureRow(node: HTMLDivElement, _index: number) {
     const v = get(virtualizer);
@@ -103,6 +208,8 @@
   }
 </script>
 
+<svelte:window onkeydown={handleWindowKeydown} />
+
 <section class="editor-pane cyber-panel" aria-label="회차 및 단락 편집기">
   {#if translationsStore.viewMode === 'abnormal'}
     <div class="mode-toolbar mode-toolbar-amber">
@@ -137,6 +244,22 @@
           <input type="checkbox" checked={allSelected} onchange={() => translationsStore.toggleSelectAllCurrent()} />
           <span>현재 목록 전체 선택 ({items.length})</span>
         </label>
+        <button
+          type="button"
+          class="btn btn-sm btn-emerald"
+          disabled={selectedAbnormalIds.length === 0}
+          onclick={() => void translationsStore.whitelistAbnormalItems(selectedAbnormalIds)}
+        >
+          🛡️ 선택 이상 제외 ({selectedAbnormalIds.length})
+        </button>
+        <button
+          type="button"
+          class="btn btn-sm btn-amber"
+          disabled={selectedAbnormalIds.length === 0}
+          onclick={() => void translationsStore.moveToCleanup(selectedAbnormalIds)}
+        >
+          📦 선택 원문 정리 이동 ({selectedAbnormalIds.length})
+        </button>
         <button type="button" class="btn btn-sm" onclick={() => void translationsStore.loadAbnormal()}>
           새로고침
         </button>
@@ -173,7 +296,7 @@
     <header class="ep-header">
       <div class="ep-head-main">
         <label class="select-all-lbl touch-target" title="이 회차의 모든 단락 선택">
-          <input type="checkbox" checked={allSelected} onchange={() => translationsStore.toggleSelectAllCurrent()} />
+          <input type="checkbox" checked={allSelected} onchange={() => translationsStore.toggleSelectAllCurrent(visibleItems)} />
         </label>
         <span class="cyber-badge badge-cyan">{translationsStore.selectedFolder}</span>
 
@@ -200,7 +323,54 @@
       </div>
 
       <div class="ep-head-actions">
+        <div class="ep-nav-group">
+          <button
+            type="button"
+            class="btn btn-xs btn-ghost"
+            onclick={() => void translationsStore.navigateEpisode(-1)}
+            title="이전 회차 (Alt+↑)"
+          >
+            ◀
+          </button>
+          <button
+            type="button"
+            class="btn btn-xs btn-ghost"
+            onclick={() => void translationsStore.navigateEpisode(1)}
+            title="다음 회차 (Alt+↓)"
+          >
+            ▶
+          </button>
+        </div>
+        {#if translationsStore.undoStack.length > 0}
+          <button
+            type="button"
+            class="btn btn-xs btn-amber"
+            onclick={() => void translationsStore.undoLastEdit()}
+            title="최근 수정 되돌리기 (Ctrl+Z)"
+          >
+            ↩ 되돌리기 ({translationsStore.undoStack.length})
+          </button>
+        {/if}
         <span class="cyber-badge badge-purple">{items.length}문단</span>
+        {#if translationsStore.selectedFolder}
+          <button
+            type="button"
+            class="btn btn-xs"
+            onclick={() => appStore.openBookSettings(translationsStore.selectedFolder!)}
+            title="작품 통합 설정"
+          >
+            ⚙️ 설정
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="btn btn-xs btn-cyber"
+          disabled={sendingHandoff}
+          onclick={() => void handleHandoff()}
+          title="모바일/태블릿 리더에 현재 회차 이어보기 좌표 전송"
+        >
+          {sendingHandoff ? '전송 중...' : '📱 이어보기'}
+        </button>
         <button
           type="button"
           class="btn btn-sm touch-target"
@@ -225,45 +395,105 @@
         </button>
       </div>
     </header>
+    {#if activeSearchLower && items.length > 0}
+      <div class="inline-search-bar">
+        <span class="font-mono search-hit-info">
+          일치 <strong>{matchedIndices.length}</strong>건
+          {#if matchedIndices.length > 0 && currentMatchPtr >= 0}
+            · {currentMatchPtr + 1}/{matchedIndices.length}
+          {/if}
+        </span>
+        <button
+          type="button"
+          class="btn btn-xs"
+          class:btn-cyber={translationsStore.filterSearchMatchesOnly}
+          onclick={() => (translationsStore.filterSearchMatchesOnly = !translationsStore.filterSearchMatchesOnly)}
+        >
+          일치 단락만 보기
+        </button>
+        {#if matchedIndices.length > 0}
+          <button type="button" class="btn btn-xs btn-ghost" onclick={() => jumpMatchInEpisode('prev')}>
+            ◀ 이전 일치
+          </button>
+          <button type="button" class="btn btn-xs btn-ghost" onclick={() => jumpMatchInEpisode('next')}>
+            ▶ 다음 일치
+          </button>
+        {/if}
+      </div>
+    {/if}
   {/if}
 
-  <div class="virtual-scroll-viewport" bind:this={scrollEl}>
-    {#if translationsStore.isLoadingEpisode || translationsStore.isLoadingMode}
-      <div class="center-state">
-        <DotMatrixLoader label="단락 데이터를 로드하는 중..." />
-      </div>
-    {:else if translationsStore.episodeError}
-      <div class="center-state error-state">
-        <p>단락 로딩 실패: {translationsStore.episodeError}</p>
-      </div>
-    {:else if items.length === 0}
-      <div class="center-state empty-state">
-        <span class="material-icons" style="font-size:40px; opacity:0.45">auto_stories</span>
-        <p>
-          {translationsStore.viewMode === 'all'
-            ? '좌측 탐색기에서 작품과 회차를 선택하면 단락 편집기가 열립니다.'
-            : '조건에 해당하는 항목이 없습니다.'}
-        </p>
-      </div>
-    {:else}
-      {@const vItems = $virtualizer.getVirtualItems()}
-      <div class="virtual-total-height" style:height={`${$virtualizer.getTotalSize()}px`}>
-        {#each vItems as row (row.key)}
-          {@const item = items[row.index]}
-          {#if item}
-            <div
-              class="virtual-row-slot"
-              data-index={row.index}
-              use:measureRow={row.index}
-              style:transform={`translateY(${row.start}px)`}
-            >
-              <ParagraphRow
-                {item}
-                isHighlighted={activeHighlightPid !== null && item.pid === activeHighlightPid}
-                showEpisodeContext={translationsStore.viewMode !== 'all'}
-              />
-            </div>
-          {/if}
+  <div class="virtual-viewport-wrap">
+    <div class="virtual-scroll-viewport" bind:this={scrollEl}>
+      {#if translationsStore.isLoadingEpisode || translationsStore.isLoadingMode}
+        <div class="center-state">
+          <DotMatrixLoader label="단락 데이터를 로드하는 중..." />
+        </div>
+      {:else if translationsStore.episodeError}
+        <div class="center-state error-state">
+          <p>단락 로딩 실패: {translationsStore.episodeError}</p>
+        </div>
+      {:else if visibleItems.length === 0}
+        <div class="center-state empty-state">
+          <span class="material-icons" style="font-size:40px; opacity:0.45">auto_stories</span>
+          <p>
+            {translationsStore.viewMode === 'all'
+              ? activeSearchLower && items.length > 0
+                ? '이 회차에는 검색어와 일치하는 단락이 없습니다.'
+                : '좌측 탐색기에서 작품과 회차를 선택하면 단락 편집기가 열립니다.'
+              : '조건에 해당하는 항목이 없습니다.'}
+          </p>
+        </div>
+      {:else}
+        {@const vItems = $virtualizer.getVirtualItems()}
+        <div class="virtual-total-height" style:height={`${$virtualizer.getTotalSize()}px`}>
+          {#each vItems as row (row.key)}
+            {@const item = visibleItems[row.index]}
+            {#if item}
+              {@const rowIllustrations =
+                translationsStore.viewMode === 'all'
+                  ? translationsStore.currentEpisodeIllustrations.filter(
+                      (ill) =>
+                        (ill.after_pid || '') === (item.pid || '') ||
+                        (row.index === 0 && (ill.after_pid === '__top__' || !ill.after_pid))
+                    )
+                  : []}
+              <div
+                class="virtual-row-slot"
+                data-index={row.index}
+                use:measureRow={row.index}
+                style:transform={`translateY(${row.start}px)`}
+              >
+                <ParagraphRow
+                  {item}
+                  isHighlighted={activeHighlightPid !== null && item.pid === activeHighlightPid}
+                  showEpisodeContext={translationsStore.viewMode !== 'all'}
+                  searchQuery={translationsStore.activeSearchQuery}
+                  illustrations={rowIllustrations}
+                  onSaveAndNext={() => translationsStore.openNextParagraphEdit(item.id, visibleItems)}
+                />
+              </div>
+            {/if}
+          {/each}
+        </div>
+      {/if}
+    </div>
+
+    {#if matchedIndices.length > 0 && !translationsStore.filterSearchMatchesOnly && visibleItems.length > 0}
+      <div class="minimap-track" aria-label="검색 일치 위치 미니맵">
+        {#each matchedIndices as mIdx, i (mIdx)}
+          <button
+            type="button"
+            class="minimap-tick"
+            class:is-current={i === currentMatchPtr}
+            style:top={`${Math.min(97, Math.max(2, (mIdx / visibleItems.length) * 100))}%`}
+            onclick={() => {
+              currentMatchPtr = i;
+              jumpToRowIndex(mIdx);
+            }}
+            title={`일치 단락 #${mIdx + 1}`}
+            aria-label={`일치 단락 #${mIdx + 1}로 이동`}
+          ></button>
         {/each}
       </div>
     {/if}
@@ -391,6 +621,65 @@
     gap: 10px;
     color: var(--text-muted);
     text-align: center;
+  }
+
+  .ep-nav-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .inline-search-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 14px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--tint-cyan);
+    font-size: 12px;
+    flex-wrap: wrap;
+  }
+
+  .search-hit-info strong {
+    color: var(--accent-cyan);
+  }
+
+  .virtual-viewport-wrap {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    display: flex;
+    overflow: hidden;
+  }
+
+  .minimap-track {
+    position: absolute;
+    top: 8px;
+    right: 6px;
+    bottom: 8px;
+    width: 10px;
+    z-index: 6;
+    pointer-events: none;
+  }
+
+  .minimap-tick {
+    position: absolute;
+    left: 0;
+    width: 10px;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--accent-cyan);
+    opacity: 0.72;
+    pointer-events: auto;
+    cursor: pointer;
+    box-shadow: 0 0 6px var(--accent-cyan);
+  }
+
+  .minimap-tick:hover,
+  .minimap-tick.is-current {
+    opacity: 1;
+    background: var(--accent-amber);
+    box-shadow: 0 0 8px var(--accent-amber);
   }
 
   .error-state {

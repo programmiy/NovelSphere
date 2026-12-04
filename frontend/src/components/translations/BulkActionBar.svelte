@@ -23,22 +23,23 @@
     working = false;
   }
 
-  async function handleBulkRetranslate() {
+  async function handleBulkRetranslate(engine: 'gemini' | 'hdtrans' = 'gemini') {
+    const label = engine === 'hdtrans' ? 'hdTrans (0-RPD)' : '고성능 AI 모델';
     const ok = await confirmStore.ask({
-      title: '일괄 AI 재번역',
-      message: `선택한 ${count}개의 단락을 고성능 모델로 일괄 재번역하시겠습니까?`,
+      title: `일괄 ${label} 재번역`,
+      message: `선택한 ${count}개의 단락을 ${label}로 일괄 재번역하시겠습니까?`,
       confirmText: '재번역 시작',
     });
     if (!ok) return;
     working = true;
-    await translationsStore.bulkRetranslateSelected();
+    await translationsStore.bulkRetranslateSelected(engine);
     working = false;
   }
 
   function handleCopyOriginals() {
-    const idSet = translationsStore.selectedIds;
-    const list = translationsStore.currentEpisodeItems
-      .filter((it) => idSet.has(it.id) && it.original)
+    const list = translationsStore
+      .getSelectedItems()
+      .filter((it) => Boolean(it.original))
       .map((it) => it.original);
     if (list.length === 0) {
       toast.show('복사할 원문이 없습니다.', 'warning');
@@ -81,6 +82,7 @@
     <div class="bulk-move">
       <select class="cyber-select move-select" bind:value={moveTarget} aria-label="이동할 대상 폴더">
         <option value="">폴더 이동...</option>
+        <option value="__no_folder__">📦 미분류로 이동</option>
         {#each translationsStore.folders as f (f.name)}
           <option value={f.name}>{f.name}</option>
         {/each}
@@ -90,13 +92,34 @@
       </button>
     </div>
 
-    <button type="button" class="btn btn-xs btn-amber" disabled={working} onclick={() => void handleBulkRetranslate()}>
+    <button type="button" class="btn btn-xs btn-amber" disabled={working} onclick={() => void handleBulkRetranslate('gemini')}>
       {working ? '⏳ 진행 중...' : '🔄 일괄 재번역'}
+    </button>
+    <button type="button" class="btn btn-xs btn-cyber" disabled={working} onclick={() => void handleBulkRetranslate('hdtrans')} title="AI 쿼터를 소모하지 않는 hdTrans 일괄 재번역">
+      ⚡ hdTrans 일괄
     </button>
     <button type="button" class="btn btn-xs" onclick={handleCopyOriginals}>📋 원문 복사</button>
     <button type="button" class="btn btn-xs btn-purple" onclick={() => appStore.openFindReplace('__selected__')}>
       🔍 찾아바꾸기
     </button>
+    {#if translationsStore.viewMode === 'abnormal'}
+      <button
+        type="button"
+        class="btn btn-xs btn-emerald"
+        disabled={working}
+        onclick={() => void translationsStore.whitelistAbnormalItems(Array.from(translationsStore.selectedIds))}
+      >
+        🛡️ 이상 제외
+      </button>
+      <button
+        type="button"
+        class="btn btn-xs btn-amber"
+        disabled={working}
+        onclick={() => void translationsStore.moveToCleanup(Array.from(translationsStore.selectedIds))}
+      >
+        📦 원문 정리 이동
+      </button>
+    {/if}
     <button type="button" class="btn btn-xs" onclick={() => void handleExclude()}>🚫 제외</button>
     <button type="button" class="btn btn-xs btn-danger" onclick={() => void handleDelete()}>🗑️ 삭제</button>
   </div>
