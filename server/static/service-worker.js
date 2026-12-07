@@ -28,6 +28,7 @@ const APP_SHELL_URLS = [
     '/static/library_mobile.js',
     '/static/viewer.css',
     '/static/viewer.js',
+    '/static/status_hud.js',
     '/static/steampunk-sound.js'
 ];
 

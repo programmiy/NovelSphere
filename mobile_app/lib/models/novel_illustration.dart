@@ -1,4 +1,6 @@
 import 'sentence.dart';
+import 'status_window.dart';
+import '../services/status_window_parser.dart';
 
 class NovelIllustration {
   final int id;
@@ -106,34 +108,57 @@ class NovelIllustration {
   }
 }
 
-enum ReaderFlowItemType { sentence, illustration }
+enum ReaderFlowItemType { sentence, illustration, statusBlock }
 
 class ReaderFlowItem {
   final ReaderFlowItemType type;
   final Sentence? sentence;
   final NovelIllustration? illustration;
+  final StatusWindowBlock? statusBlock;
 
   const ReaderFlowItem.sentence(this.sentence)
       : type = ReaderFlowItemType.sentence,
-        illustration = null;
+        illustration = null,
+        statusBlock = null;
 
   const ReaderFlowItem.illustration(this.illustration)
       : type = ReaderFlowItemType.illustration,
-        sentence = null;
+        sentence = null,
+        statusBlock = null;
+
+  const ReaderFlowItem.statusBlock(this.statusBlock)
+      : type = ReaderFlowItemType.statusBlock,
+        sentence = null,
+        illustration = null;
 
   bool get isSentence => type == ReaderFlowItemType.sentence;
   bool get isIllustration => type == ReaderFlowItemType.illustration;
+  bool get isStatusBlock => type == ReaderFlowItemType.statusBlock && statusBlock != null;
+
+  String? get primaryPid => isSentence ? sentence?.pid : (isStatusBlock ? statusBlock?.firstPid : null);
+
+  bool containsPid(String upperPid) {
+    if (upperPid.isEmpty) return false;
+    if (isSentence) {
+      return sentence?.pid?.trim().toUpperCase() == upperPid;
+    }
+    if (isStatusBlock) {
+      return statusBlock!.containsPid(upperPid);
+    }
+    return false;
+  }
 }
 
-/// 챕터 문장 리스트와 삽화 리스트를 PID 기준으로 인터리빙합니다.
+/// 챕터 문장 리스트와 삽화 리스트(선택적 상태창 블록 포함)를 PID 기준으로 인터리빙합니다.
 /// - `TOP`: 본문 최상단
 /// - `<pid>`: 대소문자 무시 일치하는 문장 바로 뒤 (`L10` == `l10`)
 /// - `END` 또는 미일치 PID: 본문 최하단
 List<ReaderFlowItem> buildReaderFlowItems(
   List<Sentence> sentences,
-  List<NovelIllustration> illustrations,
-) {
-  if (illustrations.isEmpty) {
+  List<NovelIllustration> illustrations, {
+  bool enableStatusHud = false,
+}) {
+  if (illustrations.isEmpty && !enableStatusHud) {
     return sentences.map((s) => ReaderFlowItem.sentence(s)).toList();
   }
 
@@ -170,12 +195,37 @@ List<ReaderFlowItem> buildReaderFlowItems(
     }
   }
 
+  final blocks = enableStatusHud ? StatusWindowParser.detectBlocks(sentences) : const <StatusWindowBlock>[];
+  final blockByStartIdx = <int, StatusWindowBlock>{
+    for (final b in blocks) b.startIdx: b,
+  };
+
   final result = <ReaderFlowItem>[];
   for (final illu in topList) {
     result.add(ReaderFlowItem.illustration(illu));
   }
 
-  for (final s in sentences) {
+  var idx = 0;
+  while (idx < sentences.length) {
+    final blk = blockByStartIdx[idx];
+    if (blk != null) {
+      result.add(ReaderFlowItem.statusBlock(blk));
+      for (var j = blk.startIdx; j <= blk.endIdx; j++) {
+        final pidKey = sentences[j].pid?.trim().toUpperCase();
+        if (pidKey != null && pidKey.isNotEmpty) {
+          final matched = byPidUpper.remove(pidKey);
+          if (matched != null) {
+            for (final illu in matched) {
+              result.add(ReaderFlowItem.illustration(illu));
+            }
+          }
+        }
+      }
+      idx = blk.endIdx + 1;
+      continue;
+    }
+
+    final s = sentences[idx];
     result.add(ReaderFlowItem.sentence(s));
     final pidKey = s.pid?.trim().toUpperCase();
     if (pidKey != null && pidKey.isNotEmpty) {
@@ -186,6 +236,7 @@ List<ReaderFlowItem> buildReaderFlowItems(
         }
       }
     }
+    idx += 1;
   }
 
   for (final illu in endList) {
@@ -195,7 +246,7 @@ List<ReaderFlowItem> buildReaderFlowItems(
   return result;
 }
 
-/// 페이지 모드에서 문장(가중치 1)과 삽화(가중치 2~3)를 균형 있게 페이지별로 슬라이싱합니다.
+/// 페이지 모드에서 문장(가중치 1), 삽화(가중치 2~3), 상태창 블록을 균형 있게 페이지별로 슬라이싱합니다.
 List<List<ReaderFlowItem>> paginateReaderFlowItems(
   List<ReaderFlowItem> flowItems,
   int sentencesPerPage,
@@ -209,7 +260,14 @@ List<List<ReaderFlowItem>> paginateReaderFlowItems(
   var currentWeight = 0;
 
   for (final item in flowItems) {
-    final w = item.isIllustration ? illuWeight : 1;
+    final int w;
+    if (item.isIllustration) {
+      w = illuWeight;
+    } else if (item.isStatusBlock && item.statusBlock != null) {
+      w = (item.statusBlock!.sentences.length * 0.65).ceil().clamp(2, maxWeight);
+    } else {
+      w = 1;
+    }
     if (current.isNotEmpty && currentWeight + w > maxWeight) {
       pages.add(current);
       current = <ReaderFlowItem>[];
@@ -235,8 +293,7 @@ int findFlowPageForPid(List<List<ReaderFlowItem>> pages, String targetPid) {
   if (targetUpper.isEmpty || pages.isEmpty) return 0;
   for (var p = 0; p < pages.length; p++) {
     for (final item in pages[p]) {
-      final pid = item.sentence?.pid?.trim().toUpperCase();
-      if (pid == targetUpper) {
+      if (item.containsPid(targetUpper)) {
         return p;
       }
     }
@@ -249,7 +306,7 @@ String? firstPidInFlowPage(
   List<Sentence> fallbackSentences = const [],
 ]) {
   for (final item in page) {
-    final pid = item.sentence?.pid;
+    final pid = item.primaryPid;
     if (pid != null && pid.isNotEmpty) return pid;
   }
   if (fallbackSentences.isNotEmpty) {

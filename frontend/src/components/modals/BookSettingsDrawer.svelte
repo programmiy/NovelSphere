@@ -51,6 +51,7 @@
   let endEp = $state('');
   let includeIllustrations = $state(true);
   let includeOriginal = $state(false);
+  let formatStatusHud = $state(true);
 
   // Illustrations state
   let illustrations = $state<IllustrationItem[]>([]);
@@ -70,6 +71,7 @@
     if (e && /^\d+$/.test(e)) params.set('end_ep', e);
     params.set('include_illustrations', String(includeIllustrations));
     params.set('include_original', String(includeOriginal));
+    params.set('format_status_hud', String(formatStatusHud));
     return `/api/books/${encodeURIComponent(folder)}/export/epub?${params.toString()}`;
   });
 
@@ -589,6 +591,10 @@
         <label class="check-line">
           <input type="checkbox" bind:checked={includeOriginal} />
           <span>일본어 원문 병기</span>
+        </label>
+        <label class="check-line">
+          <input type="checkbox" bind:checked={formatStatusHud} />
+          <span>상태창·감정 HUD 카드 서식 적용</span>
         </label>
 
         <div class="sec-actions">

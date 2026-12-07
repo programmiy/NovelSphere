@@ -18,6 +18,7 @@ from xml.sax.saxutils import escape as xml_escape
 
 from server.database import get_sqlite_conn
 from server.services.illustration_service import resolve_illustration_abs_path
+from server.services.status_window_service import detect_status_blocks
 from server.settings import settings
 
 # --- 6대 루비/방점 파싱 정규식 (mobile_app/lib/ui/viewer/novel_ruby_text.dart 동기화) ---
@@ -287,7 +288,137 @@ figure.novel-illu figcaption {
   border-left: 3px solid #9c7a3c;
   font-size: 0.92em;
 }
+aside.status-hud-card {
+  margin: 1.2em 0;
+  padding: 0.85em 1em;
+  border: 1px solid #b89f6d;
+  border-left: 4px solid #8c6227;
+  border-radius: 6px;
+  background: #f8f5ec;
+  page-break-inside: avoid;
+}
+aside.status-hud-appraisal {
+  border-left-color: #2f6f73;
+  background: #f1f6f6;
+}
+aside.status-hud-profile {
+  border-left-color: #6b5b95;
+  background: #f5f3f9;
+}
+.status-hud-header {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  padding-bottom: 0.45em;
+  margin-bottom: 0.5em;
+  border-bottom: 1px solid #dcd3be;
+  font-weight: 700;
+}
+.status-hud-badge {
+  font-size: 0.72em;
+  letter-spacing: 0.06em;
+  padding: 0.12em 0.45em;
+  border-radius: 3px;
+  background: #3d3529;
+  color: #fff;
+}
+.status-hud-title {
+  font-size: 0.98em;
+}
+.status-hud-section {
+  margin-top: 0.55em;
+  margin-bottom: 0.2em;
+  font-size: 0.86em;
+  font-weight: 700;
+  color: #5d4a2f;
+  border-bottom: 1px dashed #d4c9b0;
+}
+.status-hud-kv-row {
+  margin: 0.25em 0;
+  font-size: 0.92em;
+  line-height: 1.5;
+}
+.status-hud-kv-item {
+  display: inline-block;
+  margin-right: 0.9em;
+}
+.status-hud-key {
+  font-weight: 700;
+  color: #4a3f31;
+  margin-right: 0.35em;
+}
+.status-hud-key::after {
+  content: ":";
+}
+.status-hud-val {
+  color: #1f1b18;
+}
+.status-hud-empty {
+  color: #888;
+}
+.status-hud-cont {
+  margin: 0.18em 0;
+}
+.status-hud-chip {
+  display: inline-block;
+  padding: 0.1em 0.48em;
+  font-size: 0.88em;
+  border: 1px solid #cfc4ab;
+  border-radius: 4px;
+  background: #fffdf8;
+}
+.status-hud-orig {
+  margin-top: 0.1em;
+  margin-bottom: 0.35em;
+}
 """
+
+
+def _render_status_hud_xhtml(block: Dict[str, Any], include_original: bool = False) -> str:
+    kind = block.get("kind") or "status"
+    badge_map = {"status": "STATUS", "appraisal": "APPRAISAL", "profile": "PROFILE"}
+    badge = badge_map.get(kind, "STATUS")
+    title = str(block.get("title") or "스테이터스")
+
+    inner: List[str] = [
+        f'<div class="status-hud-header"><span class="status-hud-badge">{badge}</span>'
+        f'<span class="status-hud-title">{render_novel_ruby_xhtml(title)}</span></div>'
+    ]
+    rendered_first_header = False
+    for row in block.get("rows") or []:
+        rtype = row.get("row_type")
+        trans = (row.get("translated") or "").strip()
+        orig = (row.get("original") or "").strip()
+        display = trans or orig
+
+        if rtype == "border":
+            continue
+        if rtype == "header":
+            if not rendered_first_header and display == title:
+                rendered_first_header = True
+                continue
+            inner.append(f'<div class="status-hud-section">{render_novel_ruby_xhtml(display)}</div>')
+        elif rtype == "section":
+            sec = row.get("section_name") or display
+            inner.append(f'<div class="status-hud-section">{render_novel_ruby_xhtml(sec)}</div>')
+        elif rtype == "kv":
+            items_html: List[str] = []
+            for p in row.get("pairs") or []:
+                k_html = render_novel_ruby_xhtml(p.get("key") or "")
+                v_raw = (p.get("value") or "").strip()
+                v_html = render_novel_ruby_xhtml(v_raw) if v_raw else '<span class="status-hud-empty">—</span>'
+                items_html.append(
+                    f'<span class="status-hud-kv-item"><span class="status-hud-key">{k_html}</span>'
+                    f'<span class="status-hud-val">{v_html}</span></span>'
+                )
+            inner.append(f'<div class="status-hud-kv-row">{"".join(items_html)}</div>')
+        else:
+            inner.append(f'<div class="status-hud-cont"><span class="status-hud-chip">{render_novel_ruby_xhtml(display)}</span></div>')
+
+        if include_original and orig and trans:
+            inner.append(f'<p class="novel-orig status-hud-orig">{render_novel_ruby_xhtml(orig)}</p>')
+
+    return f'<aside class="status-hud-card status-hud-{xml_escape(kind)}">\n{"".join(p + chr(10) for p in inner)}</aside>'
 
 
 def build_epub_bytes(
@@ -296,6 +427,7 @@ def build_epub_bytes(
     end_ep: Optional[int] = None,
     include_illustrations: bool = True,
     include_original: bool = False,
+    format_status_hud: bool = True,
 ) -> Tuple[bytes, str]:
     """
     지정된 작품(folder_name)의 번역 데이터·루비·삽화·메타데이터를 EPUB 3.0 바이트로 빌드합니다.
@@ -492,7 +624,22 @@ def build_epub_bytes(
                 chap["rows"],
                 key=lambda r: (_pid_sort_key(r.get("pid")), r.get("timestamp") or 0, r.get("id") or 0),
             )
-            for row in sorted_rows:
+            blocks = detect_status_blocks(sorted_rows) if format_status_hud else []
+            block_by_start = {b["start_idx"]: b for b in blocks}
+            row_idx = 0
+            while row_idx < len(sorted_rows):
+                blk = block_by_start.get(row_idx)
+                if blk is not None:
+                    body_parts.append(_render_status_hud_xhtml(blk, include_original=include_original))
+                    for b_row in blk.get("rows") or []:
+                        b_pid = (b_row.get("pid") or "").strip()
+                        if b_pid and b_pid in ch_illus and b_pid not in used_illu_pids:
+                            body_parts.append(_render_figures(ch_illus[b_pid]))
+                            used_illu_pids.add(b_pid)
+                    row_idx = int(blk["end_idx"]) + 1
+                    continue
+
+                row = sorted_rows[row_idx]
                 trans = (row.get("translated") or "").strip()
                 orig = (row.get("original") or "").strip()
                 pid = (row.get("pid") or "").strip()
@@ -503,9 +650,10 @@ def build_epub_bytes(
                 if include_original and orig and trans:
                     body_parts.append(f'<p class="novel-orig">{render_novel_ruby_xhtml(orig)}</p>')
 
-                if pid and pid in ch_illus:
+                if pid and pid in ch_illus and pid not in used_illu_pids:
                     body_parts.append(_render_figures(ch_illus[pid]))
                     used_illu_pids.add(pid)
+                row_idx += 1
 
             for after_k, figs in ch_illus.items():
                 if after_k not in used_illu_pids:

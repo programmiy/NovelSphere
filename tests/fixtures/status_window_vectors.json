@@ -1,0 +1,377 @@
+{
+  "block_cases": [
+    {
+      "name": "framed_litrpg",
+      "rows": [
+        {"id": 1, "pid": "p1", "original": "俺は念じる。", "translated": "나는 마음속으로 외쳤다."},
+        {"id": 2, "pid": "p2", "original": "＝＝＝＝＝＝", "translated": "＝＝＝＝＝＝"},
+        {"id": 3, "pid": "p3", "original": "【ステータス】", "translated": "【스테이터스】"},
+        {"id": 4, "pid": "p4", "original": "名前：アレン", "translated": "이름: 아렌"},
+        {"id": 5, "pid": "p5", "original": "レベル：12", "translated": "레벨: 12"},
+        {"id": 6, "pid": "p6", "original": "HP：340 / 340", "translated": "HP: 340 / 340"},
+        {"id": 7, "pid": "p7", "original": "MP：120 / 120", "translated": "MP: 120 / 120"},
+        {"id": 8, "pid": "p8", "original": "スキル：《火炎魔法》《鑑定》", "translated": "스킬: 《화염 마법》《감정》"},
+        {"id": 9, "pid": "p9", "original": "＝＝＝＝＝＝", "translated": "＝＝＝＝＝＝"},
+        {"id": 10, "pid": "p10", "original": "よし、成長している。", "translated": "좋아, 성장하고 있어."}
+      ],
+      "expected_blocks": [
+        {
+          "framed": true,
+          "kind": "status",
+          "entity_key": "아렌",
+          "start_pid": "p2",
+          "end_pid": "p9",
+          "row_count": 8,
+          "expected_stats": {
+            "이름": "아렌",
+            "레벨": "12",
+            "HP": "340 / 340",
+            "MP": "120 / 120"
+          },
+          "list_keys_subset": ["스킬"],
+          "drift_pids": []
+        }
+      ]
+    },
+    {
+      "name": "before_after_same_chapter",
+      "rows": [
+        {"id": 11, "pid": "L88", "original": "私はひと時の午睡を満喫した。", "translated": "나는 잠깐 동안의 낮잠을 만끽했다."},
+        {"id": 12, "pid": "L92", "original": "◆エリス（before）", "translated": "◆엘리스（before）"},
+        {"id": 13, "pid": "L93", "original": "種族　：人間", "translated": "종족　：인간"},
+        {"id": 14, "pid": "L94", "original": "職業　：メイド", "translated": "직업　：메이드"},
+        {"id": 15, "pid": "L95", "original": "特性　：復讐心（対魔族 攻撃力ＵＰ）", "translated": "특성　：복수심（대마족 공격력 UP）"},
+        {"id": 16, "pid": "L96", "original": "スキル：捨て身", "translated": "스킬：필사"},
+        {"id": 17, "pid": "L97", "original": "装備　：フレイムダガー", "translated": "장비　：플레임 대거"},
+        {"id": 18, "pid": "L98", "original": "メイド服", "translated": "메이드복"},
+        {"id": 19, "pid": "L100", "original": "◆エリス（after）", "translated": "◆엘리스（after）"},
+        {"id": 20, "pid": "L101", "original": "種族　：獣人（猫）", "translated": "종족　：수인（고양이）"},
+        {"id": 21, "pid": "L102", "original": "職業　：化け猫メイド", "translated": "직업　：바케네코 메이드"},
+        {"id": 22, "pid": "L103", "original": "特性　：忠誠心（アッシュノルドがパーティにいると全ステータスＵＰ）", "translated": "특성　：충성심（애쉬놀드가 파티에 있으면 모든 스탯 UP）"},
+        {"id": 23, "pid": "L104", "original": "スキル：変化(へんげ)", "translated": "스킬: 변화"},
+        {"id": 24, "pid": "L105", "original": "連続攻撃", "translated": "연속 공격"},
+        {"id": 25, "pid": "L106", "original": "アサシンアイ（クリティカル率大幅ＵＰ）", "translated": "어쌔신 아이 (크리티컬 확률 대폭 상승)"},
+        {"id": 26, "pid": "L107", "original": "調合", "translated": "조합"}
+      ],
+      "expected_blocks": [
+        {
+          "framed": false,
+          "kind": "status",
+          "entity_key": "엘리스",
+          "start_pid": "L92",
+          "end_pid": "L98",
+          "row_count": 7,
+          "expected_stats": {
+            "종족": "인간",
+            "직업": "메이드"
+          },
+          "list_keys_subset": ["스킬", "장비"],
+          "drift_pids": []
+        },
+        {
+          "framed": false,
+          "kind": "status",
+          "entity_key": "엘리스",
+          "start_pid": "L100",
+          "end_pid": "L107",
+          "row_count": 8,
+          "expected_stats": {
+            "종족": "수인(고양이)",
+            "직업": "바케네코 메이드"
+          },
+          "list_keys_subset": ["스킬"],
+          "drift_pids": []
+        }
+      ]
+    },
+    {
+      "name": "bracket_header_slash_ranks",
+      "rows": [
+        {"id": 30, "pid": "L328", "original": "俺はそのウィンドウに目を向ける。", "translated": "나는 그 윈도우로 시선을 향한다."},
+        {"id": 31, "pid": "L330", "original": "【名前】：水瀬(みなせ)　柚希(ゆずき)　　【総合評価】：73,100", "translated": "【이름】：미나세 유즈키　　【종합 평가】：73,100"},
+        {"id": 32, "pid": "L331", "original": "【通常スキル】", "translated": "【통상 스킬】"},
+        {"id": 33, "pid": "L332", "original": "筋力：D　　/　耐久力：C　　/　敏捷度：E　　/　器用度：D", "translated": "근력：D　　/　내구력：C　　/　민첩성：E　　/　손재주：D"},
+        {"id": 34, "pid": "L333", "original": "魔力：F　　/　精神力：AAA　/　幸運：A", "translated": "마력：F　　/　정신력：AAA　/　행운：A"},
+        {"id": 35, "pid": "L334", "original": "【耐性スキル】", "translated": "【내성 스킬】"},
+        {"id": 36, "pid": "L335", "original": "斬撃耐性：D　　/　睡眠耐性：C　　/　毒耐性：D", "translated": "참격 내성：D　　/　수면 내성：C　　/　독 내성：D"},
+        {"id": 37, "pid": "L338", "original": "「なぁ……今まで通りか？」", "translated": "「저기…… 지금까지처럼인가?」"}
+      ],
+      "expected_blocks": [
+        {
+          "framed": false,
+          "kind": "status",
+          "entity_key": "미나세유즈키",
+          "start_pid": "L330",
+          "end_pid": "L335",
+          "row_count": 6,
+          "expected_stats": {
+            "이름": "미나세 유즈키",
+            "종합 평가": "73,100",
+            "근력": "D",
+            "내구력": "C",
+            "민첩성": "E",
+            "손재주": "D",
+            "마력": "F",
+            "정신력": "AAA",
+            "행운": "A",
+            "참격 내성": "D",
+            "독 내성": "D"
+          },
+          "drift_pids": []
+        }
+      ]
+    },
+    {
+      "name": "unframed_inline_multi_pair",
+      "rows": [
+        {"id": 40, "pid": "p73", "original": "力を行使してみた結果はこれだ。", "translated": "힘을 행사해 본 결과가 바로 이것이다."},
+        {"id": 41, "pid": "p75", "original": "名前：オルグス・ダイダロス", "translated": "이름: 오르구스 다이달로스"},
+        {"id": 42, "pid": "p76", "original": "年齢：28　性別：男　種族：人族", "translated": "나이: 28 성별: 남 종족: 인족"},
+        {"id": 43, "pid": "p77", "original": "武勇：12　統率：14　知力：21　内政：5　魅力：3", "translated": "무용: 12 통솔: 14 지력: 21 내정: 5 매력: 3"},
+        {"id": 44, "pid": "p78", "original": "地位：アレクサ王国王位継承権第一位の王子", "translated": "지위: 알렉사 왕국 왕위 계승권 제1위 왕자"},
+        {"id": 45, "pid": "p80", "original": "力の行使で表示された数値は、才能の最大値である。", "translated": "힘의 행사로 표시된 수치는 재능의 최댓값이다."}
+      ],
+      "expected_blocks": [
+        {
+          "framed": false,
+          "kind": "status",
+          "entity_key": "오르구스다이달로스",
+          "start_pid": "p75",
+          "end_pid": "p78",
+          "row_count": 4,
+          "expected_stats": {
+            "이름": "오르구스 다이달로스",
+            "나이": "28",
+            "성별": "남",
+            "종족": "인족",
+            "무용": "12",
+            "통솔": "14",
+            "지력": "21",
+            "내정": "5",
+            "매력": "3"
+          },
+          "drift_pids": []
+        }
+      ]
+    },
+    {
+      "name": "unframed_fullwidth_digits",
+      "rows": [
+        {"id": 50, "pid": "p3", "original": "「ステータスオープン！」", "translated": "「스테이터스 오픈!」"},
+        {"id": 51, "pid": "p6", "original": "種族：人間", "translated": "종족: 인간"},
+        {"id": 52, "pid": "p8", "original": "レベル：８０", "translated": "레벨: ８０"},
+        {"id": 53, "pid": "p10", "original": "固有スキル：悪の枢軸（ディクテイター）　魅了", "translated": "고유 스킬: 악의 축(디크테이터) 매료"},
+        {"id": 54, "pid": "p12", "original": "職種：暗黒騎士（テラーナイト）", "translated": "직종: 암흑 나이트(테러 나이트)"},
+        {"id": 55, "pid": "p14", "original": "熟練度：７５", "translated": "숙련도: ７５"},
+        {"id": 56, "pid": "p19", "original": "１０歳でもうこの完成度とは……。", "translated": "10살인데 벌써 이 완성도라니……."}
+      ],
+      "expected_blocks": [
+        {
+          "framed": false,
+          "kind": "status",
+          "entity_key": "",
+          "start_pid": "p6",
+          "end_pid": "p14",
+          "row_count": 5,
+          "expected_stats": {
+            "종족": "인간",
+            "레벨": "80",
+            "직종": "암흑 나이트(테러 나이트)",
+            "숙련도": "75"
+          },
+          "drift_pids": []
+        }
+      ]
+    },
+    {
+      "name": "item_appraisal_long_desc",
+      "rows": [
+        {"id": 60, "pid": "p87", "original": "鑑定スキルを使った。", "translated": "감정 스킬을 사용했다."},
+        {"id": 61, "pid": "p89", "original": "名前：魔剣黒鴉", "translated": "이름: 마검 흑아"},
+        {"id": 62, "pid": "p90", "original": "詳細：使用者の魔力を強制的に吸い取り力に変える魔剣。使用者が剣に認められるまで魔力を吸い続ける事から、別名“吸魔剣黒鴉”と呼ばれている。", "translated": "상세: 사용자의 마력을 강제로 빨아들여 힘으로 바꾸는 마검. 사용자가 검에게 인정받을 때까지 마력을 계속 빨아들이기에 별명이 흡마검 흑아다."},
+        {"id": 63, "pid": "p91", "original": "制作者：不明", "translated": "제작자: 불명"},
+        {"id": 64, "pid": "p93", "original": "ブフォ、魔剣だよ。", "translated": "푸훗, 마검이라고."}
+      ],
+      "expected_blocks": [
+        {
+          "framed": false,
+          "kind": "appraisal",
+          "entity_key": "마검흑아",
+          "start_pid": "p89",
+          "end_pid": "p91",
+          "row_count": 3,
+          "expected_stats": {
+            "이름": "마검 흑아",
+            "제작자": "불명"
+          },
+          "drift_pids": []
+        }
+      ]
+    },
+    {
+      "name": "bracket_key_no_colon",
+      "rows": [
+        {"id": 70, "pid": "L395", "original": "よし、まだ見てないステータスを見ちゃうぞ。", "translated": "좋아, 아직 안 본 스테이터스를 마저 볼까."},
+        {"id": 71, "pid": "L397", "original": "【特殊スキル】なし", "translated": "【특수 스킬】 없음"},
+        {"id": 72, "pid": "L398", "original": "【レアスキル】", "translated": "【레어 스킬】"},
+        {"id": 73, "pid": "L400", "original": "【バッドステータス】なし", "translated": "【배드 스테이터스】 없음"},
+        {"id": 74, "pid": "L401", "original": "【称号】", "translated": "【칭호】"},
+        {"id": 75, "pid": "L402", "original": "女神メディアに見初められた", "translated": "여신 메디아에게 눈에 든"},
+        {"id": 76, "pid": "L405", "original": "「ええっと……この伏せられてるスキルはなんだ？」", "translated": "「저기…… 이 가려져 있는 스킬은 뭐지?」"}
+      ],
+      "expected_blocks": [
+        {
+          "framed": false,
+          "kind": "status",
+          "entity_key": "",
+          "start_pid": "L397",
+          "end_pid": "L402",
+          "row_count": 5,
+          "expected_stats": {
+            "배드 스테이터스": "없음"
+          },
+          "list_keys_subset": ["특수 스킬", "칭호"],
+          "drift_pids": []
+        }
+      ]
+    },
+    {
+      "name": "profile_card_empty_values",
+      "rows": [
+        {"id": 80, "pid": "p28", "original": "八木沢先生から回ってきた一枚の紙きれ。", "translated": "야기사와 선생님으로부터 돌려져 온 종이쪽지 한 장."},
+        {"id": 81, "pid": "p30", "original": "『自己紹介カード』", "translated": "『자기소개 카드』"},
+        {"id": 82, "pid": "p32", "original": "名前：", "translated": "이름:"},
+        {"id": 83, "pid": "p33", "original": "出身中：", "translated": "출신 중:"},
+        {"id": 84, "pid": "p34", "original": "趣味：", "translated": "취미:"},
+        {"id": 85, "pid": "p35", "original": "好きなもの（食べ物、人など）：", "translated": "좋아하는 것(음식, 사람 등):"},
+        {"id": 86, "pid": "p36", "original": "クラスの皆に一言：", "translated": "반 친구들에게 한마디:"},
+        {"id": 87, "pid": "p38", "original": "「はあ……」", "translated": "「하아……」"}
+      ],
+      "expected_blocks": [
+        {
+          "framed": false,
+          "kind": "profile",
+          "entity_key": "",
+          "start_pid": "p30",
+          "end_pid": "p36",
+          "row_count": 6,
+          "expected_stats": {},
+          "drift_pids": []
+        }
+      ]
+    },
+    {
+      "name": "neg_scene_break_dialogue",
+      "rows": [
+        {"id": 90, "pid": "p130", "original": "＊＊＊＊", "translated": "****"},
+        {"id": 91, "pid": "p132", "original": "「はぁー、また愛羅にフラれた……」", "translated": "「하아~, 또 아이라에게 차였다……」"},
+        {"id": 92, "pid": "p133", "original": "愛羅が教室を去った後、一輝は肩を落としてしょんぼりとしていた。", "translated": "아이라가 교실을 떠난 후, 카즈키는 어깨를 축 늘어뜨리고 시무룩해 있었다."},
+        {"id": 93, "pid": "p137", "original": "出席番号１番、一輝。", "translated": "출석번호 1번, 잇키."}
+      ],
+      "expected_blocks": []
+    },
+    {
+      "name": "neg_narrative_and_time",
+      "rows": [
+        {"id": 100, "pid": "p1", "original": "ステータスプレートを見た僕は愕然と声を漏らした。", "translated": "상태창을 본 나는 아연실색한 목소리를 흘렸다."},
+        {"id": 101, "pid": "p2", "original": "12:30に会うことにした。", "translated": "12:30에 만나기로 했다."},
+        {"id": 102, "pid": "p3", "original": "比率は3:1だった。", "translated": "비율은 3:1이었다."},
+        {"id": 103, "pid": "p4", "original": "URLは https://example.com だった。", "translated": "URL은 https://example.com 이었다."}
+      ],
+      "expected_blocks": []
+    },
+    {
+      "name": "neg_dialogue_colons",
+      "rows": [
+        {"id": 110, "pid": "p1", "original": "「名前：アレンって言ったよな？」", "translated": "「이름: 아렌이라고 했지?」"},
+        {"id": 111, "pid": "p2", "original": "「レベル：12だって！」", "translated": "「레벨: 12래!」"},
+        {"id": 112, "pid": "p3", "original": "「スキル：鑑定だよ！」", "translated": "「스킬: 감정이야!」"}
+      ],
+      "expected_blocks": []
+    }
+  ],
+  "numeric_drift_cases": [
+    {
+      "name": "transposed_level_digits",
+      "original": "レベル：４５",
+      "translated": "레벨: 54",
+      "expected_has_drift": true,
+      "expected_original_numbers": ["45"],
+      "expected_translated_numbers": ["54"]
+    },
+    {
+      "name": "dropped_zero_in_hp",
+      "original": "HP：1,200 / 1,200",
+      "translated": "HP: 120 / 1200",
+      "expected_has_drift": true,
+      "expected_original_numbers": ["1200", "1200"],
+      "expected_translated_numbers": ["120", "1200"]
+    },
+    {
+      "name": "fullwidth_to_halfwidth_match",
+      "original": "レベル：８０",
+      "translated": "레벨: 80",
+      "expected_has_drift": false
+    },
+    {
+      "name": "grouped_thousands_match",
+      "original": "【総合評価】：73,100",
+      "translated": "【종합 평가】：73,100",
+      "expected_has_drift": false
+    },
+    {
+      "name": "cjk_ordinal_no_arabic_in_orig",
+      "original": "地位：アレクサ王国王位継承権第一位の王子",
+      "translated": "지위: 알렉사 왕국 왕위 계승권 제1위 왕자",
+      "expected_has_drift": false
+    },
+    {
+      "name": "mixed_arabic_and_cjk_numeral",
+      "original": "年齢：28　第一王子",
+      "translated": "나이: 28 제1왕자",
+      "expected_has_drift": false
+    },
+    {
+      "name": "ruby_numbers_ignored",
+      "original": "｜LV99《レベルきゅうじゅうきゅう》：120",
+      "translated": "｜레벨《LV99》: 120",
+      "expected_has_drift": false
+    },
+    {
+      "name": "three_sizes_fullwidth_bwh",
+      "original": "スリーサイズ：Ｂ68　Ｗ50　Ｈ72",
+      "translated": "쓰리 사이즈：B68 W50 H72",
+      "expected_has_drift": false
+    }
+  ],
+  "diff_cases": [
+    {
+      "name": "litrpg_growth_and_rank_up",
+      "prev_rows": [
+        {"id": 1, "pid": "p1", "original": "【ステータス】", "translated": "【스테이터스】"},
+        {"id": 2, "pid": "p2", "original": "名前：アレン", "translated": "이름: 아렌"},
+        {"id": 3, "pid": "p3", "original": "種族：人間", "translated": "종족: 인간"},
+        {"id": 4, "pid": "p4", "original": "レベル：12", "translated": "레벨: 12"},
+        {"id": 5, "pid": "p5", "original": "筋力：D　　/　魔力：B", "translated": "근력: D　　/　마력: B"},
+        {"id": 6, "pid": "p6", "original": "スキル：捨て身、鑑定", "translated": "스킬: 필사, 감정"}
+      ],
+      "curr_rows": [
+        {"id": 10, "pid": "p1", "original": "【ステータス】", "translated": "【스테이터스】"},
+        {"id": 11, "pid": "p2", "original": "名前：アレン", "translated": "이름: 아렌"},
+        {"id": 12, "pid": "p3", "original": "種族：수인", "translated": "종족: 수인"},
+        {"id": 13, "pid": "p4", "original": "レベル：15", "translated": "레벨: 15"},
+        {"id": 14, "pid": "p5", "original": "筋力：C+　　/　魔力：C", "translated": "근력: C+　　/　마력: C"},
+        {"id": 15, "pid": "p6", "original": "スキル：鑑定、火炎耐性", "translated": "스킬: 감정, 화염 내성"}
+      ],
+      "expected_has_changes": true,
+      "expected_entries": [
+        {"key": "레벨", "kind": "numeric", "prev": "12", "curr": "15", "delta": 3, "direction": "up"},
+        {"key": "근력", "kind": "rank", "prev": "D", "curr": "C+", "direction": "up"},
+        {"key": "마력", "kind": "rank", "prev": "B", "curr": "C", "direction": "down"},
+        {"key": "종족", "kind": "text", "prev": "인간", "curr": "수인", "direction": "changed"}
+      ],
+      "expected_added_skills": ["화염 내성"],
+      "expected_removed_skills": ["필사"]
+    }
+  ]
+}

@@ -1,3 +1,5 @@
+import { detectStatusBlocks } from './status_hud.js?v=1.0';
+
 document.addEventListener('DOMContentLoaded', async () => {
     // --- DOM Elements ---
     const bookTitleElement = document.getElementById('book-title');
@@ -46,6 +48,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     const toggleOriginalSwitch = document.getElementById('toggle-original-switch');
     const dialogueFocusBtn = document.getElementById('dialogue-focus-btn');
     const toggleDialogueFocusSwitch = document.getElementById('toggle-dialogue-focus-switch');
+    const toggleStatusHudSwitch = document.getElementById('toggle-status-hud-switch');
+    const toggleBookStatusHudDisableSwitch = document.getElementById('toggle-book-status-hud-disable-switch');
+    const bookStatusHudSection = document.getElementById('book-status-hud-section');
     const ambientSoundBtn = document.getElementById('ambient-sound-btn');
     const ambientTrackStatus = document.getElementById('ambient-track-status');
     const ambientVolumeSlider = document.getElementById('ambient-volume-slider');
@@ -94,6 +99,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     let currentChapterItems = [];
     let currentChapterIllustrations = [];
     let currentChapterFlowItems = [];
+    let currentChapterDiffMap = new Map();
+    let rawViewBlockKeys = new Set();
+    let diffOpenBlockKeys = new Set();
+    let collapsedBlockKeys = new Set();
     let pages = [];
     let currentPageInChapter = 0;
     let saveTimeout = null;
@@ -111,8 +120,16 @@ document.addEventListener('DOMContentLoaded', async () => {
         width: 840,
         mode: 'paging',  // 'paging', 'scroll'
         showOriginal: false,
-        dialogueFocus: false
+        dialogueFocus: false,
+        statusHud: true,
+        disabledHudBooks: []
     };
+
+    function isStatusHudActiveForBook() {
+        if (!prefs.statusHud) return false;
+        const disabled = Array.isArray(prefs.disabledHudBooks) ? prefs.disabledHudBooks : [];
+        return !bookName || !disabled.includes(bookName);
+    }
 
     // Touch State
     let touchStartX = 0;
@@ -345,6 +362,19 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (dialogueFocusBtn) dialogueFocusBtn.classList.toggle('active', Boolean(prefs.dialogueFocus));
         if (toggleDialogueFocusSwitch) toggleDialogueFocusSwitch.checked = Boolean(prefs.dialogueFocus);
 
+        // 8-1. Status HUD Mode
+        if (toggleStatusHudSwitch) toggleStatusHudSwitch.checked = Boolean(prefs.statusHud);
+        const disabledBooks = Array.isArray(prefs.disabledHudBooks) ? prefs.disabledHudBooks : [];
+        const isBookHudDisabled = Boolean(bookName && disabledBooks.includes(bookName));
+        if (toggleBookStatusHudDisableSwitch) {
+            toggleBookStatusHudDisableSwitch.checked = isBookHudDisabled;
+            toggleBookStatusHudDisableSwitch.disabled = !prefs.statusHud;
+        }
+        if (bookStatusHudSection) {
+            bookStatusHudSection.style.display = bookName ? '' : 'none';
+            bookStatusHudSection.style.opacity = prefs.statusHud ? '1' : '0.55';
+        }
+
         updateHeaderIcons();
     }
 
@@ -532,6 +562,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             } catch (_) {
                 currentChapterIllustrations = [];
             }
+            const expectedIdx = currentChapterIndex;
+            currentChapterDiffMap = new Map();
+            rawViewBlockKeys = new Set();
+            diffOpenBlockKeys = new Set();
+            collapsedBlockKeys = new Set();
             currentChapterFlowItems = buildChapterFlowItems(currentChapterItems, currentChapterIllustrations);
 
             // 검수완료 상태 주입 및 헤더 뱃지 갱신
@@ -545,13 +580,17 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                 let pageIndexToShow = 0;
                 if (startPid) {
-                    const foundPage = pages.findIndex(page => page.some(item => item.pid === startPid));
+                    const foundPage = pages.findIndex(page => page.some(item => itemMatchesPid(item, startPid)));
                     if (foundPage !== -1) pageIndexToShow = foundPage;
                 } else if (pagePosition === 'last') {
                     pageIndexToShow = pages.length - 1;
                 }
 
                 renderPage(pageIndexToShow, true);
+            }
+
+            if (currentChapterFlowItems.some(it => it._isStatusBlock)) {
+                fetchChapterStatusDiffs(chapterUrl, chapterTitle, expectedIdx);
             }
 
             updateProgress();
@@ -643,7 +682,16 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
-    // --- Chapter Flow Assembly (Sentences + Inline Illustrations) ---
+    function itemMatchesPid(item, targetPid) {
+        if (!item || !targetPid) return false;
+        if (item.pid === targetPid) return true;
+        if (item._isStatusBlock && Array.isArray(item.pids)) {
+            return item.pids.includes(targetPid);
+        }
+        return false;
+    }
+
+    // --- Chapter Flow Assembly (Sentences + Inline Illustrations + Status HUD Blocks) ---
     function buildChapterFlowItems(sentences, illustrations) {
         const flow = [];
         const list = Array.isArray(illustrations) ? illustrations : [];
@@ -668,16 +716,97 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         }
 
+        const blocks = isStatusHudActiveForBook() ? detectStatusBlocks(sentences) : [];
+        const blockByStartIdx = new Map();
+        for (const blk of blocks) {
+            blockByStartIdx.set(blk.start_idx, blk);
+        }
+
         flow.push(...topList);
-        for (const sent of sentences) {
+        let idx = 0;
+        while (idx < sentences.length) {
+            const blk = blockByStartIdx.get(idx);
+            if (blk) {
+                const blockKey = blk.start_pid || `blk_${blk.block_index}`;
+                flow.push({
+                    _isStatusBlock: true,
+                    _isIllustration: false,
+                    _blockKey: blockKey,
+                    block: blk,
+                    pid: blk.start_pid || sentences[idx]?.pid || null,
+                    pids: blk.pids || [],
+                });
+                for (let j = blk.start_idx; j <= blk.end_idx; j++) {
+                    const key = (sentences[j]?.pid || '').trim().toUpperCase();
+                    if (key && byPid.has(key)) {
+                        flow.push(...byPid.get(key));
+                    }
+                }
+                idx = blk.end_idx + 1;
+                continue;
+            }
+
+            const sent = sentences[idx];
             flow.push({ ...sent, _isIllustration: false });
             const key = (sent.pid || '').trim().toUpperCase();
             if (key && byPid.has(key)) {
                 flow.push(...byPid.get(key));
             }
+            idx += 1;
         }
         flow.push(...endList);
         return flow;
+    }
+
+    async function fetchChapterStatusDiffs(chapterUrl, chapterTitle, expectedChapIdx) {
+        if (!bookName) return;
+        try {
+            const params = new URLSearchParams({ chapter_only: 'true' });
+            if (chapterUrl) params.set('up_to_url', chapterUrl);
+            if (chapterTitle) params.set('up_to_title', chapterTitle);
+            const res = await fetch(`/api/books/${encodeURIComponent(bookName)}/status-snapshots?${params.toString()}`, { cache: 'no-store' });
+            if (!res.ok || expectedChapIdx !== currentChapterIndex) return;
+            const data = await res.json();
+            if (expectedChapIdx !== currentChapterIndex) return;
+
+            const nextMap = new Map();
+            for (const b of data.blocks || []) {
+                const key = String(b.start_pid || `blk_${b.block_index}`);
+                if (b.diff) nextMap.set(key, b.diff);
+            }
+            currentChapterDiffMap = nextMap;
+            patchVisibleStatusDiffBadges();
+        } catch (_) {
+            // 오프라인/네트워크 오류 시 조용히 스킵 (로컬 HUD 렌더링 유지)
+        }
+    }
+
+    function patchVisibleStatusDiffBadges() {
+        contentArea.querySelectorAll('.status-hud-card').forEach(card => {
+            const key = card.dataset.blockKey || '';
+            const diff = currentChapterDiffMap.get(key);
+            if (!diff || !diff.has_changes) return;
+
+            const summary = card.querySelector('.status-hud-summary');
+            if (summary && !summary.querySelector('.status-hud-diff-pill')) {
+                const pill = document.createElement('span');
+                pill.className = 'status-hud-diff-pill';
+                pill.textContent = 'Δ 변화 있음';
+                summary.appendChild(pill);
+            }
+
+            const footer = card.querySelector('.status-hud-footer');
+            if (footer && !footer.querySelector('[data-hud-action="toggle-diff"]')) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'status-hud-action-btn';
+                btn.dataset.hudAction = 'toggle-diff';
+                btn.dataset.blockKey = key;
+                btn.setAttribute('aria-expanded', diffOpenBlockKeys.has(key) ? 'true' : 'false');
+                btn.textContent = diffOpenBlockKeys.has(key) ? 'Δ 변화 닫기' : 'Δ 변화 보기';
+                footer.prepend(btn);
+            }
+        });
     }
 
     function openIllustrationLightbox(imgUrl, caption) {
@@ -839,7 +968,160 @@ document.addEventListener('DOMContentLoaded', async () => {
                 </figure>
             `;
         }
+        if (item && item._isStatusBlock) {
+            return createStatusBlockHtml(item);
+        }
         return createItemHtml(item);
+    }
+
+    function renderDiffPanelHtml(diff) {
+        if (!diff || !diff.has_changes) return '';
+        const prevTitle = diff.prev_chapter_title ? `직전: ${escapeHtml(diff.prev_chapter_title)}` : '직전 스냅샷 대비';
+        const rowsHtml = [];
+
+        for (const e of diff.entries || []) {
+            if (e.kind === 'numeric') {
+                const sign = e.delta > 0 ? `+${e.delta}` : `${e.delta}`;
+                const cls = e.direction === 'up' ? 'is-up' : 'is-down';
+                rowsHtml.push(
+                    `<span class="status-diff-chip ${cls}"><strong>${escapeHtml(e.key)}</strong> ${escapeHtml(e.prev)} → ${escapeHtml(e.curr)} <em>(${sign})</em></span>`
+                );
+            } else if (e.kind === 'rank') {
+                const cls = e.direction === 'up' ? 'is-up' : 'is-down';
+                const arrow = e.direction === 'up' ? '▲' : '▼';
+                rowsHtml.push(
+                    `<span class="status-diff-chip ${cls}"><strong>${escapeHtml(e.key)}</strong> ${escapeHtml(e.prev)} → ${escapeHtml(e.curr)} ${arrow}</span>`
+                );
+            } else if (e.kind === 'added') {
+                rowsHtml.push(
+                    `<span class="status-diff-chip is-up"><strong>+ ${escapeHtml(e.key)}</strong> ${escapeHtml(e.curr)}</span>`
+                );
+            } else {
+                rowsHtml.push(
+                    `<span class="status-diff-chip is-changed"><strong>${escapeHtml(e.key)}</strong> ${escapeHtml(e.prev)} → ${escapeHtml(e.curr)}</span>`
+                );
+            }
+        }
+        for (const it of diff.added_items || []) {
+            rowsHtml.push(`<span class="status-diff-chip is-up">+ [${escapeHtml(it.category)}] ${escapeHtml(it.item)}</span>`);
+        }
+        for (const it of diff.removed_items || []) {
+            rowsHtml.push(`<span class="status-diff-chip is-down">- [${escapeHtml(it.category)}] ${escapeHtml(it.item)}</span>`);
+        }
+
+        return `
+            <div class="status-hud-diff-panel">
+                <div class="status-hud-diff-meta">${prevTitle}</div>
+                <div class="status-hud-diff-chips">${rowsHtml.join('')}</div>
+            </div>
+        `;
+    }
+
+    function createStatusRowHtml(row, blockTitle, isFirstHeader) {
+        const hasOriginal = Boolean(row.original);
+        const display = (row.translated || '').trim() || (row.original || '').trim();
+        const editBtnHtml = !isCurrentChapterReviewed
+            ? `<button type="button" class="paragraph-edit-btn" title="단락 번역문 수정 (PC: 더블클릭 / 모바일: 길게 누르기)"><span class="material-icons" style="font-size: 16px;">edit</span></button>`
+            : '';
+        const origHtml = (prefs.showOriginal && hasOriginal)
+            ? `<p class="original-text">${renderNovelRubyHtml(row.original)}</p>`
+            : '';
+        const drift = row.drift || { has_drift: false };
+        const driftBadgeHtml = drift.has_drift
+            ? `<span class="status-hud-drift-badge" title="원문 숫자(${escapeHtml((drift.original_numbers || []).join(', '))}) ≠ 번역 숫자(${escapeHtml((drift.translated_numbers || []).join(', '))})">⚠️ 수치 확인</span>`
+            : '';
+
+        let visualHtml = '';
+        if (row.row_type === 'border') {
+            return '';
+        } else if (row.row_type === 'header') {
+            if (isFirstHeader && display === blockTitle && !prefs.showOriginal && !drift.has_drift) {
+                return '';
+            }
+            visualHtml = `<div class="status-hud-kv-view status-hud-subtitle">${renderNovelRubyHtml(display)}${driftBadgeHtml}</div>`;
+        } else if (row.row_type === 'section') {
+            const sec = row.section_name || display;
+            visualHtml = `<div class="status-hud-kv-view status-hud-section-title">${renderNovelRubyHtml(sec)}${driftBadgeHtml}</div>`;
+        } else if (row.row_type === 'kv') {
+            const pairsHtml = (row.pairs || []).map(p => {
+                const kHtml = renderNovelRubyHtml(p.key || '');
+                const vRaw = (p.value || '').trim();
+                const vHtml = vRaw ? renderNovelRubyHtml(vRaw) : '<span class="status-hud-empty">—</span>';
+                return `<div class="status-hud-kv-pair"><span class="status-hud-kv-key">${kHtml}</span><span class="status-hud-kv-val">${vHtml}</span></div>`;
+            }).join('');
+            visualHtml = `<div class="status-hud-kv-view status-hud-kv-grid">${pairsHtml}${driftBadgeHtml}</div>`;
+        } else {
+            visualHtml = `<div class="status-hud-kv-view status-hud-cont-row"><span class="status-hud-skill-chip">${renderNovelRubyHtml(display)}</span>${driftBadgeHtml}</div>`;
+        }
+
+        return `
+            <div class="translation-item status-hud-row status-hud-row-${escapeHtml(row.row_type)}" data-id="${row.id ?? ''}" data-pid="${escapeHtml(row.pid || '')}" data-original="${escapeHtml(row.original || '')}" data-raw-translated="${escapeHtml(row.translated || '')}">
+                ${editBtnHtml}
+                ${origHtml}
+                ${visualHtml}
+                <p class="translated-text status-hud-edit-target" hidden>${formatDialogueText(row.translated || '')}</p>
+            </div>
+        `;
+    }
+
+    function createStatusBlockHtml(item) {
+        const block = item.block;
+        const key = item._blockKey;
+        const kind = block.kind || 'status';
+        const badgeMap = { status: 'STATUS', appraisal: 'APPRAISAL', profile: 'PROFILE' };
+        const badge = badgeMap[kind] || 'STATUS';
+        const diff = currentChapterDiffMap.get(key);
+        const isRaw = rawViewBlockKeys.has(key);
+        const isDiffOpen = diffOpenBlockKeys.has(key);
+        const isOpen = !collapsedBlockKeys.has(key);
+
+        const warnPill = block.drift_count > 0
+            ? `<span class="status-hud-warn-pill" title="원문과 번역문 숫자가 다른 행이 있습니다">⚠️ 수치 ${block.drift_count}</span>`
+            : '';
+        const diffPill = diff && diff.has_changes
+            ? `<span class="status-hud-diff-pill">Δ 변화 있음</span>`
+            : '';
+
+        let bodyHtml = '';
+        if (isDiffOpen && diff && diff.has_changes) {
+            bodyHtml += renderDiffPanelHtml(diff);
+        }
+        if (isRaw) {
+            bodyHtml += (block.rows || []).map(r => {
+                const matched = currentChapterItems.find(ci => (ci.id != null && ci.id === r.id) || (ci.pid && ci.pid === r.pid));
+                return createItemHtml(matched || r);
+            }).join('');
+        } else {
+            let sawFirstHeader = false;
+            bodyHtml += (block.rows || []).map(r => {
+                const firstHdr = r.row_type === 'header' && !sawFirstHeader;
+                if (firstHdr) sawFirstHeader = true;
+                return createStatusRowHtml(r, block.title, firstHdr);
+            }).join('');
+        }
+
+        const diffBtnHtml = diff && diff.has_changes
+            ? `<button type="button" class="status-hud-action-btn" data-hud-action="toggle-diff" data-block-key="${escapeHtml(key)}" aria-expanded="${isDiffOpen ? 'true' : 'false'}">${isDiffOpen ? 'Δ 변화 닫기' : 'Δ 변화 보기'}</button>`
+            : '';
+        const rawBtnHtml = `<button type="button" class="status-hud-action-btn" data-hud-action="toggle-raw" data-block-key="${escapeHtml(key)}" aria-pressed="${isRaw ? 'true' : 'false'}">${isRaw ? 'HUD 보기' : '원문 보기'}</button>`;
+
+        return `
+            <article class="status-hud-card status-hud-kind-${escapeHtml(kind)}" data-block-key="${escapeHtml(key)}" data-pid="${escapeHtml(item.pid || '')}">
+                <details class="status-hud-details" data-block-key="${escapeHtml(key)}"${isOpen ? ' open' : ''}>
+                    <summary class="status-hud-summary">
+                        <span class="status-hud-badge">${badge}</span>
+                        <span class="status-hud-title">${renderNovelRubyHtml(block.title)}</span>
+                        ${warnPill}
+                        ${diffPill}
+                    </summary>
+                    <div class="status-hud-body">${bodyHtml}</div>
+                </details>
+                <footer class="status-hud-footer">
+                    ${diffBtnHtml}
+                    ${rawBtnHtml}
+                </footer>
+            </article>
+        `;
     }
 
     function createItemHtml(item) {
@@ -1365,6 +1647,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         translationItem.classList.add('editing');
         activeEditingItem = translationItem;
         const translatedTextElement = translationItem.querySelector('.translated-text');
+        if (translatedTextElement && translatedTextElement.hasAttribute('hidden')) {
+            translatedTextElement.removeAttribute('hidden');
+        }
         
         // Find raw unparsed text from currentChapterItems or dataset so tags like 《...》 or (・) can be edited
         const itemId = parseInt(translationItem.dataset.id, 10);
@@ -1634,6 +1919,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const isDiag = isDialogueText(translationItem._originalRawText, translationItem.dataset.original);
                 translationItem.classList.toggle('is-dialogue', isDiag);
             }
+            if (translationItem.classList.contains('status-hud-row')) {
+                translatedTextElement.setAttribute('hidden', '');
+            }
         }
         const actionBox = translationItem.querySelector('.inline-edit-actions');
         if (actionBox) actionBox.remove();
@@ -1644,6 +1932,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     async function saveParagraphChanges(translationItem) {
+        const wasInsideStatusCard = Boolean(translationItem.closest('.status-hud-card'));
+        const isStatusHudRow = translationItem.classList.contains('status-hud-row');
         const translatedTextElement = translationItem.querySelector('.translated-text');
         const newTranslatedText = translatedTextElement.textContent.trim();
 
@@ -1674,6 +1964,22 @@ document.addEventListener('DOMContentLoaded', async () => {
             translatedTextElement.innerHTML = formatDialogueText(newTranslatedText);
             const isDiag = isDialogueText(newTranslatedText, itemData.original);
             translationItem.classList.toggle('is-dialogue', isDiag);
+            if (isStatusHudRow) {
+                translatedTextElement.setAttribute('hidden', '');
+            }
+            if (isStatusHudRow || wasInsideStatusCard) {
+                currentChapterFlowItems = buildChapterFlowItems(currentChapterItems, currentChapterIllustrations);
+                if (prefs.mode === 'scroll') {
+                    const prevY = window.scrollY || document.documentElement.scrollTop || 0;
+                    renderScrollMode();
+                    requestAnimationFrame(() => window.scrollTo({ top: prevY, behavior: 'instant' }));
+                } else {
+                    await repaginateAndRender();
+                }
+                if (currentChapterFlowItems.some(it => it._isStatusBlock)) {
+                    fetchChapterStatusDiffs(itemData.url, itemData.title, currentChapterIndex);
+                }
+            }
             showToast('번역문이 수정되었습니다.');
 
             // Background incremental sync with corpus_ai.db
@@ -1793,7 +2099,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         await paginate();
         let newPageIndex = 0;
         if (topItemPid) {
-            const foundPage = pages.findIndex(page => page.some(item => item.pid === topItemPid));
+            const foundPage = pages.findIndex(page => page.some(item => itemMatchesPid(item, topItemPid)));
             if (foundPage !== -1) newPageIndex = foundPage;
         }
         renderPage(newPageIndex, true);
@@ -1822,7 +2128,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
         }
         if (isMobile && mobileNavMode === 'swipe') return;
-        if (!window.getSelection().isCollapsed || e.target.closest('.paragraph-edit-btn') || e.target.closest('.novel-illustration-card')) {
+        if (!window.getSelection().isCollapsed || e.target.closest('.paragraph-edit-btn') || e.target.closest('.novel-illustration-card') || e.target.closest('.status-hud-summary') || e.target.closest('.status-hud-footer') || e.target.closest('.status-hud-action-btn') || e.target.closest('.status-hud-diff-panel')) {
             return;
         }
 
@@ -1934,8 +2240,34 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (item) enableEditing(item);
     });
 
-    // Hover edit button click & inline illustration lightbox open
-    contentArea.addEventListener('click', (e) => {
+    // Hover edit button click & inline illustration lightbox & Status HUD actions
+    contentArea.addEventListener('click', async (e) => {
+        const hudBtn = e.target.closest('[data-hud-action]');
+        if (hudBtn) {
+            e.stopPropagation();
+            const action = hudBtn.dataset.hudAction;
+            const key = hudBtn.dataset.blockKey || '';
+            const toggleCardInScroll = () => {
+                const prevY = window.scrollY || document.documentElement.scrollTop || 0;
+                renderScrollMode();
+                requestAnimationFrame(() => window.scrollTo({ top: prevY, behavior: 'instant' }));
+            };
+            if (action === 'toggle-raw' && key) {
+                if (rawViewBlockKeys.has(key)) rawViewBlockKeys.delete(key);
+                else rawViewBlockKeys.add(key);
+                if (prefs.mode === 'scroll') toggleCardInScroll();
+                else await repaginateAndRender();
+                return;
+            }
+            if (action === 'toggle-diff' && key) {
+                if (diffOpenBlockKeys.has(key)) diffOpenBlockKeys.delete(key);
+                else diffOpenBlockKeys.add(key);
+                if (prefs.mode === 'scroll') toggleCardInScroll();
+                else await repaginateAndRender();
+                return;
+            }
+        }
+
         const illuCard = e.target.closest('.novel-illustration-card');
         if (illuCard) {
             e.stopPropagation();
@@ -2248,6 +2580,52 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     if (toggleDialogueFocusSwitch) {
         toggleDialogueFocusSwitch.addEventListener('change', toggleDialogueFocus);
+    }
+
+    contentArea.addEventListener('toggle', (e) => {
+        const details = e.target;
+        if (!(details instanceof HTMLDetailsElement) || !details.classList.contains('status-hud-details')) return;
+        const key = details.dataset.blockKey || '';
+        if (!key) return;
+        if (details.open) collapsedBlockKeys.delete(key);
+        else collapsedBlockKeys.add(key);
+    }, { capture: true });
+
+    async function rebuildAndRenderHudChange() {
+        currentChapterFlowItems = buildChapterFlowItems(currentChapterItems, currentChapterIllustrations);
+        if (prefs.mode === 'scroll') {
+            renderScrollMode();
+        } else {
+            await repaginateAndRender();
+        }
+        if (currentChapterFlowItems.some(it => it._isStatusBlock)) {
+            fetchChapterStatusDiffs(currentChapterItems[0]?.url || '', chapterTitles[currentChapterIndex] || '', currentChapterIndex);
+        }
+    }
+
+    if (toggleStatusHudSwitch) {
+        toggleStatusHudSwitch.addEventListener('change', async (e) => {
+            prefs.statusHud = Boolean(e.target.checked);
+            applyPreferences();
+            savePreferences();
+            await rebuildAndRenderHudChange();
+            showToast(prefs.statusHud ? '상태창·감정 HUD 카드 활성화' : '상태창 HUD 카드 비활성화 (일반 문단)');
+        });
+    }
+
+    if (toggleBookStatusHudDisableSwitch) {
+        toggleBookStatusHudDisableSwitch.addEventListener('change', async (e) => {
+            if (!bookName) return;
+            const list = Array.isArray(prefs.disabledHudBooks) ? [...prefs.disabledHudBooks] : [];
+            const idx = list.indexOf(bookName);
+            if (e.target.checked && idx === -1) list.push(bookName);
+            if (!e.target.checked && idx !== -1) list.splice(idx, 1);
+            prefs.disabledHudBooks = list;
+            applyPreferences();
+            savePreferences();
+            await rebuildAndRenderHudChange();
+            showToast(e.target.checked ? `'${bookName}' 작품에서 HUD 끔` : `'${bookName}' 작품에서 HUD 켬`);
+        });
     }
 
     function initAmbientSoundUI() {

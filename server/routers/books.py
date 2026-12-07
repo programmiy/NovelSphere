@@ -685,7 +685,7 @@ async def export_book_as_html(folder_name: str):
     "/api/books/{folder_name}/export/epub",
     tags=["Books"],
     summary="책을 표준 EPUB 3.0으로 내보내기",
-    description="루비/방점, 본문 인라인 삽화, 표지를 통합한 EPUB 3.0 전자책 파일을 생성하여 반환합니다."
+    description="루비/방점, 본문 인라인 삽화, 상태창 HUD 카드, 표지를 통합한 EPUB 3.0 전자책 파일을 생성하여 반환합니다."
 )
 async def export_book_as_epub(
     folder_name: str,
@@ -693,6 +693,7 @@ async def export_book_as_epub(
     end_ep: Optional[int] = None,
     include_illustrations: bool = True,
     include_original: bool = False,
+    format_status_hud: bool = True,
 ):
     from urllib.parse import quote
     from server.services.epub_builder_service import build_epub_bytes
@@ -706,6 +707,7 @@ async def export_book_as_epub(
             end_ep=end_ep,
             include_illustrations=include_illustrations,
             include_original=include_original,
+            format_status_hud=format_status_hud,
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
@@ -720,6 +722,39 @@ async def export_book_as_epub(
         "Content-Disposition": f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded_name}"
     }
     return Response(content=epub_bytes, media_type="application/epub+zip", headers=headers)
+
+
+@router.get(
+    "/api/books/{folder_name}/status-snapshots",
+    tags=["Books"],
+    summary="스포일러-제로 상태창 스냅샷 및 스탯 Diff 조회",
+    description="지정된 회차 이하(up_to_url/up_to_title)까지만 스캔해 동일 개체의 직전 상태창 대비 증감 Diff를 반환합니다."
+)
+async def get_book_status_snapshots_api(
+    folder_name: str,
+    up_to_url: Optional[str] = None,
+    up_to_title: Optional[str] = None,
+    chapter_only: bool = True,
+):
+    from server.services.status_window_service import get_book_status_snapshots
+
+    decoded_folder_name = unquote(folder_name)
+    decoded_url = unquote(up_to_url) if up_to_url else None
+    decoded_title = unquote(up_to_title) if up_to_title else None
+
+    data = await asyncio.to_thread(
+        get_book_status_snapshots,
+        decoded_folder_name,
+        up_to_url=decoded_url,
+        up_to_title=decoded_title,
+        chapter_only=chapter_only,
+    )
+    headers = {
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+        "Pragma": "no-cache",
+        "Expires": "0",
+    }
+    return JSONResponse(content=data, headers=headers)
 
 @router.put(
     "/api/books/{folder_name}/tags",

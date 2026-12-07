@@ -121,4 +121,30 @@ class PreferencesService {
   // --- 무설치(무인) 자동 업데이트 (팝업 안내 없이 백그라운드 자동 교체) ---
   static bool get autoSilentUpdate => _prefs.getBool('auto_silent_update') ?? true;
   static Future<void> setAutoSilentUpdate(bool value) => _prefs.setBool('auto_silent_update', value);
+
+  // --- LitRPG 상태창·감정 HUD 카드 설정 ---
+  static bool get statusHudEnabled => _prefs.getBool('reader_status_hud_enabled') ?? true;
+  static Future<void> setStatusHudEnabled(bool value) => _prefs.setBool('reader_status_hud_enabled', value);
+
+  static List<String> getDisabledHudBooks() =>
+      List<String>.from(_prefs.getStringList('reader_status_hud_disabled_books') ?? const []);
+
+  static bool isStatusHudEnabledForBook(String bookName) {
+    if (!statusHudEnabled) return false;
+    final clean = bookName.trim();
+    if (clean.isEmpty) return true;
+    return !getDisabledHudBooks().contains(clean);
+  }
+
+  static Future<void> setBookStatusHudDisabled(String bookName, bool disabled) async {
+    final clean = bookName.trim();
+    if (clean.isEmpty) return;
+    final list = getDisabledHudBooks();
+    if (disabled) {
+      if (!list.contains(clean)) list.add(clean);
+    } else {
+      list.remove(clean);
+    }
+    await _prefs.setStringList('reader_status_hud_disabled_books', list);
+  }
 }

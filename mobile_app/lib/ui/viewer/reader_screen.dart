@@ -1,6 +1,7 @@
 import '../../services/font_helper.dart';
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -10,11 +11,13 @@ import '../../models/chapter.dart';
 import '../../models/novel_illustration.dart';
 import '../../models/sentence.dart';
 import '../../models/sentence_highlight.dart';
+import '../../models/status_window.dart';
 import '../../services/device_utils.dart';
 import '../../services/illustration_cache_service.dart';
 import '../../services/local_db_service.dart';
 import '../../services/preferences_service.dart';
 import '../../services/remote_control_service.dart';
+import '../../services/status_window_parser.dart';
 import '../../services/sync_service.dart';
 import '../themes/reader_themes.dart';
 import '../themes/hyper_aesthetic_theme.dart';
@@ -22,6 +25,7 @@ import 'novel_ruby_text.dart';
 import 'quick_edit_dialog.dart';
 import 'reader_settings_sheet.dart';
 import 'similar_translations_panel.dart';
+import 'status_hud_card.dart';
 import 'toc_drawer.dart';
 import 'tts_player_panel.dart';
 
@@ -47,7 +51,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
   List<Chapter> _chapters = [];
   int _currentChapterIndex = 0;
   List<Sentence> _sentences = [];
+  List<NovelIllustration> _currentIllustrations = [];
   List<ReaderFlowItem> _flowItems = [];
+  Map<String, StatusWindowDiff> _currentBlockDiffs = {};
+  final Map<int, List<StatusWindowBlock>> _chapterStatusCache = {};
   Map<String, int> _chapterIllustrationCounts = {};
   Map<int, String> _resolvedIlluLocalPaths = {};
   int _flowRevision = 0;
@@ -303,11 +310,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
         final ratio = (_scrollController.offset / _scrollController.position.maxScrollExtent).clamp(0.0, 1.0);
         if (_flowItems.isNotEmpty) {
           final fIdx = (ratio * (_flowItems.length - 1)).round().clamp(0, _flowItems.length - 1);
-          pid = _flowItems[fIdx].sentence?.pid;
+          pid = _flowItems[fIdx].primaryPid;
           if (pid == null) {
             for (var i = fIdx; i < _flowItems.length; i++) {
-              if (_flowItems[i].sentence?.pid != null) {
-                pid = _flowItems[i].sentence!.pid;
+              final cand = _flowItems[i].primaryPid;
+              if (cand != null && cand.isNotEmpty) {
+                pid = cand;
                 break;
               }
             }
@@ -421,7 +429,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
       targetChapter.url,
     );
     final localPaths = await IllustrationCacheService.resolveLocalPaths(illustrations);
-    final flowItems = buildReaderFlowItems(sentences, illustrations);
+    final enableStatusHud = PreferencesService.isStatusHudEnabledForBook(widget.bookName);
+    final flowItems = buildReaderFlowItems(
+      sentences,
+      illustrations,
+      enableStatusHud: enableStatusHud,
+    );
 
     final perPage = _sentencesPerPage;
     final flowPages = paginateReaderFlowItems(flowItems, perPage);
@@ -444,9 +457,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _pageController.dispose();
     _pageController = PageController(initialPage: pageControllerTarget);
 
+    final currBlocks = flowItems
+        .where((it) => it.isStatusBlock && it.statusBlock != null)
+        .map((it) => it.statusBlock!)
+        .toList();
+    _chapterStatusCache[index] = currBlocks;
+
     setState(() {
       _sentences = sentences;
+      _currentIllustrations = illustrations;
       _flowItems = flowItems;
+      _currentBlockDiffs = {};
       _resolvedIlluLocalPaths = localPaths;
       _flowRevision++;
       _cachedFlowPages = flowPages;
@@ -460,6 +481,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _isLoading = false;
       _currentPage = targetPage;
     });
+
+    if (currBlocks.any((b) => b.entityKey.isNotEmpty)) {
+      _computeOfflineStatusDiffsForChapter(index, currBlocks);
+    }
 
     for (final illu in illustrations) {
       if (!localPaths.containsKey(illu.id)) {
@@ -492,7 +517,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         } else if (targetPid != null && flowItems.length > 1 && _scrollController.position.maxScrollExtent > 0) {
           final targetUpper = targetPid.trim().toUpperCase();
           final fIdx = flowItems.indexWhere(
-            (item) => item.sentence?.pid?.trim().toUpperCase() == targetUpper,
+            (item) => item.containsPid(targetUpper),
           );
           if (fIdx != -1) {
             final ratio = fIdx / (flowItems.length - 1);
@@ -514,6 +539,115 @@ class _ReaderScreenState extends State<ReaderScreen> {
         }
       });
     });
+  }
+
+  Future<void> _computeOfflineStatusDiffsForChapter(
+    int chapterIndex,
+    List<StatusWindowBlock> currBlocks,
+  ) async {
+    final neededKeys = <String>{
+      for (final b in currBlocks)
+        if (b.entityKey.isNotEmpty) b.entityKey,
+    };
+    if (neededKeys.isEmpty) return;
+
+    // 스포일러-제로: 현재 회차보다 이전 인덱스만(최대 60화 역순) 탐색하며, 필요한 키가 모두 매칭되면 즉시 중단
+    final priorByKey = <String, ({StatusWindowBlock block, String title, int idx})>{};
+    final remaining = Set<String>.from(neededKeys);
+    final minBack = math.max(0, chapterIndex - 60);
+
+    for (var backIdx = chapterIndex - 1; backIdx >= minBack; backIdx--) {
+      if (remaining.isEmpty) break;
+      final prevChap = _chapters[backIdx];
+      var prevBlocks = _chapterStatusCache[backIdx];
+      if (prevBlocks == null) {
+        if (prevChap.id == null) continue;
+        final prevSentences = await LocalDbService.loadChapterSentences(prevChap.id!);
+        prevBlocks = StatusWindowParser.detectBlocks(prevSentences);
+        _chapterStatusCache[backIdx] = prevBlocks;
+      }
+      for (final pb in prevBlocks.reversed) {
+        final ek = pb.entityKey;
+        if (ek.isNotEmpty && remaining.contains(ek)) {
+          priorByKey[ek] = (block: pb, title: prevChap.title, idx: backIdx);
+          remaining.remove(ek);
+        }
+      }
+    }
+
+    if (!mounted || _currentChapterIndex != chapterIndex) return;
+
+    final currChapTitle = (chapterIndex >= 0 && chapterIndex < _chapters.length)
+        ? _chapters[chapterIndex].title
+        : '';
+    final sameChapterLatest = <String, StatusWindowBlock>{};
+    final computed = <String, StatusWindowDiff>{};
+
+    for (final blk in currBlocks) {
+      final ek = blk.entityKey;
+      if (ek.isEmpty) continue;
+      StatusWindowBlock? prevBlk;
+      var prevTitle = '';
+      int? prevIdx;
+      if (sameChapterLatest.containsKey(ek)) {
+        prevBlk = sameChapterLatest[ek];
+        prevTitle = '$currChapTitle (동일 회차 이전)';
+        prevIdx = chapterIndex;
+      } else if (priorByKey.containsKey(ek)) {
+        final hit = priorByKey[ek]!;
+        prevBlk = hit.block;
+        prevTitle = hit.title;
+        prevIdx = hit.idx;
+      }
+      sameChapterLatest[ek] = blk;
+      if (prevBlk != null) {
+        computed[blk.blockKey] = StatusWindowParser.computeDiff(
+          prevBlk,
+          blk,
+          prevChapterTitle: prevTitle,
+          prevChapterIndex: prevIdx,
+        );
+      }
+    }
+
+    if (mounted && _currentChapterIndex == chapterIndex && computed.isNotEmpty) {
+      setState(() {
+        _currentBlockDiffs = computed;
+      });
+    }
+  }
+
+  void _rebuildFlowItems() {
+    if (!mounted) return;
+    final enableStatusHud = PreferencesService.isStatusHudEnabledForBook(widget.bookName);
+    final newFlowItems = buildReaderFlowItems(
+      _sentences,
+      _currentIllustrations,
+      enableStatusHud: enableStatusHud,
+    );
+    final perPage = _sentencesPerPage;
+    final newPages = paginateReaderFlowItems(newFlowItems, perPage);
+    final newPageCount = newPages.isEmpty ? 1 : newPages.length.clamp(1, 9999);
+    final clampedPage = _currentPage.clamp(0, newPageCount - 1);
+    final currBlocks = newFlowItems
+        .where((it) => it.isStatusBlock && it.statusBlock != null)
+        .map((it) => it.statusBlock!)
+        .toList();
+    _chapterStatusCache[_currentChapterIndex] = currBlocks;
+
+    setState(() {
+      _flowItems = newFlowItems;
+      _currentBlockDiffs = {};
+      _flowRevision++;
+      _cachedFlowPages = newPages;
+      _cachedFlowRevision = _flowRevision;
+      _cachedPagesPerPage = perPage;
+      _currentPage = clampedPage;
+    });
+
+    if (currBlocks.any((b) => b.entityKey.isNotEmpty)) {
+      _computeOfflineStatusDiffsForChapter(_currentChapterIndex, currBlocks);
+    }
   }
 
   void _openSimilarTranslations(String keyword) {
@@ -649,7 +783,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       }
     } else if (_scrollController.hasClients && _scrollController.position.maxScrollExtent > 0) {
       final fIdx = _flowItems.indexWhere(
-        (item) => item.sentence?.pid?.trim().toUpperCase() == targetUpper,
+        (item) => item.containsPid(targetUpper),
       );
       if (fIdx != -1) {
         final ratio = _flowItems.length > 1 ? fIdx / (_flowItems.length - 1) : 0.0;
@@ -1099,6 +1233,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
           });
           final currentChap = _chapters[_currentChapterIndex];
           await LocalDbService.updateSentence(currentChap.id!, sentence, _sentences);
+          _chapterStatusCache.remove(_currentChapterIndex);
+          _rebuildFlowItems();
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(content: Text('번역문이 교정되어 로컬 DB에 저장되었습니다.')),
@@ -1572,7 +1708,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
                         backgroundColor: Colors.transparent,
                         builder: (_) => ReaderSettingsSheet(
                           currentTheme: theme,
-                          onSettingsChanged: () => setState(() {}),
+                          bookName: widget.bookName,
+                          onSettingsChanged: _rebuildFlowItems,
                         ),
                       );
                     },
@@ -2421,6 +2558,28 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Widget _buildFlowItem(ReaderFlowItem item, ReaderThemeData theme) {
     if (item.isIllustration && item.illustration != null) {
       return _buildIllustrationItem(item.illustration!, theme);
+    }
+    if (item.isStatusBlock && item.statusBlock != null) {
+      final blk = item.statusBlock!;
+      return StatusHudCard(
+        key: ValueKey('hud_${_currentChapterIndex}_${blk.blockKey}'),
+        block: blk,
+        diff: _currentBlockDiffs[blk.blockKey],
+        theme: theme,
+        isTablet: DeviceUtils.isTablet(context),
+        isQuickHighlightMode: _isQuickHighlightMode,
+        originalTextMode: PreferencesService.originalTextMode,
+        expandedOriginalPids: _expandedOriginalPids,
+        fontSize: PreferencesService.fontSize,
+        lineHeight: PreferencesService.lineHeight,
+        koreanFont: PreferencesService.koreanFont,
+        japaneseFont: PreferencesService.japaneseFont,
+        onTapEmpty: _handleScreenTap,
+        onToggleHighlight: _toggleHighlight,
+        onSentenceLongPress: _onSentenceLongPressed,
+        onShowActionSheet: _showSentenceActionSheet,
+        rawSentenceBuilder: (s) => _buildSentenceItem(s, theme),
+      );
     }
     return _buildSentenceItem(item.sentence!, theme);
   }

@@ -5,11 +5,13 @@ import '../themes/reader_themes.dart';
 class ReaderSettingsSheet extends StatefulWidget {
   final ReaderThemeData currentTheme;
   final VoidCallback onSettingsChanged;
+  final String? bookName;
 
   const ReaderSettingsSheet({
     super.key,
     required this.currentTheme,
     required this.onSettingsChanged,
+    this.bookName,
   });
 
   @override
@@ -395,6 +397,32 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> with SingleTi
             widget.onSettingsChanged();
           },
         ),
+        // LitRPG 상태창·감정 HUD 카드 전역 토글
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text('상태창·감정 HUD 카드', style: TextStyle(color: theme.textColor, fontSize: 14)),
+          subtitle: Text('스테이터스·감정창 블록을 카드와 스탯 변화 Diff로 표시', style: TextStyle(color: theme.subTextColor, fontSize: 12)),
+          value: PreferencesService.statusHudEnabled,
+          activeThumbColor: theme.accentColor,
+          onChanged: (val) async {
+            await PreferencesService.setStatusHudEnabled(val);
+            setState(() {});
+            widget.onSettingsChanged();
+          },
+        ),
+        if (widget.bookName != null && widget.bookName!.trim().isNotEmpty && PreferencesService.statusHudEnabled)
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text('이 작품에서 HUD 사용', style: TextStyle(color: theme.textColor, fontSize: 14)),
+            subtitle: Text('끄면 이 작품은 일반 문단으로만 표시합니다', style: TextStyle(color: theme.subTextColor, fontSize: 12)),
+            value: PreferencesService.isStatusHudEnabledForBook(widget.bookName!),
+            activeThumbColor: theme.accentColor,
+            onChanged: (val) async {
+              await PreferencesService.setBookStatusHudDisabled(widget.bookName!, !val);
+              setState(() {});
+              widget.onSettingsChanged();
+            },
+          ),
       ],
     );
   }

@@ -2237,3 +2237,365 @@ body.theme-oled .dialogue-focus-mode .translation-item.is-dialogue {
     align-items: center;
     justify-content: center;
 }
+
+/* ==========================================================================
+   LitRPG Status Window / Appraisal / Profile HUD Cards
+   ========================================================================== */
+.status-hud-card {
+    container-type: inline-size;
+    margin: 1.35em 0;
+    border: 1px solid var(--border-color);
+    border-left: 4px solid var(--primary-color);
+    border-radius: 10px;
+    background: var(--hover-bg-color);
+    overflow: hidden;
+    transition: var(--theme-transition);
+}
+
+.status-hud-card.status-hud-kind-status {
+    border-left-color: var(--primary-color);
+}
+
+.status-hud-card.status-hud-kind-appraisal {
+    border-left-color: var(--accent-quote);
+}
+
+.status-hud-card.status-hud-kind-profile {
+    border-left-color: var(--brass-gold);
+}
+
+.status-hud-details {
+    margin: 0;
+}
+
+.status-hud-summary {
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    cursor: pointer;
+    user-select: none;
+    font-weight: 700;
+    font-size: 0.92em;
+    border-bottom: 1px solid transparent;
+    transition: background-color 0.15s ease;
+}
+
+.status-hud-summary::-webkit-details-marker {
+    display: none;
+}
+
+.status-hud-summary::before {
+    content: "";
+    inline-size: 0.75em;
+    block-size: 0.75em;
+    flex-shrink: 0;
+    background-color: currentColor;
+    clip-path: polygon(20% 10%, 85% 50%, 20% 90%);
+    rotate: 0deg;
+}
+
+.status-hud-details[open] > .status-hud-summary {
+    border-bottom-color: var(--border-color);
+}
+
+.status-hud-details[open] > .status-hud-summary::before {
+    rotate: 90deg;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .status-hud-summary::before {
+        transition: rotate 0.2s ease;
+    }
+
+    .status-hud-details::details-content {
+        transition: block-size 0.26s ease-in-out, content-visibility 0.26s allow-discrete;
+    }
+}
+
+.status-hud-details::details-content {
+    interpolate-size: allow-keywords;
+    overflow: clip;
+    contain: layout;
+}
+
+.status-hud-details:not([open])::details-content {
+    block-size: 0;
+}
+
+.status-hud-summary:hover {
+    background: color-mix(in srgb, var(--primary-color) 8%, transparent);
+}
+
+.status-hud-badge {
+    font-family: var(--font-typewriter), monospace;
+    font-size: 0.72em;
+    letter-spacing: 0.06em;
+    padding: 2px 7px;
+    border-radius: 4px;
+    background: var(--primary-color);
+    color: #fff;
+    flex-shrink: 0;
+}
+
+.status-hud-kind-appraisal .status-hud-badge {
+    background: var(--accent-quote);
+}
+
+.status-hud-kind-profile .status-hud-badge {
+    background: var(--brass-dark);
+}
+
+.status-hud-title {
+    color: var(--text-color);
+    margin-right: auto;
+}
+
+.status-hud-warn-pill,
+.status-hud-diff-pill {
+    font-size: 0.76em;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    flex-shrink: 0;
+}
+
+.status-hud-warn-pill {
+    background: rgba(245, 158, 11, 0.16);
+    color: #d97706;
+    border: 1px solid rgba(245, 158, 11, 0.45);
+}
+
+.status-hud-diff-pill {
+    background: rgba(16, 185, 129, 0.15);
+    color: #059669;
+    border: 1px solid rgba(16, 185, 129, 0.4);
+}
+
+body.dark-mode .status-hud-diff-pill,
+body.theme-amber .status-hud-diff-pill {
+    color: #34d399;
+}
+
+body.dark-mode .status-hud-warn-pill,
+body.theme-amber .status-hud-warn-pill {
+    color: #fbbf24;
+}
+
+.status-hud-body {
+    padding: 10px 14px 12px;
+    background: var(--card-bg);
+}
+
+.status-hud-row {
+    margin: 0 !important;
+    padding: 4px 6px !important;
+    border-radius: 6px;
+}
+
+.status-hud-row + .status-hud-row {
+    margin-top: 2px !important;
+}
+
+.status-hud-row.editing .status-hud-kv-view {
+    display: none;
+}
+
+.status-hud-row.editing .status-hud-edit-target {
+    display: block;
+}
+
+.status-hud-section-title {
+    margin-top: 8px;
+    padding-bottom: 3px;
+    border-bottom: 1px dashed var(--border-color);
+    font-size: 0.85em;
+    font-weight: 700;
+    color: var(--primary-color);
+}
+
+.status-hud-subtitle {
+    font-size: 0.92em;
+    font-weight: 700;
+    color: var(--text-color);
+}
+
+.status-hud-kv-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 4px 14px;
+    align-items: baseline;
+    font-size: 0.93em;
+    line-height: 1.55;
+}
+
+@container (min-width: 520px) {
+    .status-hud-kv-grid {
+        grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+    }
+}
+
+.status-hud-kv-pair {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: baseline;
+}
+
+.status-hud-kv-key {
+    font-weight: 700;
+    color: var(--text-muted);
+    flex-shrink: 0;
+}
+
+.status-hud-kv-key::after {
+    content: ":";
+    margin-left: 2px;
+}
+
+.status-hud-kv-val {
+    color: var(--text-color);
+    word-break: keep-all;
+}
+
+.status-hud-empty {
+    color: var(--text-muted);
+    opacity: 0.65;
+}
+
+.status-hud-cont-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding-left: 4px;
+}
+
+.status-hud-skill-chip {
+    display: inline-block;
+    padding: 2px 9px;
+    font-size: 0.88em;
+    line-height: 1.45;
+    border-radius: 6px;
+    border: 1px solid var(--border-color);
+    background: var(--hover-bg-color);
+    color: var(--text-color);
+}
+
+.status-hud-drift-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 5px;
+    font-size: 0.76em;
+    font-weight: 700;
+    background: rgba(245, 158, 11, 0.16);
+    color: #d97706;
+    border: 1px solid rgba(245, 158, 11, 0.45);
+}
+
+body.dark-mode .status-hud-drift-badge,
+body.theme-amber .status-hud-drift-badge {
+    color: #fbbf24;
+}
+
+.status-hud-diff-panel {
+    margin-bottom: 10px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border-color);
+    background: var(--hover-bg-color);
+}
+
+.status-hud-diff-meta {
+    font-size: 0.78em;
+    color: var(--text-muted);
+    margin-bottom: 6px;
+}
+
+.status-hud-diff-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.status-diff-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 0.8em;
+    line-height: 1.4;
+    border: 1px solid var(--border-color);
+}
+
+.status-diff-chip.is-up {
+    background: rgba(16, 185, 129, 0.14);
+    border-color: rgba(16, 185, 129, 0.4);
+    color: #047857;
+}
+
+.status-diff-chip.is-down {
+    background: rgba(239, 68, 68, 0.12);
+    border-color: rgba(239, 68, 68, 0.35);
+    color: #dc2626;
+}
+
+.status-diff-chip.is-changed {
+    background: rgba(245, 158, 11, 0.14);
+    border-color: rgba(245, 158, 11, 0.4);
+    color: #b45309;
+}
+
+body.dark-mode .status-diff-chip.is-up,
+body.theme-amber .status-diff-chip.is-up {
+    color: #34d399;
+}
+
+body.dark-mode .status-diff-chip.is-down,
+body.theme-amber .status-diff-chip.is-down {
+    color: #f87171;
+}
+
+body.dark-mode .status-diff-chip.is-changed,
+body.theme-amber .status-diff-chip.is-changed {
+    color: #fbbf24;
+}
+
+.status-hud-footer {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 7px 14px;
+    border-top: 1px solid var(--border-color);
+    background: var(--hover-bg-color);
+}
+
+.status-hud-action-btn {
+    appearance: none;
+    background: var(--card-bg);
+    color: var(--text-color);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 0.78em;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.status-hud-action-btn:hover {
+    border-color: var(--primary-color);
+    color: var(--primary-color);
+}
+
+.status-hud-action-btn[aria-pressed="true"],
+.status-hud-action-btn[aria-expanded="true"] {
+    background: color-mix(in srgb, var(--primary-color) 14%, var(--card-bg));
+    border-color: var(--primary-color);
+    color: var(--primary-color);
+}
