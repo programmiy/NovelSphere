@@ -14,6 +14,7 @@
   import { cyberSound } from '../../lib/fx/sound';
   import { appStore } from '../../stores/app.svelte';
   import { translationsStore } from '../../stores/translations.svelte';
+  import { router } from '../../lib/router.svelte';
 
   type DrawerTab = 'separators' | 'watcher' | 'epub' | 'illustrations';
 
@@ -45,6 +46,7 @@
   let metaBusy = $state(false);
   let watcherChecking = $state(false);
   let watcherCheckNote = $state('');
+  let evacuating = $state(false);
 
   // EPUB 3.0 export state
   let startEp = $state('');
@@ -77,6 +79,40 @@
 
   function closeDrawer() {
     appStore.bookSettingsFolder = null;
+  }
+
+  function openIntegrityRevisions() {
+    if (!folder) return;
+    cyberSound.play('click');
+    appStore.integrityInitialTab = 'revisions';
+    appStore.integrityInitialFolder = folder;
+    closeDrawer();
+    router.navigate('integrity');
+  }
+
+  async function evacuateBook() {
+    if (!folder) return;
+    const ok = await confirmStore.ask({
+      title: '긴급 0-RPD 원문 피난 수집',
+      message: `'${folder}'의 미수집 원문 회차를 0-RPD 원문 수집기로 즉시 피난 백업하시겠습니까? (기본: 검열 서재 자동 등록 비활성화)`,
+      confirmText: '원문 피난 시작',
+      danger: false,
+    });
+    if (!ok) return;
+    evacuating = true;
+    try {
+      const res = await apiPost<{ message?: string }>('/api/revisions/evacuate', {
+        folder_name: folder,
+        overview_url: (folderMeta?.activity?.overview_url as string | undefined) || undefined,
+        register_manual: false,
+      });
+      watcherCheckNote = res.message || '긴급 0-RPD 원문 피난 수집이 시작되었습니다.';
+      toast.show(watcherCheckNote, 'success');
+    } catch (err) {
+      toast.show(`원문 피난 실패: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    } finally {
+      evacuating = false;
+    }
   }
 
   $effect(() => {
@@ -519,6 +555,12 @@
             <button type="button" class="btn btn-sm btn-cyber" disabled={watcherChecking} onclick={() => void checkUpdatesNow()}>
               {watcherChecking ? '확인 중...' : '🔍 지금 신규 회차 확인'}
             </button>
+            <button type="button" class="btn btn-sm btn-danger" disabled={evacuating} onclick={() => void evacuateBook()}>
+              {evacuating ? '피난 요청 중...' : '🛡️ 긴급 0-RPD 원문 피난'}
+            </button>
+            <button type="button" class="btn btn-sm btn-amber" onclick={openIntegrityRevisions}>
+              차분 재번역·상세 열기
+            </button>
           </div>
         </form>
 
@@ -528,7 +570,15 @@
               <div class="check-highlight">{watcherCheckNote}</div>
             {/if}
             {#if folderMeta?.activity}
-              <div>원격 회차 수: {folderMeta.activity.remote_episode_count ?? '-'}화 · 미번역 신규: {folderMeta.activity.new_episodes_count ?? 0}화</div>
+              <div>
+                원격 회차 수: {folderMeta.activity.remote_episode_count ?? '-'}화 · 미번역 신규: {folderMeta.activity.new_episodes_count ?? 0}화
+                · 삭제 의심: {folderMeta.activity.missing_episodes_count ?? 0}화 · 개고 감지: {folderMeta.activity.revised_episodes_count ?? 0}화
+              </div>
+              {#if Number(folderMeta.activity.takedown_alert || 0) === 1}
+                <div style="color: var(--accent-ruby); font-weight: 700; margin-top: 4px;">
+                  ⚠️ 원작 404/410 또는 대량 비공개 경보 감지됨 — 즉시 0-RPD 원문 피난을 권장합니다.
+                </div>
+              {/if}
             {/if}
           </div>
         {/if}

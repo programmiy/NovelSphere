@@ -7,6 +7,9 @@ export const MAX_FRAMED_BLOCK_LEN = 45;
 export const MAX_UNFRAMED_BLOCK_LEN = 50;
 export const MAX_CONTINUATION_RUN = 12;
 export const MAX_CONTINUATION_LEN = 60;
+export const MAX_THREAD_BLOCK_LEN = 60;
+export const MAX_CHAT_BLOCK_LEN = 60;
+export const MAX_LETTER_BLOCK_LEN = 35;
 
 const BORDER_CHARS = new Set(
   '=-─━―_*~□■◇◆△▲▽▼○●★☆+|｜※#/┏┓┗┛┌┐└┘╔╗╚╝╭╮╰╯═║'.split('')
@@ -23,14 +26,43 @@ const BRACKET_HEADER_RE = /^[【［\[『〈《]([^】］\]』〉》\r\n]{1,36})[
 const SECTION_ONLY_RE = /^[【［\[]([^】］\]\r\n]{1,24})[】］\]]$/;
 const LEADING_BULLET_RE = /^[・·•\-*]+\s*/;
 
+const QUEST_HINT_RE =
+  /(?:의뢰서|의뢰|퀘스트|공고|지명\s*수배|현상\s*수배|수배서|게시판|모집|미션|依頼書|依頼|クエスト|指名手配|賞金首|quest|bounty)/i;
+const THREAD_HINT_RE =
+  /(?:스레|게시판|코멘트|댓글|채널|생방송|방송|スレ|掲示板|コメント|実況|配信|BBS)/i;
+const CHAT_HINT_RE =
+  /(?:채팅|메시지|메신저|그룹톡|단톡|톡|염화|통신|チャット|メッセージ|トーク|chat)/i;
+const LETTER_HINT_RE =
+  /(?:편지|서한|서신|왕명|포고|조서|유서|초대장|안내장|手紙|書簡|招待状)/i;
+
 const HEADER_HINT_RE =
-  /(?:스테이터스|상태창|상태|감정\s*결과|감정|프로필|자기소개|능력치|스킬\s*일람|스탯|카드|정보|ステータス|鑑定結果|鑑定|プロフィール|自己紹介|status|profile|appraisal)/i;
+  /(?:스테이터스|상태창|상태|감정\s*결과|감정|프로필|자기소개|능력치|스킬\s*일람|스탯|카드|정보|의뢰서|의뢰|퀘스트|지명\s*수배|현상\s*수배|수배서|스레|게시판|채팅|메신저|서한|서신|편지|왕명|포고|조서|초대장|ステータス|鑑定結果|鑑定|プロフィール|自己紹介|依頼書|依頼|クエスト|スレ|掲示板|チャット|手紙|書簡|status|profile|appraisal|quest|bounty|chat)/i;
 const HEADER_HINT_FULL_RE =
-  /^(?:스테이터스|상태창|상태|감정\s*결과|감정|프로필|자기소개|능력치|스킬\s*일람|스탯|카드|정보|ステータス|鑑定結果|鑑定|プロフィール|自己紹介|status|profile|appraisal)$/i;
+  /^(?:스테이터스|상태창|상태|감정\s*결과|감정|프로필|자기소개|능력치|스킬\s*일람|스탯|카드|정보|의뢰서|의뢰|퀘스트|지명\s*수배|현상\s*수배|수배서|스레|게시판|채팅|메신저|서한|서신|편지|왕명|포고|조서|초대장|ステータス|鑑定結果|鑑定|プロフィール|自己紹介|依頼書|依頼|クエスト|スレ|掲示板|チャット|手紙|書簡|status|profile|appraisal|quest|bounty|chat)$/i;
 const BARE_HEADER_RE =
-  /^(?:스테이터스|상태창|감정\s*결과|감정|프로필|능력치|자기소개|스킬\s*일람|ステータス|鑑定結果|プロフィール|STATUS|PROFILE|APPRAISAL)(?:\s*[:\-]?\s*)$/i;
+  /^(?:스테이터스|상태창|감정\s*결과|감정|프로필|능력치|자기소개|스킬\s*일람|의뢰서|길드\s*의뢰서|퀘스트|서한|편지|왕명서|채팅|스레드|ステータス|鑑定結果|プロフィール|依頼書|クエスト|手紙|書簡|掲示板|STATUS|PROFILE|APPRAISAL|QUEST)(?:\s*[:\-]?\s*)$/i;
 const APPRAISAL_HINT_RE = /(?:감정|아이템|무기|장비|마도구|아티팩트|鑑定|appraisal)/i;
 const PROFILE_HINT_RE = /(?:프로필|자기소개|소개\s*카드|プロフィール|自己紹介|profile)/i;
+
+const THREAD_TIME_PREFIX_RE = /^\d{1,2}\s*:\s*\d{2}(?:\s|$|경|분|쯤)/;
+const THREAD_POST_COLON_RE = /^(\d{1,5}):(?:\s+([^\r\n]{1,42})|(?![0-9\s])([^\r\n]{1,42}))$/;
+const THREAD_POST_SPACE_RE =
+  /^(\d{1,5})\s+((?:무명|익명|이름\s*없음|바람이\s*불면|유저|시청자|모험가|학생|주민|관리자|스레주|작성자|名無し|匿名|通りすがり|モブ|ＩＤ|ID).*)$/i;
+const THREAD_REPLY_ANCHOR_RE = /^(?:>>|≫)\s*(\d{1,5}(?:\s*[-~〜,]\s*\d{1,5})*)(?:\s+(.*))?$/;
+const THREAD_TIME_AUTHOR_FALSE_RE = /^\d+\s*(?:시|분|초|시간|년|월|일|회|화|번|할|원|엔|\/|:)/;
+
+const CHAT_INLINE_RE = /^[《【]([^《》【】:：\r\n]{1,20})\s*:\s*(.+?)[》】](?:\s*(\d{1,2}:\d{2}))?$/;
+const CHAT_SPEAKER_ONLY_RE = /^《([^《》【】:：\r\n]{1,24})》$/;
+const CHAT_BUBBLE_RE = /^『([^』\r\n]+?)』(?:\s*(\d{1,2}:\d{2}))?$/;
+const CHAT_SYSTEM_RE =
+  /^【(?:메시지|전송|수신|발신|부재중|통화|읽음|사진|이미지|스탬프|입장|퇴장|초대|차단|그룹|알림|시스템|メッセージ|着信|発信|不在着信|既読|スタンプ|画像)[^】\r\n]{0,40}】(?:\s*(\d{1,2}:\d{2}))?$/;
+
+const LETTER_SALUTATION_RE =
+  /^(?:배계|근계|삼가\s*아룁니다|경애하는\s+.{1,30}(?:께|에게|귀하|전하|폐하|각하)|친애하는\s+.{1,30}(?:께|에게|귀하|님)|사랑하는\s+.{1,30}(?:께|에게)|존경하는\s+.{1,30}(?:께|에게|귀하)|拝啓|謹啓|親愛なる)(?:\s|[,.]|$)/;
+const LETTER_CLOSING_RE =
+  /(?:경구|배상|올림|드림|보냄|전함|친애를\s*담아|경의를\s*표하며|敬具|謹白|かしこ|草々|親愛を込めて)[.。]?$/;
+const LETTER_FROM_SHORT_RE = /(?:로부터|より)[.。]?$/;
+const LETTER_PS_RE = /^(?:추신|P\.?\s*S\.?|追伸|덧붙임)\s*[:：]/i;
 
 const SENTENCE_END_PUNCT_RE = /(?:[。.!?…~][a-zA-Z0-9\s]*$|……|\.\.\.)/;
 const KOREAN_PROSE_ENDING_RE =
@@ -62,8 +94,21 @@ const LIST_KEYS = new Set([
   '職種スキル', '称号', '装備', '特性', '魔法',
 ]);
 
+const QUEST_LONG_KEYS = new Set([
+  '의뢰 내용', '보수', '보상', '달성 조건', '실패 조건', '참고 사항',
+  '依頼内容', '報酬', '達成条件', '失敗条件',
+]);
+
+const QUEST_CORE_KEYS = new Set([
+  ...QUEST_LONG_KEYS,
+  '의뢰명', '의뢰인', '의뢰처', '발주처', '기한', '마감', '마감일',
+  '토벌 대상', '권장 랭크', '의뢰 랭크', '의뢰 등급', '발신', '수신', '제목',
+  '依頼名', '依頼主', '依頼人', '期限', '討伐対象', '推奨ランク', '依頼ランク',
+]);
+
 const LONG_VALUE_KEYS = new Set([
   ...LIST_KEYS,
+  ...QUEST_LONG_KEYS,
   '상세', '설명', '효과', '비고', '내용', '정보', '특기', '퍼스낼리티', '성격',
   '좋아하는 것', '싫어하는 것', '반 친구들에게 한마디', '한마디', '소속', '지위',
   'detail', 'description', 'effect', 'personality',
@@ -73,6 +118,7 @@ const LONG_VALUE_KEYS = new Set([
 const KNOWN_KEYS = new Set([
   ...ENTITY_NAME_KEYS,
   ...LONG_VALUE_KEYS,
+  ...QUEST_CORE_KEYS,
   '성별', '나이', '연령', '신장', '키', '체중', '몸무게', '쓰리 사이즈', '쓰리사이즈',
   '생년월일', '생일', '출신', '출신 중', '계급', '작위', '직위', '종족', '직업', '직종',
   '클래스', '메인 직업', '서브 직업', '메인 좁', '서브 좁', '이명', '별명',
@@ -522,12 +568,115 @@ function inferBlockKind(title, pairs) {
   if (PROFILE_HINT_RE.test(title || '') || (profileKeys.some((k) => keys.has(k)) && !hasCombatCore)) {
     return 'profile';
   }
+  if (!hasCombatCore) {
+    let questHits = 0;
+    for (const k of keys) {
+      if (QUEST_CORE_KEYS.has(k)) questHits += 1;
+    }
+    if (QUEST_HINT_RE.test(title || '') || questHits >= 2) {
+      return 'quest';
+    }
+  }
   const appraisalKeys = ['상세', '제작자', '제작', '품질', '효과'];
   const charKeys = ['hp', 'mp', '레벨', 'lv', '종족', '직업', '직종'];
   if (APPRAISAL_HINT_RE.test(title || '') || (appraisalKeys.some((k) => keys.has(k)) && !charKeys.some((k) => keys.has(k)))) {
     return 'appraisal';
   }
   return 'status';
+}
+
+function parseThreadPostHeader(text) {
+  const raw = String(text || '').trim();
+  if (!raw || raw.length > 55 || isBorderLine(raw) || isDialogueLine(raw)) return null;
+  const norm = normalizeNfkc(raw).trim();
+  if (THREAD_TIME_PREFIX_RE.test(norm)) return null;
+  const mColon = norm.match(THREAD_POST_COLON_RE);
+  if (mColon) {
+    const postNo = mColon[1];
+    const author = String(mColon[2] !== undefined ? mColon[2] : (mColon[3] || '')).trim();
+    if (!author || KOREAN_PROSE_ENDING_RE.test(author) || THREAD_TIME_AUTHOR_FALSE_RE.test(author)) {
+      return null;
+    }
+    return { post_no: postNo, speaker: author };
+  }
+  if (norm.length <= 45) {
+    const mSp = norm.match(THREAD_POST_SPACE_RE);
+    if (mSp) return { post_no: mSp[1], speaker: mSp[2].trim() };
+  }
+  return null;
+}
+
+function parseThreadReplyAnchor(text) {
+  const norm = normalizeNfkc(String(text || '').trim());
+  if (!norm || isDialogueLine(norm)) return null;
+  const m = norm.match(THREAD_REPLY_ANCHOR_RE);
+  return m ? m[1].trim() : null;
+}
+
+function parseChatInline(text) {
+  const raw = String(text || '').trim();
+  if (!raw || isBorderLine(raw) || isDialogueLine(raw)) return null;
+  const norm = normalizeNfkc(raw);
+  const m = norm.match(CHAT_INLINE_RE);
+  if (!m) return null;
+  const speaker = m[1].trim();
+  if (!speaker || isKnownStatusKey(speaker) || HEADER_HINT_FULL_RE.test(speaker)) return null;
+  return {
+    speaker,
+    message: m[2].trim(),
+    timestamp_label: (m[3] || '').trim(),
+  };
+}
+
+function parseChatSpeakerOnly(text) {
+  const raw = String(text || '').trim();
+  const m = raw.match(CHAT_SPEAKER_ONLY_RE);
+  if (!m) return null;
+  const speaker = m[1].trim();
+  if (
+    !speaker ||
+    HEADER_HINT_RE.test(speaker) ||
+    SENTENCE_END_PUNCT_RE.test(speaker) ||
+    TIME_OR_RATIO_START_RE.test(normalizeNfkc(speaker))
+  ) {
+    return null;
+  }
+  return speaker;
+}
+
+function parseChatBubble(text) {
+  const raw = String(text || '').trim();
+  const m = raw.match(CHAT_BUBBLE_RE);
+  if (!m) return null;
+  return { message: m[1].trim(), timestamp_label: (m[2] || '').trim() };
+}
+
+function parseChatSystem(text) {
+  const norm = normalizeNfkc(String(text || '').trim());
+  const m = norm.match(CHAT_SYSTEM_RE);
+  return m ? (m[1] || '').trim() : null;
+}
+
+function isLetterSalutation(text) {
+  const raw = String(text || '').trim();
+  if (!raw || raw.length > 55 || isBorderLine(raw) || isDialogueLine(raw)) return false;
+  return LETTER_SALUTATION_RE.test(raw);
+}
+
+function isLetterClosing(text) {
+  const raw = String(text || '').trim();
+  if (!raw || raw.length > 80 || isDialogueLine(raw)) return false;
+  if (LETTER_CLOSING_RE.test(raw)) return true;
+  if (raw.length <= 45 && LETTER_FROM_SHORT_RE.test(raw)) return true;
+  return false;
+}
+
+function isLetterSignatureCandidate(text) {
+  const raw = String(text || '').trim();
+  if (!raw || raw.length > 42 || isBorderLine(raw) || isDialogueLine(raw)) return false;
+  if (SENTENCE_END_PUNCT_RE.test(raw) || raw.includes('……') || raw.includes('...')) return false;
+  if (KOREAN_PROSE_ENDING_RE.test(raw)) return false;
+  return true;
 }
 
 function finalizeBlock(blockIndex, startIdx, endIdx, framed, rawRows, rowMetas) {
@@ -588,14 +737,19 @@ function finalizeBlock(blockIndex, startIdx, endIdx, framed, rawRows, rowMetas) 
       pairs,
       list_key: meta.list_key || null,
       section_name: meta.section_name || null,
+      speaker: meta.speaker || '',
+      timestamp_label: meta.timestamp_label || '',
+      post_no: meta.post_no || '',
+      reply_to: meta.reply_to || '',
       drift,
     });
   }
 
-  const [entityLabel, entityKey] = extractEntityKey(headerText, allPairs);
   const kind = inferBlockKind(headerText, allPairs);
+  const [entityLabel, entityKey] = kind === 'quest' ? ['', ''] : extractEntityKey(headerText, allPairs);
   if (!headerText) {
     if (entityLabel) headerText = entityLabel;
+    else if (kind === 'quest') headerText = '의뢰서';
     else if (kind === 'appraisal') headerText = '감정 결과';
     else if (kind === 'profile') headerText = '프로필';
     else headerText = '스테이터스';
@@ -611,6 +765,7 @@ function finalizeBlock(blockIndex, startIdx, endIdx, framed, rawRows, rowMetas) 
     pids,
     framed,
     kind,
+    chat_mode: '',
     title: headerText,
     entity_label: entityLabel,
     entity_key: entityKey,
@@ -619,6 +774,348 @@ function finalizeBlock(blockIndex, startIdx, endIdx, framed, rawRows, rowMetas) 
     stats_map: statsMap,
     list_map: listMap,
   };
+}
+
+function finalizeExtendedBlock(blockIndex, startIdx, endIdx, framed, kind, rawRows, rowMetas, chatMode = '') {
+  let headerText = '';
+  let salutationTitle = '';
+  let driftCount = 0;
+  const builtRows = [];
+
+  for (let idx = 0; idx < rawRows.length; idx++) {
+    const row = rawRows[idx];
+    const meta = rowMetas[idx];
+    const rtype = meta.row_type;
+    const drift = detectNumericDrift(row.original || '', row.translated || '');
+    if (drift.has_drift) driftCount += 1;
+    const disp = rowDisplayText(row);
+    if (rtype === 'header' && !headerText) headerText = disp;
+    else if (rtype === 'salutation' && !salutationTitle) salutationTitle = disp;
+
+    builtRows.push({
+      id: row.id,
+      pid: row.pid || '',
+      original: row.original || '',
+      translated: row.translated || '',
+      url: row.url || '',
+      title: row.title || '',
+      is_reviewed: row.is_reviewed,
+      row_type: rtype,
+      pairs: [],
+      list_key: null,
+      section_name: meta.section_name || null,
+      speaker: meta.speaker || '',
+      timestamp_label: meta.timestamp_label || '',
+      post_no: meta.post_no || '',
+      reply_to: meta.reply_to || '',
+      drift,
+    });
+  }
+
+  if (!headerText) {
+    if (kind === 'thread') headerText = '스레드';
+    else if (kind === 'chat') headerText = chatMode === 'dm' ? '메시지 대화' : '실시간 채팅';
+    else if (kind === 'letter') headerText = salutationTitle || '서한';
+  }
+
+  const pids = rawRows.map((r) => String(r.pid || '')).filter(Boolean);
+  return {
+    block_index: blockIndex,
+    start_idx: startIdx,
+    end_idx: endIdx,
+    start_pid: pids[0] || '',
+    end_pid: pids[pids.length - 1] || '',
+    pids,
+    framed,
+    kind,
+    chat_mode: chatMode,
+    title: headerText,
+    entity_label: '',
+    entity_key: '',
+    rows: builtRows,
+    drift_count: driftCount,
+    stats_map: {},
+    list_map: {},
+  };
+}
+
+function collectThreadCandidate(rows, startIdx, framed = false, fixedEnd = null) {
+  const n = rows.length;
+  const limitInner = framed && fixedEnd !== null ? fixedEnd : Math.min(n, startIdx + MAX_THREAD_BLOCK_LEN);
+  const metas = [];
+  let postHeaders = 0;
+  let replyAnchors = 0;
+  let msgRun = 0;
+  let cur = startIdx;
+
+  if (framed) {
+    metas.push({ row_type: 'border' });
+    cur += 1;
+  }
+
+  while (cur < limitInner) {
+    const text = rowDisplayText(rows[cur]);
+    if (!text || isDialogueLine(text)) {
+      if (framed) return [startIdx, []];
+      break;
+    }
+    if (isBorderLine(text)) {
+      if (framed) {
+        metas.push({ row_type: 'border' });
+        cur += 1;
+        continue;
+      }
+      break;
+    }
+
+    const ph = parseThreadPostHeader(text);
+    if (ph) {
+      metas.push({ row_type: 'post_header', post_no: ph.post_no, speaker: ph.speaker });
+      postHeaders += 1;
+      msgRun = 0;
+      cur += 1;
+      continue;
+    }
+
+    const ra = parseThreadReplyAnchor(text);
+    if (ra) {
+      metas.push({ row_type: 'reply_anchor', reply_to: ra });
+      replyAnchors += 1;
+      msgRun = 0;
+      cur += 1;
+      continue;
+    }
+
+    const kvPairs = parseKeyValueLine(text);
+    if (kvPairs.length > 0 && kvPairs.some((p) => isKnownStatusKey(p.key))) {
+      if (framed) return [startIdx, []];
+      break;
+    }
+
+    if (cur === startIdx + (framed ? 1 : 0) && THREAD_HINT_RE.test(text) && text.length <= 60) {
+      metas.push({ row_type: 'header' });
+      cur += 1;
+      continue;
+    }
+
+    if ((postHeaders >= 1 || replyAnchors >= 1) && msgRun < 4 && text.length <= 240) {
+      metas.push({ row_type: 'message' });
+      msgRun += 1;
+      cur += 1;
+      continue;
+    }
+
+    if (framed) return [startIdx, []];
+    break;
+  }
+
+  const valid =
+    postHeaders >= 3 ||
+    (postHeaders >= 2 && replyAnchors >= 1) ||
+    replyAnchors >= 3 ||
+    (framed && postHeaders >= 2);
+  if (!valid) return [startIdx, []];
+  if (framed && fixedEnd !== null) {
+    metas.push({ row_type: 'border' });
+    return [fixedEnd + 1, metas];
+  }
+  return [cur, metas];
+}
+
+function collectChatCandidate(rows, startIdx, framed = false, fixedEnd = null) {
+  const n = rows.length;
+  const limitInner = framed && fixedEnd !== null ? fixedEnd : Math.min(n, startIdx + MAX_CHAT_BLOCK_LEN);
+  const metas = [];
+  let cur = startIdx;
+  if (framed) {
+    metas.push({ row_type: 'border' });
+    cur += 1;
+  }
+
+  const speakersSeen = new Set();
+  let turnCount = 0;
+  let tsOrSysCount = 0;
+  let activeSpeaker = null;
+  let hasChatHeader = false;
+
+  while (cur < limitInner) {
+    const text = rowDisplayText(rows[cur]);
+    if (!text) {
+      if (framed) return [startIdx, [], ''];
+      break;
+    }
+    if (isBorderLine(text)) {
+      if (framed) {
+        metas.push({ row_type: 'border' });
+        cur += 1;
+        continue;
+      }
+      break;
+    }
+
+    if (cur === startIdx + (framed ? 1 : 0) && CHAT_HINT_RE.test(text) && text.length <= 45 && !isDialogueLine(text)) {
+      metas.push({ row_type: 'header' });
+      hasChatHeader = true;
+      cur += 1;
+      continue;
+    }
+
+    const sysTs = parseChatSystem(text);
+    if (sysTs !== null) {
+      metas.push({ row_type: 'system', timestamp_label: sysTs });
+      tsOrSysCount += 1;
+      cur += 1;
+      continue;
+    }
+
+    const inl = parseChatInline(text);
+    if (inl) {
+      metas.push({ row_type: 'message', speaker: inl.speaker, timestamp_label: inl.timestamp_label });
+      speakersSeen.add(normalizeNfkc(inl.speaker).toLowerCase());
+      turnCount += 1;
+      if (inl.timestamp_label) tsOrSysCount += 1;
+      activeSpeaker = inl.speaker;
+      cur += 1;
+      continue;
+    }
+
+    const spOnly = parseChatSpeakerOnly(text);
+    if (spOnly) {
+      if (cur + 1 < limitInner && parseChatBubble(rowDisplayText(rows[cur + 1]))) {
+        metas.push({ row_type: 'section', section_name: spOnly, speaker: spOnly });
+        activeSpeaker = spOnly;
+        speakersSeen.add(normalizeNfkc(spOnly).toLowerCase());
+        cur += 1;
+        continue;
+      }
+      if (framed) return [startIdx, [], ''];
+      break;
+    }
+
+    if (activeSpeaker) {
+      const bub = parseChatBubble(text);
+      if (bub) {
+        metas.push({ row_type: 'message', speaker: activeSpeaker, timestamp_label: bub.timestamp_label });
+        turnCount += 1;
+        if (bub.timestamp_label) tsOrSysCount += 1;
+        cur += 1;
+        continue;
+      }
+    }
+
+    if (framed) return [startIdx, [], ''];
+    break;
+  }
+
+  const valid = turnCount >= 2 || (turnCount >= 1 && tsOrSysCount >= 1);
+  if (!valid) return [startIdx, [], ''];
+  const chatMode = speakersSeen.size <= 2 && !hasChatHeader ? 'dm' : 'stream';
+  if (framed && fixedEnd !== null) {
+    metas.push({ row_type: 'border' });
+    return [fixedEnd + 1, metas, chatMode];
+  }
+  return [cur, metas, chatMode];
+}
+
+function collectLetterCandidate(rows, startIdx, framed = false, fixedEnd = null) {
+  const n = rows.length;
+  const limitInner = framed && fixedEnd !== null ? fixedEnd : Math.min(n, startIdx + MAX_LETTER_BLOCK_LEN);
+  const metas = [];
+  let cur = startIdx;
+  if (framed) {
+    metas.push({ row_type: 'border' });
+    cur += 1;
+  }
+
+  let hasHeader = false;
+  let hasSalutation = false;
+  let hasClosing = false;
+  let hasSignature = false;
+  let bodyCount = 0;
+  let seenPs = false;
+
+  while (cur < limitInner) {
+    const text = rowDisplayText(rows[cur]);
+    if (!text || isDialogueLine(text)) {
+      if (framed) return [startIdx, []];
+      break;
+    }
+    if (isBorderLine(text)) {
+      if (framed) {
+        metas.push({ row_type: 'border' });
+        cur += 1;
+        continue;
+      }
+      break;
+    }
+
+    if (cur === startIdx + (framed ? 1 : 0) && isHeaderLine(text) && LETTER_HINT_RE.test(text)) {
+      metas.push({ row_type: 'header' });
+      hasHeader = true;
+      cur += 1;
+      continue;
+    }
+
+    if (!hasSalutation && bodyCount === 0 && isLetterSalutation(text)) {
+      metas.push({ row_type: 'salutation' });
+      hasSalutation = true;
+      cur += 1;
+      continue;
+    }
+
+    if (hasClosing && !seenPs && !hasSignature && isLetterSignatureCandidate(text)) {
+      metas.push({ row_type: 'signature' });
+      hasSignature = true;
+      cur += 1;
+      if (!framed) {
+        if (cur < limitInner && LETTER_PS_RE.test(rowDisplayText(rows[cur]))) {
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+
+    if ((hasSalutation || bodyCount >= 1) && isLetterClosing(text)) {
+      metas.push({ row_type: 'signature' });
+      hasClosing = true;
+      cur += 1;
+      continue;
+    }
+
+    if ((hasSalutation || hasHeader) && bodyCount >= 1 && LETTER_PS_RE.test(text)) {
+      metas.push({ row_type: 'body' });
+      seenPs = true;
+      bodyCount += 1;
+      cur += 1;
+      continue;
+    }
+
+    if (hasClosing && hasSignature && !seenPs) {
+      if (framed) return [startIdx, []];
+      break;
+    }
+
+    if ((hasSalutation || hasHeader) && text.length <= 280) {
+      metas.push({ row_type: 'body' });
+      bodyCount += 1;
+      cur += 1;
+      continue;
+    }
+
+    if (framed) return [startIdx, []];
+    break;
+  }
+
+  const valid = framed
+    ? (hasHeader || hasSalutation) && bodyCount >= 2
+    : hasSalutation && bodyCount >= 2 && (hasClosing || hasSignature);
+  if (!valid) return [startIdx, []];
+  if (framed && fixedEnd !== null) {
+    metas.push({ row_type: 'border' });
+    return [fixedEnd + 1, metas];
+  }
+  return [cur, metas];
 }
 
 function collectUnframedCandidate(rows, startIdx) {
@@ -750,7 +1247,7 @@ export function detectStatusBlocks(rows) {
           matchedEnd = j;
           break;
         }
-        if (innerTxt.length > 150 && parseKeyValueLine(innerTxt).length === 0) {
+        if (innerTxt.length > 280 && parseKeyValueLine(innerTxt).length === 0) {
           aborted = true;
           break;
         }
@@ -811,6 +1308,33 @@ export function detectStatusBlocks(rows) {
           continue;
         }
       }
+      if (matchedEnd !== null) {
+        const [tEnd, tMetas] = collectThreadCandidate(rows, i, true, matchedEnd);
+        if (tEnd > i) {
+          blocks.push(
+            finalizeExtendedBlock(blocks.length, i, matchedEnd, true, 'thread', rows.slice(i, matchedEnd + 1), tMetas)
+          );
+          i = matchedEnd + 1;
+          continue;
+        }
+        const [cEnd, cMetas, cMode] = collectChatCandidate(rows, i, true, matchedEnd);
+        if (cEnd > i) {
+          blocks.push(
+            finalizeExtendedBlock(blocks.length, i, matchedEnd, true, 'chat', rows.slice(i, matchedEnd + 1), cMetas, cMode)
+          );
+          i = matchedEnd + 1;
+          continue;
+        }
+        const [lEnd, lMetas] = collectLetterCandidate(rows, i, true, matchedEnd);
+        if (lEnd > i) {
+          blocks.push(
+            finalizeExtendedBlock(blocks.length, i, matchedEnd, true, 'letter', rows.slice(i, matchedEnd + 1), lMetas)
+          );
+          i = matchedEnd + 1;
+          continue;
+        }
+      }
+
       i += 1;
       continue;
     }
@@ -820,6 +1344,40 @@ export function detectStatusBlocks(rows) {
       if (endCur > i && evaluateCandidate(metas, false)) {
         blocks.push(finalizeBlock(blocks.length, i, endCur - 1, false, rows.slice(i, endCur), metas));
         i = endCur;
+        continue;
+      }
+    }
+
+    if (parseThreadPostHeader(text) || parseThreadReplyAnchor(text) || (THREAD_HINT_RE.test(text) && isHeaderLine(text))) {
+      const [tEnd, tMetas] = collectThreadCandidate(rows, i, false);
+      if (tEnd > i) {
+        blocks.push(finalizeExtendedBlock(blocks.length, i, tEnd - 1, false, 'thread', rows.slice(i, tEnd), tMetas));
+        i = tEnd;
+        continue;
+      }
+    }
+
+    if (
+      parseChatInline(text) ||
+      parseChatSpeakerOnly(text) ||
+      parseChatSystem(text) !== null ||
+      (CHAT_HINT_RE.test(text) && isHeaderLine(text))
+    ) {
+      const [cEnd, cMetas, cMode] = collectChatCandidate(rows, i, false);
+      if (cEnd > i) {
+        blocks.push(
+          finalizeExtendedBlock(blocks.length, i, cEnd - 1, false, 'chat', rows.slice(i, cEnd), cMetas, cMode)
+        );
+        i = cEnd;
+        continue;
+      }
+    }
+
+    if (isLetterSalutation(text)) {
+      const [lEnd, lMetas] = collectLetterCandidate(rows, i, false);
+      if (lEnd > i) {
+        blocks.push(finalizeExtendedBlock(blocks.length, i, lEnd - 1, false, 'letter', rows.slice(i, lEnd), lMetas));
+        i = lEnd;
         continue;
       }
     }

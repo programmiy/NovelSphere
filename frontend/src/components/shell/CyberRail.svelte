@@ -10,12 +10,13 @@
   let ambientTrack = $state<AmbientTrackId>(cyberSound.ambientTrack);
   let ambientVol = $state(Math.round(cyberSound.ambientVolume * 100));
 
-  const v2NavItems: Array<{ route: V2Route; icon: string; label: string; badgeType?: 'unclassified' | 'restore' | 'highlights' }> = [
+  const v2NavItems: Array<{ route: V2Route; icon: string; label: string; badgeType?: 'unclassified' | 'restore' | 'highlights' | 'integrity' }> = [
     { route: 'translations', icon: 'library_books', label: '번역 브라우저' },
     { route: 'analytics', icon: 'insights', label: '통계 & 품질 분석' },
     { route: 'unclassified', icon: 'inventory_2', label: '미분류 보관함', badgeType: 'unclassified' },
     { route: 'restore', icon: 'notifications_active', label: '알림·복원 센터', badgeType: 'restore' },
     { route: 'highlights', icon: 'edit_note', label: '태블릿 마킹', badgeType: 'highlights' },
+    { route: 'integrity', icon: 'radar', label: '무결성 레이더', badgeType: 'integrity' },
   ];
 
   const externalConsoles = [
@@ -27,10 +28,11 @@
     { href: '/ai_reretranslate', icon: 'autorenew', label: 'AI 재재번역 센터' },
   ];
 
-  function getBadgeCount(type?: 'unclassified' | 'restore' | 'highlights'): number {
+  function getBadgeCount(type?: 'unclassified' | 'restore' | 'highlights' | 'integrity'): number {
     if (type === 'unclassified') return appStore.unclassifiedCount;
     if (type === 'restore') return appStore.restoreNotifCount;
     if (type === 'highlights') return appStore.highlightsCount;
+    if (type === 'integrity') return appStore.revisionAlertCount;
     return 0;
   }
 
@@ -86,7 +88,7 @@
                 <span
                   class="rail-badge cyber-badge"
                   class:badge-amber={item.badgeType === 'highlights'}
-                  class:badge-ruby={item.badgeType === 'restore'}
+                  class:badge-ruby={item.badgeType === 'restore' || item.badgeType === 'integrity'}
                   class:badge-cyan={item.badgeType === 'unclassified'}
                 >
                   {count}

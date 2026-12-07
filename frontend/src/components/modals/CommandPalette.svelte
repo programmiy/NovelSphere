@@ -64,6 +64,7 @@
       { id: 'nav-unclassified', group: '워크스페이스', label: '미분류 소설 보관소 열기', icon: 'inventory_2', run: () => router.navigate('unclassified') },
       { id: 'nav-restore', group: '워크스페이스', label: '알림 · 휴지통 · 예외 복원 센터 열기', icon: 'notifications_active', run: () => router.navigate('restore') },
       { id: 'nav-highlights', group: '워크스페이스', label: '태블릿 수정 대기 마킹 열기', icon: 'edit_note', run: () => router.navigate('highlights') },
+      { id: 'nav-integrity', group: '워크스페이스', label: '무결성 레이더 · 개고·삭제 감시 열기', icon: 'radar', run: () => router.navigate('integrity') },
       { id: 'tool-fr', group: '도구', label: '전체 찾아 바꾸기 (정규식 일괄 치환)', icon: 'find_replace', run: () => appStore.openFindReplace(null) },
       { id: 'tool-apk', group: '도구', label: '안드로이드 앱 릴리즈 관리', icon: 'smartphone', run: () => (appStore.appReleaseOpen = true) },
       { id: 'tool-abnormal', group: '도구', label: '이상번역 탐지 모드 토글', icon: 'troubleshoot', run: () => { router.navigate('translations'); void translationsStore.setViewMode('abnormal'); } },
@@ -150,6 +151,35 @@
           run: () => {
             router.navigate('translations');
             translationsStore.pendingHighlightPid = it.pid;
+          },
+        }));
+    }
+
+    if (q.startsWith('> radar')) {
+      const bookFilter = q.replace(/^>\s*radar\s*/, '').trim();
+      if (!bookFilter) {
+        return [
+          {
+            id: 'cmd-radar-all',
+            group: '무결성 레이더',
+            label: '전 서재 무결성 레이더 스캔 열기',
+            icon: 'radar',
+            run: () => router.navigate('integrity'),
+          },
+        ];
+      }
+      return translationsStore.folders
+        .filter((f) => f.name.toLowerCase().includes(bookFilter))
+        .slice(0, 20)
+        .map((f) => ({
+          id: `cmd-radar-${f.name}`,
+          group: '무결성 레이더 (작품 필터)',
+          label: f.name,
+          hint: `${f.chapter_count}화`,
+          icon: 'radar',
+          run: () => {
+            appStore.integrityInitialFolder = f.name;
+            router.navigate('integrity');
           },
         }));
     }

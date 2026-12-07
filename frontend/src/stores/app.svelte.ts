@@ -19,6 +19,7 @@ class AppStore {
   whitelistCount = $state(0);
   excludedCount = $state(0);
   retroBatchCount = $state(0);
+  revisionAlertCount = $state(0);
 
   autoStart = $state(false);
   railCollapsed = $state(false);
@@ -38,6 +39,8 @@ class AppStore {
   analyticsInitialSource = $state<'translation' | 'decisions' | null>(null);
   analyticsInitialFolder = $state<string | null>(null);
   restoreInitialTab = $state<'notifications' | 'trash' | 'whitelist' | 'excluded' | null>(null);
+  integrityInitialTab = $state<'drift' | 'shift' | 'revisions' | null>(null);
+  integrityInitialFolder = $state<string | null>(null);
 
   private sse: EventSource | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -92,6 +95,7 @@ class AppStore {
       apiGet<{ autostart?: boolean }>(`/api/settings/autostart?t=${ts}`),
       apiGet<{ total?: number }>(`/translations/excluded_list?limit=1&t=${ts}`),
       apiGet<{ batches?: unknown[] }>(`/api/separators/retro_batches?t=${ts}`),
+      apiGet<{ summary?: { total?: number } }>(`/api/revisions/alerts?t=${ts}`),
     ]);
 
     if (results[0].status === 'fulfilled') this.summary = results[0].value;
@@ -117,20 +121,27 @@ class AppStore {
     if (results[8].status === 'fulfilled') {
       this.retroBatchCount = (results[8].value.batches || []).length;
     }
+    if (results[9].status === 'fulfilled') {
+      this.revisionAlertCount = Number(results[9].value.summary?.total || 0);
+    }
   }
 
   async refreshSummaryLight() {
     try {
       const ts = Date.now();
-      const [sum, hl, notifs] = await Promise.allSettled([
+      const [sum, hl, notifs, rev] = await Promise.allSettled([
         apiGet<NotificationsSummary>(`/api/notifications/summary?t=${ts}`),
         apiGet<{ total?: number }>(`/api/highlights/counts?t=${ts}`),
         apiGet<{ active_notifications?: unknown[] }>(`/cleanup/notifications?t=${ts}`),
+        apiGet<{ summary?: { total?: number } }>(`/api/revisions/alerts?t=${ts}`),
       ]);
       if (sum.status === 'fulfilled') this.summary = sum.value;
       if (hl.status === 'fulfilled') this.highlightsCount = Number(hl.value.total || 0);
       if (notifs.status === 'fulfilled') {
         this.restoreNotifCount = (notifs.value.active_notifications || []).length;
+      }
+      if (rev.status === 'fulfilled') {
+        this.revisionAlertCount = Number(rev.value.summary?.total || 0);
       }
     } catch {
       // silent

@@ -15,6 +15,9 @@ export interface BookActivityMeta {
   last_checked_at?: number | null;
   remote_episode_count?: number | null;
   new_episodes_count?: number;
+  missing_episodes_count?: number;
+  revised_episodes_count?: number;
+  takedown_alert?: number;
   [key: string]: unknown;
 }
 
@@ -478,6 +481,237 @@ export interface DictionaryLookupResponse {
   };
   candidate_terms: string[];
   examples: SimilarExample[];
+}
+
+export interface IntegrityDriftItem {
+  id: number;
+  folderName: string;
+  url: string;
+  title: string;
+  pid: string;
+  original: string;
+  translated: string;
+  severity: 'critical' | 'high' | 'medium';
+  drift_type: string;
+  reason: string;
+  original_numbers: string[];
+  translated_numbers: string[];
+}
+
+export interface IntegrityShiftEpisode {
+  folderName: string;
+  url: string;
+  title: string;
+  toc_sort_order?: number | null;
+  is_shifted: boolean;
+  recommended_offset: number;
+  base_dlg_acc: number;
+  best_dlg_acc: number;
+  base_avg_struct: number;
+  best_avg_struct: number;
+  strong_mismatches: number;
+  start_idx: number;
+  total_rows: number;
+}
+
+export interface IntegrityScanResponse {
+  scanned_rows: number;
+  scanned_chapters: number;
+  scan_ms: number;
+  summary: {
+    total_drifts: number;
+    critical: number;
+    high: number;
+    medium: number;
+    shifted_episodes: number;
+  };
+  filtered_total: number;
+  drifts: IntegrityDriftItem[];
+  shifted_chapters: IntegrityShiftEpisode[];
+}
+
+export interface ShiftEvalStats {
+  offset: number;
+  valid_pairs: number;
+  dlg_total: number;
+  dlg_match: number;
+  dlg_acc: number;
+  avg_struct: number;
+  strong_bad: number;
+}
+
+export interface ShiftPreviewRow {
+  index: number;
+  id: number;
+  pid: string;
+  original: string;
+  before_translated: string;
+  after_translated: string;
+}
+
+export interface ShiftPreviewResponse {
+  folder_name: string;
+  url: string;
+  title: string;
+  offset: number;
+  is_reviewed: boolean;
+  before_stats: ShiftEvalStats;
+  after_stats: ShiftEvalStats;
+  total_rows: number;
+  preview_rows: ShiftPreviewRow[];
+}
+
+export interface ShiftApplyResponse {
+  success: boolean;
+  batch_id: string;
+  folder_name: string;
+  url: string;
+  offset: number;
+  changed_count: number;
+}
+
+export interface IntegrityUndoBatch {
+  batch_id: string;
+  action_type: 'pid_shift' | 'delta_retranslate' | string;
+  folder_name: string;
+  chapter_url: string;
+  summary: string;
+  created_at: number;
+}
+
+export interface IntegrityUndoResponse {
+  success: boolean;
+  batch_id: string;
+  folder_name: string;
+  restored_count: number;
+}
+
+export interface VerifyDriftResultItem {
+  translation_id: number;
+  url: string;
+  pid: string;
+  verdict: string;
+  confidence: number;
+}
+
+export interface VerifyDriftResponse {
+  verified_count: number;
+  results: VerifyDriftResultItem[];
+}
+
+export interface BookChapterHealthItem {
+  url: string;
+  title: string;
+  toc_sort_order?: number | null;
+  min_id: number;
+  total_rows: number;
+  empty_count: number;
+  hdtrans_count: number;
+  hdtrans_ratio: number;
+  abnormal_count: number;
+  drift_count: number;
+  length_anomaly_count: number;
+  is_shifted: boolean;
+  shift_offset: number;
+  health_score: number;
+  grade: 'good' | 'hdtrans' | 'warn' | 'bad';
+  summary_tooltip: string;
+}
+
+export interface BookChapterHealthResponse {
+  book_name: string;
+  chapters: BookChapterHealthItem[];
+  summary: {
+    total: number;
+    good: number;
+    hdtrans: number;
+    warn: number;
+    bad: number;
+  };
+}
+
+export interface RevisionAlertItem {
+  id: number;
+  folder_name: string;
+  episode_key: string;
+  episode_url: string;
+  remote_title: string;
+  remote_updated_at?: number | null;
+  is_revised: number;
+  status: 'missing' | 'revised' | 'title_changed' | string;
+  first_seen_at: number;
+  last_seen_at: number;
+  revision_ack_at?: number | null;
+}
+
+export interface RevisionBookAlert {
+  folderName: string;
+  takedown_alert: number;
+  missing_episodes_count: number;
+  revised_episodes_count: number;
+  overview_url?: string | null;
+  last_checked_at?: number | null;
+}
+
+export interface RevisionAlertsResponse {
+  items: RevisionAlertItem[];
+  book_alerts: RevisionBookAlert[];
+  summary: {
+    total: number;
+    missing: number;
+    revised: number;
+    title_changed: number;
+    books_affected: number;
+    takedown_books: number;
+  };
+}
+
+export interface DeltaDiffHunk {
+  hunk_index: number;
+  op: 'equal' | 'replace' | 'insert' | 'delete';
+  local_id: number | null;
+  local_pid: string;
+  remote_pid: string;
+  pid_changed: boolean;
+  local_original: string;
+  remote_original: string;
+  local_translated: string;
+  local_timestamp: number;
+  similarity: number;
+}
+
+export interface DeltaDiffResponse {
+  folder_name: string;
+  episode_url: string;
+  local_title: string;
+  remote_title: string;
+  is_reviewed: boolean;
+  hdtrans_available: boolean;
+  counts: {
+    local_total: number;
+    remote_total: number;
+    equal: number;
+    replace: number;
+    insert: number;
+    delete: number;
+  };
+  changed_jp_chars: number;
+  estimated_rpd_calls: number;
+  saved_ratio_pct: number;
+  hunks: DeltaDiffHunk[];
+}
+
+export interface DeltaApplyResponse {
+  success: boolean;
+  batch_id: string;
+  folder_name: string;
+  episode_url: string;
+  engine: string;
+  updated_count: number;
+  inserted_count: number;
+  deleted_count: number;
+  remapped_count: number;
+  saved_ratio_pct: number;
 }
 
 async function handleResponse<T>(res: Response): Promise<T> {

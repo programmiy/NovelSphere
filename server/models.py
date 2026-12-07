@@ -85,6 +85,9 @@ class BookActivity(Base):
     last_checked_at = Column(Integer, nullable=True)
     remote_episode_count = Column(Integer, nullable=True)
     new_episodes_count = Column(Integer, default=0)
+    missing_episodes_count = Column(Integer, default=0)
+    revised_episodes_count = Column(Integer, default=0)
+    takedown_alert = Column(Integer, default=0)
 
     __table_args__ = (
         Index('ix_book_activity_is_visible', 'is_visible'),
@@ -412,5 +415,41 @@ class DecisionEvaluation(Base):
         UniqueConstraint('module_key', 'entity_key', name='uq_decision_mod_entity'),
         Index('ix_decision_eval_mod_applied', 'module_key', 'applied'),
     )
+
+
+class RemoteTocSnapshot(Base):
+    """원격 연재처 목차 스냅샷 (#7 개고·서적화 삭제 감지기)."""
+    __tablename__ = 'remote_toc_snapshots'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    folder_name = Column(Text, nullable=False, index=True)
+    episode_key = Column(Text, nullable=False)
+    episode_url = Column(Text, nullable=False)
+    remote_title = Column(Text, nullable=False, default="")
+    remote_updated_at = Column(Text, nullable=True)
+    is_revised = Column(Integer, nullable=False, default=0)
+    status = Column(String(24), nullable=False, default="present", index=True)  # present, revised, title_changed, missing, archived_missing
+    first_seen_at = Column(BigInteger, nullable=False)
+    last_seen_at = Column(BigInteger, nullable=False)
+    revision_ack_at = Column(BigInteger, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint('folder_name', 'episode_key', name='uq_remote_toc_folder_ep'),
+        Index('ix_remote_toc_folder_status', 'folder_name', 'status'),
+    )
+
+
+class IntegrityUndoLog(Base):
+    """PID 밀림 복구 및 차분(Delta) 재번역 1클릭 Undo 스냅샷 로그."""
+    __tablename__ = 'integrity_undo_logs'
+
+    batch_id = Column(String(64), primary_key=True)
+    action_type = Column(String(32), nullable=False, index=True)  # pid_shift, delta_retranslate
+    folder_name = Column(Text, nullable=False, index=True)
+    chapter_url = Column(Text, nullable=False)
+    summary = Column(Text, nullable=False, default="")
+    snapshot_json = Column(Text, nullable=False)
+    created_at = Column(BigInteger, nullable=False, index=True)
+    undone_at = Column(BigInteger, nullable=True)
 
 

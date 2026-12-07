@@ -27,6 +27,9 @@ test('JS status_hud matches all block vectors', () => {
       assert.equal(blk.start_pid, exp.start_pid, `${c.name}[${idx}].start_pid`);
       assert.equal(blk.end_pid, exp.end_pid, `${c.name}[${idx}].end_pid`);
       assert.equal(blk.rows.length, exp.row_count, `${c.name}[${idx}].row_count`);
+      if (exp.chat_mode !== undefined) {
+        assert.equal(blk.chat_mode, exp.chat_mode, `${c.name}[${idx}].chat_mode`);
+      }
 
       for (const [sk, sv] of Object.entries(exp.expected_stats || {})) {
         assert.equal(blk.stats_map[sk], sv, `${c.name}[${idx}].stats_map[${sk}]`);

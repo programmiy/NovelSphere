@@ -351,6 +351,9 @@ async def lifespan(app: FastAPI):
                 ("last_checked_at", "INTEGER"),
                 ("remote_episode_count", "INTEGER"),
                 ("new_episodes_count", "INTEGER DEFAULT 0"),
+                ("missing_episodes_count", "INTEGER DEFAULT 0"),
+                ("revised_episodes_count", "INTEGER DEFAULT 0"),
+                ("takedown_alert", "INTEGER DEFAULT 0"),
             ):
                 if col_name not in ba_cols:
                     connection.exec_driver_sql(f"ALTER TABLE book_activity ADD COLUMN {col_name} {col_def}")
@@ -587,7 +590,7 @@ async def redirect_service_worker():
     return RedirectResponse(url="/service-worker.js")
 
 # --- Routers ---
-from server.routers import ui, translation, data_crud, books, system, tasks, admin, url_config, db_editor, toc_importer, separators, notifications, sync, app_release, unclassified, dictionary, corpus_ai, ai_review, remote, special_batch, collector, highlights, illustrations, decisions, rpd
+from server.routers import ui, translation, data_crud, books, system, tasks, admin, url_config, db_editor, toc_importer, separators, notifications, sync, app_release, unclassified, dictionary, corpus_ai, ai_review, remote, special_batch, collector, highlights, illustrations, decisions, rpd, integrity
 app.include_router(ui.router)
 app.include_router(translation.router)
 app.include_router(data_crud.router)
@@ -613,6 +616,7 @@ app.include_router(highlights.router)
 app.include_router(illustrations.router)
 app.include_router(decisions.router)
 app.include_router(rpd.router)
+app.include_router(integrity.router)
 
 @app.get("/api/status/summary", tags=["Status"])
 def get_api_status_summary():

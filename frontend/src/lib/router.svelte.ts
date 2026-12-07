@@ -3,7 +3,8 @@ export type V2Route =
   | 'analytics'
   | 'unclassified'
   | 'restore'
-  | 'highlights';
+  | 'highlights'
+  | 'integrity';
 
 export interface InitialDeeplink {
   openStats: 'translation' | 'decisions' | null;
@@ -20,6 +21,7 @@ const PATH_TO_ROUTE: Record<string, V2Route> = {
   '/v2/unclassified': 'unclassified',
   '/v2/restore': 'restore',
   '/v2/highlights': 'highlights',
+  '/v2/integrity': 'integrity',
 };
 
 const ROUTE_TO_PATH: Record<V2Route, string> = {
@@ -28,6 +30,7 @@ const ROUTE_TO_PATH: Record<V2Route, string> = {
   unclassified: '/v2/unclassified',
   restore: '/v2/restore',
   highlights: '/v2/highlights',
+  integrity: '/v2/integrity',
 };
 
 function parseSearchParams(): { routeOverride: V2Route | null; deeplink: InitialDeeplink } {
@@ -59,7 +62,8 @@ function parseSearchParams(): { routeOverride: V2Route | null; deeplink: Initial
     tabRaw === 'analytics' ||
     tabRaw === 'unclassified' ||
     tabRaw === 'restore' ||
-    tabRaw === 'highlights'
+    tabRaw === 'highlights' ||
+    tabRaw === 'integrity'
   ) {
     routeOverride = tabRaw;
   }

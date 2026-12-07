@@ -1,8 +1,21 @@
 import 'sentence.dart';
 
-enum StatusBlockKind { status, appraisal, profile }
+enum StatusBlockKind { status, appraisal, profile, quest, thread, chat, letter }
 
-enum StatusRowType { border, header, section, kv, continuation }
+enum StatusRowType {
+  border,
+  header,
+  section,
+  kv,
+  continuation,
+  postHeader,
+  replyAnchor,
+  message,
+  system,
+  salutation,
+  body,
+  signature,
+}
 
 class StatusKvPair {
   final String key;
@@ -32,6 +45,10 @@ class StatusWindowRow {
   final List<StatusKvPair> pairs;
   final String? listKey;
   final String? sectionName;
+  final String speaker;
+  final String timestampLabel;
+  final String postNo;
+  final String replyTo;
   final NumericDriftInfo drift;
 
   const StatusWindowRow({
@@ -40,6 +57,10 @@ class StatusWindowRow {
     this.pairs = const [],
     this.listKey,
     this.sectionName,
+    this.speaker = '',
+    this.timestampLabel = '',
+    this.postNo = '',
+    this.replyTo = '',
     this.drift = const NumericDriftInfo(hasDrift: false),
   });
 }
@@ -50,6 +71,7 @@ class StatusWindowBlock {
   final int endIdx;
   final bool framed;
   final StatusBlockKind kind;
+  final String chatMode;
   final String title;
   final String entityLabel;
   final String entityKey;
@@ -65,6 +87,7 @@ class StatusWindowBlock {
     required this.endIdx,
     required this.framed,
     required this.kind,
+    this.chatMode = '',
     required this.title,
     required this.entityLabel,
     required this.entityKey,

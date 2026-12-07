@@ -731,7 +731,8 @@ class RawCollectorRunner:
         delay_sec: float = 1.2,
         batch_size: int = 30,
         rest_sec: int = 30,
-        skip_existing: bool = True
+        skip_existing: bool = True,
+        register_manual: bool = True,
     ) -> Dict[str, Any]:
         """백그라운드 스레드에서 수집 작업을 시작합니다."""
         with self.lock:
@@ -750,7 +751,7 @@ class RawCollectorRunner:
 
         self._thread = threading.Thread(
             target=self._run_collection_worker,
-            args=(novel_url, custom_folder_name, delay_sec, batch_size, rest_sec, skip_existing),
+            args=(novel_url, custom_folder_name, delay_sec, batch_size, rest_sec, skip_existing, register_manual),
             daemon=True
         )
         self._thread.start()
@@ -763,8 +764,10 @@ class RawCollectorRunner:
         delay_sec: float,
         batch_size: int,
         rest_sec: int,
-        skip_existing: bool
+        skip_existing: bool,
+        register_manual: bool = True,
     ):
+        from server.platforms import normalize_episode_key
         db = sdb.SessionLocal()
         try:
             self._log(f"🔍 소설 목차 분석 시작: {novel_url}")
@@ -779,35 +782,48 @@ class RawCollectorRunner:
 
             self._log(f"📖 소설 확인: '{novel_title}' (폴더명: '{folder_name}', 총 {len(episodes)}화)")
 
-            # 1. ManualTranslationNovel 레지스트리에 소설 자동 등록 (빈칸 감지기 및 복원센터 예외 대상)
-            existing_reg = db.query(ManualTranslationNovel).filter_by(folderName=folder_name).first()
-            if not existing_reg:
-                new_reg = ManualTranslationNovel(
-                    folderName=folder_name,
-                    source_url=novel_url,
-                    created_at=int(time.time()),
-                    is_completed=0
-                )
-                db.add(new_reg)
-                db.commit()
-                self._log(f"🛡️ '{folder_name}' 소설을 수동 번역 및 검열 회피 레지스트리에 등록 완료했습니다.")
+            # 1. ManualTranslationNovel 레지스트리에 소설 자동 등록 (register_manual=False 시 일반 서재 유지)
+            if register_manual:
+                existing_reg = db.query(ManualTranslationNovel).filter_by(folderName=folder_name).first()
+                if not existing_reg:
+                    new_reg = ManualTranslationNovel(
+                        folderName=folder_name,
+                        source_url=novel_url,
+                        created_at=int(time.time()),
+                        is_completed=0
+                    )
+                    db.add(new_reg)
+                    db.commit()
+                    self._log(f"🛡️ '{folder_name}' 소설을 수동 번역 및 검열 회피 레지스트리에 등록 완료했습니다.")
+                else:
+                    existing_reg.source_url = novel_url
+                    db.commit()
             else:
-                existing_reg.source_url = novel_url
-                db.commit()
+                self._log(f"🛡️ '{folder_name}' 긴급 원문 피난 모드 (기존 서재 분류 유지)")
 
             # 2. DB에 이미 존재하는 회차 URL 사전 조회 (A안 스킵 대상)
             all_urls = [e["url"] for e in episodes]
             existing_urls: Set[str] = set()
+            existing_norm_keys: Set[str] = set()
             if skip_existing:
                 chunk_size = 500
                 for i in range(0, len(all_urls), chunk_size):
                     chunk = all_urls[i:i + chunk_size]
-                    rows = db.query(Translation.url).filter(Translation.url.in_(chunk)).distinct().all()
+                    expanded_chunk = list({u for u in chunk} | {u.rstrip("/") for u in chunk} | {u.rstrip("/") + "/" for u in chunk})
+                    rows = db.query(Translation.url).filter(Translation.url.in_(expanded_chunk)).distinct().all()
                     for r in rows:
                         existing_urls.add(r[0])
                         existing_urls.add(r[0].rstrip('/'))
+                        existing_norm_keys.add(normalize_episode_key(r[0]))
+                # 또한 동일 폴더의 기존 URL 전체도 정규화 키에 포함
+                folder_rows = db.query(Translation.url).filter(Translation.folderName == folder_name).distinct().all()
+                for r in folder_rows:
+                    if r[0]:
+                        existing_urls.add(r[0])
+                        existing_urls.add(r[0].rstrip('/'))
+                        existing_norm_keys.add(normalize_episode_key(r[0]))
 
-            self._log(f"📊 전체 {len(episodes)}화 중 기수집 회차: {len(existing_urls)}화 / 신규 수집 대상: {len(episodes) - len(existing_urls)}화")
+            self._log(f"📊 전체 {len(episodes)}화 중 기수집 회차: {len(existing_norm_keys)}화 / 신규 수집 대상: {max(0, len(episodes) - len(existing_norm_keys))}화")
 
             consecutive_collected = 0
 
@@ -825,7 +841,11 @@ class RawCollectorRunner:
                     ep_title = ep["title"]
 
                     # A안: 이미 존재하는 회차는 0초 스킵
-                    if skip_existing and (ep_url in existing_urls or ep_url.rstrip('/') in existing_urls):
+                    if skip_existing and (
+                        ep_url in existing_urls
+                        or ep_url.rstrip('/') in existing_urls
+                        or normalize_episode_key(ep_url) in existing_norm_keys
+                    ):
                         with self.lock:
                             self.skipped_episodes += 1
                         self._broadcast("skip", {"message": f"제 {idx}화 건너뜀 (이미 저장됨)"})

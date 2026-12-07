@@ -70,6 +70,14 @@ class _StatusHudCardState extends State<StatusHudCard> {
         return theme.isDark ? const Color(0xFF38BDF8) : const Color(0xFF0F766E);
       case StatusBlockKind.profile:
         return theme.isDark ? const Color(0xFFA78BFA) : const Color(0xFF6D28D9);
+      case StatusBlockKind.quest:
+        return theme.isDark ? const Color(0xFFFBBF24) : const Color(0xFFB45309);
+      case StatusBlockKind.thread:
+        return theme.isDark ? const Color(0xFF38BDF8) : const Color(0xFF0284C7);
+      case StatusBlockKind.chat:
+        return theme.isDark ? const Color(0xFF34D399) : const Color(0xFF059669);
+      case StatusBlockKind.letter:
+        return theme.isDark ? const Color(0xFFC084FC) : const Color(0xFF6D28D9);
       case StatusBlockKind.status:
         return theme.accentColor;
     }
@@ -81,6 +89,14 @@ class _StatusHudCardState extends State<StatusHudCard> {
         return 'APPRAISAL';
       case StatusBlockKind.profile:
         return 'PROFILE';
+      case StatusBlockKind.quest:
+        return 'QUEST';
+      case StatusBlockKind.thread:
+        return 'THREAD';
+      case StatusBlockKind.chat:
+        return widget.block.chatMode == 'dm' ? 'CHAT' : 'STREAM';
+      case StatusBlockKind.letter:
+        return 'LETTER';
       case StatusBlockKind.status:
         return 'STATUS';
     }
@@ -368,6 +384,16 @@ class _StatusHudCardState extends State<StatusHudCard> {
   }
 
   Widget _buildStructuredRows(ReaderThemeData theme) {
+    final chatSpeakerOrder = <String, int>{};
+    if (widget.block.kind == StatusBlockKind.chat) {
+      for (final r in widget.block.rows) {
+        final sp = r.speaker.trim().toLowerCase();
+        if (sp.isNotEmpty && !chatSpeakerOrder.containsKey(sp)) {
+          chatSpeakerOrder[sp] = chatSpeakerOrder.length;
+        }
+      }
+    }
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final isWide = constraints.maxWidth >= 500;
@@ -392,7 +418,7 @@ class _StatusHudCardState extends State<StatusHudCard> {
             continue;
           }
 
-          children.add(_buildRowTile(row, theme, isWide, isOriginalExpanded));
+          children.add(_buildRowTile(row, theme, isWide, isOriginalExpanded, chatSpeakerOrder));
         }
 
         return Column(
@@ -408,6 +434,7 @@ class _StatusHudCardState extends State<StatusHudCard> {
     ReaderThemeData theme,
     bool isWide,
     bool showOriginal,
+    Map<String, int> chatSpeakerOrder,
   ) {
     final s = row.sentence;
     final isHl = widget.isTablet && s.isHighlighted;
@@ -425,27 +452,220 @@ class _StatusHudCardState extends State<StatusHudCard> {
     Widget body;
     if (row.rowType == StatusRowType.section) {
       final sec = row.sectionName ?? disp;
-      body = Container(
-        margin: const EdgeInsets.only(top: 6, bottom: 2),
-        padding: const EdgeInsets.only(bottom: 2),
-        decoration: BoxDecoration(
-          border: Border(
-            bottom: BorderSide(color: theme.borderColor.withValues(alpha: 0.6)),
+      if (widget.block.kind == StatusBlockKind.chat) {
+        final spKey = (row.speaker.isNotEmpty ? row.speaker : sec).trim().toLowerCase();
+        final spIdx = chatSpeakerOrder[spKey] ?? 0;
+        final isRight = widget.block.chatMode == 'dm' && spIdx % 2 == 1;
+        body = Align(
+          alignment: isRight ? Alignment.centerRight : Alignment.centerLeft,
+          child: Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: NovelRubyText(
+              text: sec,
+              style: krStyle.copyWith(
+                fontSize: baseFontSize * 0.78,
+                fontWeight: FontWeight.w700,
+                color: theme.subTextColor,
+              ),
+            ),
           ),
-        ),
-        child: NovelRubyText(
-          text: sec,
-          style: krStyle.copyWith(
-            fontSize: baseFontSize * 0.9,
-            fontWeight: FontWeight.w700,
-            color: theme.accentColor,
+        );
+      } else {
+        body = Container(
+          margin: const EdgeInsets.only(top: 6, bottom: 2),
+          padding: const EdgeInsets.only(bottom: 2),
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(color: theme.borderColor.withValues(alpha: 0.6)),
+            ),
           ),
-        ),
-      );
+          child: NovelRubyText(
+            text: sec,
+            style: krStyle.copyWith(
+              fontSize: baseFontSize * 0.9,
+              fontWeight: FontWeight.w700,
+              color: theme.accentColor,
+            ),
+          ),
+        );
+      }
     } else if (row.rowType == StatusRowType.header) {
       body = NovelRubyText(
         text: disp,
         style: krStyle.copyWith(fontWeight: FontWeight.w700),
+      );
+    } else if (row.rowType == StatusRowType.postHeader) {
+      final threadColor = _kindColor(theme);
+      body = Wrap(
+        spacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          if (row.postNo.isNotEmpty)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+              decoration: BoxDecoration(
+                color: threadColor.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: Text(
+                '#${row.postNo}',
+                style: TextStyle(
+                  color: threadColor,
+                  fontSize: baseFontSize * 0.82,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          NovelRubyText(
+            text: row.speaker.isNotEmpty ? row.speaker : disp,
+            style: krStyle.copyWith(fontSize: baseFontSize * 0.88, fontWeight: FontWeight.w700),
+          ),
+        ],
+      );
+    } else if (row.rowType == StatusRowType.replyAnchor) {
+      final threadColor = _kindColor(theme);
+      final bodyTxt = disp
+          .replaceFirst(RegExp(r'^(?:>>|＞＞|≫)\s*\d+(?:\s*[-~〜,]\s*\d+)*\s*'), '')
+          .trim();
+      body = Padding(
+        padding: const EdgeInsets.only(left: 6),
+        child: Wrap(
+          spacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (row.replyTo.isNotEmpty)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                decoration: BoxDecoration(
+                  color: threadColor.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  '>>${row.replyTo}',
+                  style: TextStyle(
+                    color: threadColor,
+                    fontSize: baseFontSize * 0.84,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            if (bodyTxt.isNotEmpty) NovelRubyText(text: bodyTxt, style: krStyle),
+          ],
+        ),
+      );
+    } else if (row.rowType == StatusRowType.system) {
+      body = Center(
+        child: Container(
+          margin: const EdgeInsets.symmetric(vertical: 2),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+          decoration: BoxDecoration(
+            color: theme.background.withValues(alpha: theme.isDark ? 0.45 : 0.65),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: theme.borderColor.withValues(alpha: 0.6)),
+          ),
+          child: Text(
+            row.timestampLabel.isNotEmpty ? '$disp  ${row.timestampLabel}' : disp,
+            style: krStyle.copyWith(fontSize: baseFontSize * 0.8, color: theme.subTextColor),
+          ),
+        ),
+      );
+    } else if (row.rowType == StatusRowType.message) {
+      if (widget.block.kind == StatusBlockKind.chat) {
+        final chatColor = _kindColor(theme);
+        final spKey = row.speaker.trim().toLowerCase();
+        final spIdx = chatSpeakerOrder[spKey] ?? 0;
+        final isRight = widget.block.chatMode == 'dm' && spIdx % 2 == 1;
+        if (widget.block.chatMode == 'dm') {
+          final bubbleTxt = disp.replaceFirst(RegExp(r'\s*\d{1,2}:\d{2}\s*$'), '').trim();
+          body = Align(
+            alignment: isRight ? Alignment.centerRight : Alignment.centerLeft,
+            child: Wrap(
+              crossAxisAlignment: WrapCrossAlignment.end,
+              spacing: 6,
+              children: [
+                if (isRight && row.timestampLabel.isNotEmpty)
+                  Text(
+                    row.timestampLabel,
+                    style: TextStyle(color: theme.subTextColor, fontSize: baseFontSize * 0.72),
+                  ),
+                Container(
+                  constraints: BoxConstraints(maxWidth: isWide ? 420 : 280),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: isRight
+                        ? chatColor.withValues(alpha: theme.isDark ? 0.18 : 0.12)
+                        : theme.background.withValues(alpha: theme.isDark ? 0.55 : 0.8),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: isRight
+                          ? chatColor.withValues(alpha: 0.45)
+                          : theme.borderColor.withValues(alpha: 0.7),
+                    ),
+                  ),
+                  child: NovelRubyText(text: bubbleTxt.isNotEmpty ? bubbleTxt : disp, style: krStyle),
+                ),
+                if (!isRight && row.timestampLabel.isNotEmpty)
+                  Text(
+                    row.timestampLabel,
+                    style: TextStyle(color: theme.subTextColor, fontSize: baseFontSize * 0.72),
+                  ),
+              ],
+            ),
+          );
+        } else {
+          body = Wrap(
+            spacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (row.speaker.isNotEmpty)
+                Text(
+                  row.speaker,
+                  style: krStyle.copyWith(
+                    color: chatColor,
+                    fontWeight: FontWeight.w700,
+                    fontSize: baseFontSize * 0.88,
+                  ),
+                ),
+              NovelRubyText(text: disp, style: krStyle),
+            ],
+          );
+        }
+      } else {
+        body = Container(
+          padding: const EdgeInsets.only(left: 10),
+          decoration: BoxDecoration(
+            border: Border(left: BorderSide(color: theme.borderColor.withValues(alpha: 0.6), width: 2)),
+          ),
+          child: NovelRubyText(text: disp, style: krStyle),
+        );
+      }
+    } else if (row.rowType == StatusRowType.salutation) {
+      body = Container(
+        padding: const EdgeInsets.only(bottom: 4),
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: theme.borderColor.withValues(alpha: 0.55))),
+        ),
+        child: NovelRubyText(
+          text: disp,
+          style: krStyle.copyWith(fontWeight: FontWeight.w700, fontStyle: FontStyle.italic),
+        ),
+      );
+    } else if (row.rowType == StatusRowType.body) {
+      body = Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 2),
+        child: NovelRubyText(text: disp, style: krStyle),
+      );
+    } else if (row.rowType == StatusRowType.signature) {
+      body = Align(
+        alignment: Alignment.centerRight,
+        child: NovelRubyText(
+          text: disp,
+          style: krStyle.copyWith(
+            fontWeight: FontWeight.w600,
+            fontStyle: FontStyle.italic,
+            color: theme.subTextColor,
+          ),
+        ),
       );
     } else if (row.rowType == StatusRowType.kv) {
       final pairWidgets = row.pairs.map((p) {

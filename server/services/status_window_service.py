@@ -24,6 +24,9 @@ MAX_FRAMED_BLOCK_LEN = 45
 MAX_UNFRAMED_BLOCK_LEN = 50
 MAX_CONTINUATION_RUN = 12
 MAX_CONTINUATION_LEN = 60
+MAX_THREAD_BLOCK_LEN = 60
+MAX_CHAT_BLOCK_LEN = 60
+MAX_LETTER_BLOCK_LEN = 35
 
 _BORDER_CHARS = set(
     "=-─━―_*~□■◇◆△▲▽▼○●★☆+|｜※#/"
@@ -41,18 +44,68 @@ _BRACKET_HEADER_RE = re.compile(r"^[【［\[『〈《]([^】］\]』〉》\r\n]{
 _SECTION_ONLY_RE = re.compile(r"^[【［\[]([^】］\]\r\n]{1,24})[】］\]]$")
 _LEADING_BULLET_RE = re.compile(r"^[・·•\-*]+\s*")
 
+_QUEST_HINT_RE = re.compile(
+    r"(?:의뢰서|의뢰|퀘스트|공고|지명\s*수배|현상\s*수배|수배서|게시판|모집|미션|"
+    r"依頼書|依頼|クエスト|指名手配|賞金首|quest|bounty)",
+    re.IGNORECASE,
+)
+_THREAD_HINT_RE = re.compile(
+    r"(?:스레|게시판|코멘트|댓글|채널|생방송|방송|スレ|掲示板|コメント|実況|配信|BBS)",
+    re.IGNORECASE,
+)
+_CHAT_HINT_RE = re.compile(
+    r"(?:채팅|메시지|메신저|그룹톡|단톡|톡|염화|통신|チャット|メッセージ|トーク|chat)",
+    re.IGNORECASE,
+)
+_LETTER_HINT_RE = re.compile(
+    r"(?:편지|서한|서신|왕명|포고|조서|유서|초대장|안내장|手紙|書簡|招待状)",
+    re.IGNORECASE,
+)
 _HEADER_HINT_RE = re.compile(
     r"(?:스테이터스|상태창|상태|감정\s*결과|감정|프로필|자기소개|능력치|스킬\s*일람|스탯|카드|정보|"
-    r"ステータス|鑑定結果|鑑定|プロフィール|自己紹介|status|profile|appraisal)",
+    r"의뢰서|의뢰|퀘스트|지명\s*수배|현상\s*수배|수배서|스레|게시판|채팅|메신저|서한|서신|편지|왕명|포고|조서|초대장|"
+    r"ステータス|鑑定結果|鑑定|プロフィール|自己紹介|依頼書|依頼|クエスト|スレ|掲示板|チャット|手紙|書簡|"
+    r"status|profile|appraisal|quest|bounty|chat)",
     re.IGNORECASE,
 )
 _BARE_HEADER_RE = re.compile(
     r"^(?:스테이터스|상태창|감정\s*결과|감정|프로필|능력치|자기소개|스킬\s*일람|"
-    r"ステータス|鑑定結果|プロフィール|STATUS|PROFILE|APPRAISAL)(?:\s*[:\-]?\s*)$",
+    r"의뢰서|길드\s*의뢰서|퀘스트|서한|편지|왕명서|채팅|스레드|"
+    r"ステータス|鑑定結果|プロフィール|依頼書|クエスト|手紙|書簡|掲示板|"
+    r"STATUS|PROFILE|APPRAISAL|QUEST)(?:\s*[:\-]?\s*)$",
     re.IGNORECASE,
 )
 _APPRAISAL_HINT_RE = re.compile(r"(?:감정|아이템|무기|장비|마도구|아티팩트|鑑定|appraisal)", re.IGNORECASE)
 _PROFILE_HINT_RE = re.compile(r"(?:프로필|자기소개|소개\s*카드|プロフィール|自己紹介|profile)", re.IGNORECASE)
+
+_THREAD_TIME_PREFIX_RE = re.compile(r"^\d{1,2}\s*:\s*\d{2}(?:\s|$|경|분|쯤)")
+_THREAD_POST_COLON_RE = re.compile(r"^(\d{1,5}):(?:\s+([^\r\n]{1,42})|(?![0-9\s])([^\r\n]{1,42}))$")
+_THREAD_POST_SPACE_RE = re.compile(
+    r"^(\d{1,5})\s+((?:무명|익명|이름\s*없음|바람이\s*불면|유저|시청자|모험가|학생|주민|관리자|스레주|작성자|"
+    r"名無し|匿名|通りすがり|モブ|ＩＤ|ID).*)$",
+    re.IGNORECASE,
+)
+_THREAD_REPLY_ANCHOR_RE = re.compile(r"^(?:>>|≫)\s*(\d{1,5}(?:\s*[-~〜,]\s*\d{1,5})*)(?:\s+(.*))?$")
+_THREAD_TIME_AUTHOR_FALSE_RE = re.compile(r"^\d+\s*(?:시|분|초|시간|년|월|일|회|화|번|할|원|엔|/|:)")
+
+_CHAT_INLINE_RE = re.compile(r"^[《【]([^《》【】:：\r\n]{1,20})\s*:\s*(.+?)[》】](?:\s*(\d{1,2}:\d{2}))?$")
+_CHAT_SPEAKER_ONLY_RE = re.compile(r"^《([^《》【】:：\r\n]{1,24})》$")
+_CHAT_BUBBLE_RE = re.compile(r"^『([^』\r\n]+?)』(?:\s*(\d{1,2}:\d{2}))?$")
+_CHAT_SYSTEM_RE = re.compile(
+    r"^【(?:메시지|전송|수신|발신|부재중|통화|읽음|사진|이미지|스탬프|입장|퇴장|초대|차단|그룹|알림|시스템|"
+    r"メッセージ|着信|発信|不在着信|既読|スタンプ|画像)[^】\r\n]{0,40}】(?:\s*(\d{1,2}:\d{2}))?$"
+)
+
+_LETTER_SALUTATION_RE = re.compile(
+    r"^(?:배계|근계|삼가\s*아룁니다|경애하는\s+.{1,30}(?:께|에게|귀하|전하|폐하|각하)|"
+    r"친애하는\s+.{1,30}(?:께|에게|귀하|님)|사랑하는\s+.{1,30}(?:께|에게)|존경하는\s+.{1,30}(?:께|에게|귀하)|"
+    r"拝啓|謹啓|親愛なる)(?:\s|[,.]|$)"
+)
+_LETTER_CLOSING_RE = re.compile(
+    r"(?:경구|배상|올림|드림|보냄|전함|친애를\s*담아|경의를\s*표하며|敬具|謹白|かしこ|草々|親愛を込めて)[.。]?$"
+)
+_LETTER_FROM_SHORT_RE = re.compile(r"(?:로부터|より)[.。]?$")
+_LETTER_PS_RE = re.compile(r"^(?:추신|P\.?\s*S\.?|追伸|덧붙임)\s*[:：]", re.IGNORECASE)
 
 _SENTENCE_END_PUNCT_RE = re.compile(r"(?:[。.!?…~][a-zA-Z0-9\s]*$|……|\.\.\.)")
 _KOREAN_PROSE_ENDING_RE = re.compile(
@@ -88,14 +141,25 @@ _LIST_KEYS: Set[str] = {
     "職種スキル", "称号", "装備", "特性", "魔法",
 }
 
-_LONG_VALUE_KEYS: Set[str] = _LIST_KEYS | {
+_QUEST_LONG_KEYS: Set[str] = {
+    "의뢰 내용", "보수", "보상", "달성 조건", "실패 조건", "참고 사항",
+    "依頼内容", "報酬", "達成条件", "失敗条件",
+}
+
+_QUEST_CORE_KEYS: Set[str] = _QUEST_LONG_KEYS | {
+    "의뢰명", "의뢰인", "의뢰처", "발주처", "기한", "마감", "마감일",
+    "토벌 대상", "권장 랭크", "의뢰 랭크", "의뢰 등급", "발신", "수신", "제목",
+    "依頼名", "依頼主", "依頼人", "期限", "討伐対象", "推奨ランク", "依頼ランク",
+}
+
+_LONG_VALUE_KEYS: Set[str] = _LIST_KEYS | _QUEST_LONG_KEYS | {
     "상세", "설명", "효과", "비고", "내용", "정보", "특기", "퍼스낼리티", "성격",
     "좋아하는 것", "싫어하는 것", "반 친구들에게 한마디", "한마디", "소속", "지위",
     "detail", "description", "effect", "personality",
     "詳細", "説明", "効果", "備考", "パーソナリティ", "好きなもの", "嫌いなもの", "地位",
 }
 
-_KNOWN_KEYS: Set[str] = _ENTITY_NAME_KEYS | _LONG_VALUE_KEYS | {
+_KNOWN_KEYS: Set[str] = _ENTITY_NAME_KEYS | _LONG_VALUE_KEYS | _QUEST_CORE_KEYS | {
     "성별", "나이", "연령", "신장", "키", "체중", "몸무게", "쓰리 사이즈", "쓰리사이즈",
     "생년월일", "생일", "출신", "출신 중", "계급", "작위", "직위", "종족", "직업", "직종",
     "클래스", "메인 직업", "서브 직업", "메인 좁", "서브 좁", "이명", "별명",
@@ -543,12 +607,123 @@ def _infer_block_kind(title: str, pairs: List[Dict[str, str]]) -> str:
         and not has_combat_core
     ):
         return "profile"
+    if not has_combat_core:
+        quest_hits = sum(1 for k in keys if k in _QUEST_CORE_KEYS)
+        if _QUEST_HINT_RE.search(title or "") or quest_hits >= 2:
+            return "quest"
     if _APPRAISAL_HINT_RE.search(title or "") or (
         bool(keys & {"상세", "제작자", "제작", "품질", "효과"})
         and not bool(keys & {"hp", "mp", "레벨", "lv", "종족", "직업", "직종"})
     ):
         return "appraisal"
     return "status"
+
+
+def _parse_thread_post_header(text: str) -> Optional[Dict[str, str]]:
+    raw = (text or "").strip()
+    if not raw or len(raw) > 55 or is_border_line(raw) or is_dialogue_line(raw):
+        return None
+    norm = normalize_nfkc(raw).strip()
+    if _THREAD_TIME_PREFIX_RE.match(norm):
+        return None
+    m_colon = _THREAD_POST_COLON_RE.match(norm)
+    if m_colon:
+        post_no = m_colon.group(1)
+        author = (m_colon.group(2) if m_colon.group(2) is not None else m_colon.group(3) or "").strip()
+        if not author or _KOREAN_PROSE_ENDING_RE.search(author) or _THREAD_TIME_AUTHOR_FALSE_RE.match(author):
+            return None
+        return {"post_no": post_no, "speaker": author}
+    if len(norm) <= 45:
+        m_sp = _THREAD_POST_SPACE_RE.match(norm)
+        if m_sp:
+            return {"post_no": m_sp.group(1), "speaker": m_sp.group(2).strip()}
+    return None
+
+
+def _parse_thread_reply_anchor(text: str) -> Optional[str]:
+    norm = normalize_nfkc((text or "").strip())
+    if not norm or is_dialogue_line(norm):
+        return None
+    m = _THREAD_REPLY_ANCHOR_RE.match(norm)
+    return m.group(1).strip() if m else None
+
+
+def _parse_chat_inline(text: str) -> Optional[Dict[str, str]]:
+    raw = (text or "").strip()
+    if not raw or is_border_line(raw) or is_dialogue_line(raw):
+        return None
+    norm = normalize_nfkc(raw)
+    m = _CHAT_INLINE_RE.match(norm)
+    if not m:
+        return None
+    speaker = m.group(1).strip()
+    if not speaker or is_known_status_key(speaker) or _HEADER_HINT_RE.fullmatch(speaker):
+        return None
+    return {
+        "speaker": speaker,
+        "message": m.group(2).strip(),
+        "timestamp_label": (m.group(3) or "").strip(),
+    }
+
+
+def _parse_chat_speaker_only(text: str) -> Optional[str]:
+    raw = (text or "").strip()
+    m = _CHAT_SPEAKER_ONLY_RE.match(raw)
+    if not m:
+        return None
+    speaker = m.group(1).strip()
+    if (
+        not speaker
+        or _HEADER_HINT_RE.search(speaker)
+        or _SENTENCE_END_PUNCT_RE.search(speaker)
+        or _TIME_OR_RATIO_START_RE.match(normalize_nfkc(speaker))
+    ):
+        return None
+    return speaker
+
+
+def _parse_chat_bubble(text: str) -> Optional[Dict[str, str]]:
+    raw = (text or "").strip()
+    m = _CHAT_BUBBLE_RE.match(raw)
+    if not m:
+        return None
+    return {"message": m.group(1).strip(), "timestamp_label": (m.group(2) or "").strip()}
+
+
+def _parse_chat_system(text: str) -> Optional[str]:
+    raw = (text or "").strip()
+    norm = normalize_nfkc(raw)
+    m = _CHAT_SYSTEM_RE.match(norm)
+    if not m:
+        return None
+    return (m.group(1) or "").strip()
+
+
+def _is_letter_salutation(text: str) -> bool:
+    raw = (text or "").strip()
+    if not raw or len(raw) > 55 or is_border_line(raw) or is_dialogue_line(raw):
+        return False
+    return bool(_LETTER_SALUTATION_RE.match(raw))
+
+
+def _is_letter_closing(text: str) -> bool:
+    raw = (text or "").strip()
+    if not raw or len(raw) > 80 or is_dialogue_line(raw):
+        return False
+    if _LETTER_CLOSING_RE.search(raw):
+        return True
+    if len(raw) <= 45 and _LETTER_FROM_SHORT_RE.search(raw):
+        return True
+    return False
+
+
+def _is_letter_signature_candidate(text: str) -> bool:
+    raw = (text or "").strip()
+    if not raw or len(raw) > 42 or is_border_line(raw) or is_dialogue_line(raw):
+        return False
+    if _SENTENCE_END_PUNCT_RE.search(raw) or _KOREAN_PROSE_ENDING_RE.search(raw):
+        return False
+    return True
 
 
 def _finalize_block(
@@ -611,16 +786,25 @@ def _finalize_block(
                 "pairs": pairs,
                 "list_key": meta.get("list_key"),
                 "section_name": meta.get("section_name"),
+                "speaker": meta.get("speaker") or "",
+                "timestamp_label": meta.get("timestamp_label") or "",
+                "post_no": meta.get("post_no") or "",
+                "reply_to": meta.get("reply_to") or "",
                 "drift": drift,
             }
         )
 
-    entity_label, entity_key = extract_entity_key(header_text, all_pairs)
     kind = _infer_block_kind(header_text, all_pairs)
+    if kind == "quest":
+        entity_label, entity_key = "", ""
+    else:
+        entity_label, entity_key = extract_entity_key(header_text, all_pairs)
 
     if not header_text:
         if entity_label:
             header_text = entity_label
+        elif kind == "quest":
+            header_text = "의뢰서"
         elif kind == "appraisal":
             header_text = "감정 결과"
         elif kind == "profile":
@@ -641,6 +825,7 @@ def _finalize_block(
         "pids": pids,
         "framed": framed,
         "kind": kind,
+        "chat_mode": "",
         "title": header_text,
         "entity_label": entity_label,
         "entity_key": entity_key,
@@ -649,6 +834,332 @@ def _finalize_block(
         "stats_map": stats_map,
         "list_map": list_map,
     }
+
+
+def _finalize_extended_block(
+    block_index: int,
+    start_idx: int,
+    end_idx: int,
+    framed: bool,
+    kind: str,
+    raw_rows: List[Dict[str, Any]],
+    row_metas: List[Dict[str, Any]],
+    chat_mode: str = "",
+) -> Dict[str, Any]:
+    header_text = ""
+    salutation_title = ""
+    drift_count = 0
+    built_rows: List[Dict[str, Any]] = []
+
+    for row, meta in zip(raw_rows, row_metas, strict=True):
+        rtype = meta["row_type"]
+        drift = detect_numeric_drift(row.get("original") or "", row.get("translated") or "")
+        if drift["has_drift"]:
+            drift_count += 1
+        disp = _row_display_text(row)
+        if rtype == "header" and not header_text:
+            header_text = disp
+        elif rtype == "salutation" and not salutation_title:
+            salutation_title = disp
+        built_rows.append(
+            {
+                "id": row.get("id"),
+                "pid": row.get("pid") or "",
+                "original": row.get("original") or "",
+                "translated": row.get("translated") or "",
+                "row_type": rtype,
+                "pairs": [],
+                "list_key": None,
+                "section_name": meta.get("section_name"),
+                "speaker": meta.get("speaker") or "",
+                "timestamp_label": meta.get("timestamp_label") or "",
+                "post_no": meta.get("post_no") or "",
+                "reply_to": meta.get("reply_to") or "",
+                "drift": drift,
+            }
+        )
+
+    if not header_text:
+        if kind == "thread":
+            header_text = "스레드"
+        elif kind == "chat":
+            header_text = "메시지 대화" if chat_mode == "dm" else "실시간 채팅"
+        elif kind == "letter":
+            header_text = salutation_title or "서한"
+
+    pids = [str(r.get("pid") or "") for r in raw_rows if r.get("pid")]
+    return {
+        "block_index": block_index,
+        "start_idx": start_idx,
+        "end_idx": end_idx,
+        "start_pid": pids[0] if pids else "",
+        "end_pid": pids[-1] if pids else "",
+        "pids": pids,
+        "framed": framed,
+        "kind": kind,
+        "chat_mode": chat_mode,
+        "title": header_text,
+        "entity_label": "",
+        "entity_key": "",
+        "rows": built_rows,
+        "drift_count": drift_count,
+        "stats_map": {},
+        "list_map": {},
+    }
+
+
+def _collect_thread_candidate(rows: List[Dict[str, Any]], start_idx: int, framed: bool = False, fixed_end: Optional[int] = None) -> Tuple[int, List[Dict[str, Any]]]:
+    n = len(rows)
+    limit = fixed_end + 1 if fixed_end is not None else min(n, start_idx + MAX_THREAD_BLOCK_LEN)
+    metas: List[Dict[str, Any]] = []
+    post_headers = 0
+    reply_anchors = 0
+    msg_run = 0
+    cur = start_idx
+
+    if framed:
+        metas.append({"row_type": "border"})
+        cur += 1
+        limit_inner = fixed_end if fixed_end is not None else limit
+    else:
+        limit_inner = limit
+
+    while cur < limit_inner:
+        text = _row_display_text(rows[cur])
+        if not text or is_dialogue_line(text):
+            if framed:
+                return start_idx, []
+            break
+        if is_border_line(text):
+            if framed:
+                metas.append({"row_type": "border"})
+                cur += 1
+                continue
+            break
+
+        ph = _parse_thread_post_header(text)
+        if ph:
+            metas.append({"row_type": "post_header", "post_no": ph["post_no"], "speaker": ph["speaker"]})
+            post_headers += 1
+            msg_run = 0
+            cur += 1
+            continue
+
+        ra = _parse_thread_reply_anchor(text)
+        if ra:
+            metas.append({"row_type": "reply_anchor", "reply_to": ra})
+            reply_anchors += 1
+            msg_run = 0
+            cur += 1
+            continue
+
+        # RPG KV 블록이 중간에 나오면 분리
+        kv_pairs = parse_key_value_line(text)
+        if kv_pairs and any(is_known_status_key(p["key"]) for p in kv_pairs):
+            if framed:
+                return start_idx, []
+            break
+
+        if cur == (start_idx + (1 if framed else 0)) and _THREAD_HINT_RE.search(text) and len(text) <= 60:
+            metas.append({"row_type": "header"})
+            cur += 1
+            continue
+
+        if (post_headers >= 1 or reply_anchors >= 1) and msg_run < 4 and len(text) <= 240:
+            metas.append({"row_type": "message"})
+            msg_run += 1
+            cur += 1
+            continue
+
+        if framed:
+            return start_idx, []
+        break
+
+    valid = (post_headers >= 3) or (post_headers >= 2 and reply_anchors >= 1) or (reply_anchors >= 3) or (framed and post_headers >= 2)
+    if not valid:
+        return start_idx, []
+    if framed and fixed_end is not None:
+        metas.append({"row_type": "border"})
+        return fixed_end + 1, metas
+    return cur, metas
+
+
+def _collect_chat_candidate(rows: List[Dict[str, Any]], start_idx: int, framed: bool = False, fixed_end: Optional[int] = None) -> Tuple[int, List[Dict[str, Any]], str]:
+    n = len(rows)
+    limit_inner = fixed_end if (framed and fixed_end is not None) else min(n, start_idx + MAX_CHAT_BLOCK_LEN)
+    metas: List[Dict[str, Any]] = []
+    cur = start_idx
+    if framed:
+        metas.append({"row_type": "border"})
+        cur += 1
+
+    speakers_seen: Set[str] = set()
+    turn_count = 0
+    ts_or_sys_count = 0
+    active_speaker: Optional[str] = None
+    has_chat_header = False
+
+    while cur < limit_inner:
+        text = _row_display_text(rows[cur])
+        if not text:
+            if framed:
+                return start_idx, [], ""
+            break
+        if is_border_line(text):
+            if framed:
+                metas.append({"row_type": "border"})
+                cur += 1
+                continue
+            break
+
+        if cur == (start_idx + (1 if framed else 0)) and _CHAT_HINT_RE.search(text) and len(text) <= 45 and not is_dialogue_line(text):
+            metas.append({"row_type": "header"})
+            has_chat_header = True
+            cur += 1
+            continue
+
+        sys_ts = _parse_chat_system(text)
+        if sys_ts is not None:
+            metas.append({"row_type": "system", "timestamp_label": sys_ts})
+            ts_or_sys_count += 1
+            cur += 1
+            continue
+
+        inl = _parse_chat_inline(text)
+        if inl:
+            metas.append({"row_type": "message", "speaker": inl["speaker"], "timestamp_label": inl["timestamp_label"]})
+            speakers_seen.add(normalize_nfkc(inl["speaker"]).lower())
+            turn_count += 1
+            if inl["timestamp_label"]:
+                ts_or_sys_count += 1
+            active_speaker = inl["speaker"]
+            cur += 1
+            continue
+
+        sp_only = _parse_chat_speaker_only(text)
+        if sp_only:
+            # 바로 뒤에 『...』 말풍선이 오는 경우만 화자로 인정
+            if cur + 1 < limit_inner and _parse_chat_bubble(_row_display_text(rows[cur + 1])):
+                metas.append({"row_type": "section", "section_name": sp_only, "speaker": sp_only})
+                active_speaker = sp_only
+                speakers_seen.add(normalize_nfkc(sp_only).lower())
+                cur += 1
+                continue
+            if framed:
+                return start_idx, [], ""
+            break
+
+        if active_speaker:
+            bub = _parse_chat_bubble(text)
+            if bub:
+                metas.append({"row_type": "message", "speaker": active_speaker, "timestamp_label": bub["timestamp_label"]})
+                turn_count += 1
+                if bub["timestamp_label"]:
+                    ts_or_sys_count += 1
+                cur += 1
+                continue
+
+        if framed:
+            return start_idx, [], ""
+        break
+
+    valid = (turn_count >= 2) or (turn_count >= 1 and ts_or_sys_count >= 1)
+    if not valid:
+        return start_idx, [], ""
+    chat_mode = "dm" if (len(speakers_seen) <= 2 and not has_chat_header) else "stream"
+    if framed and fixed_end is not None:
+        metas.append({"row_type": "border"})
+        return fixed_end + 1, metas, chat_mode
+    return cur, metas, chat_mode
+
+
+def _collect_letter_candidate(rows: List[Dict[str, Any]], start_idx: int, framed: bool = False, fixed_end: Optional[int] = None) -> Tuple[int, List[Dict[str, Any]]]:
+    n = len(rows)
+    limit_inner = fixed_end if (framed and fixed_end is not None) else min(n, start_idx + MAX_LETTER_BLOCK_LEN)
+    metas: List[Dict[str, Any]] = []
+    cur = start_idx
+    if framed:
+        metas.append({"row_type": "border"})
+        cur += 1
+
+    has_header = False
+    has_salutation = False
+    has_closing = False
+    has_signature = False
+    body_count = 0
+    seen_ps = False
+
+    while cur < limit_inner:
+        text = _row_display_text(rows[cur])
+        if not text or is_dialogue_line(text):
+            if framed:
+                return start_idx, []
+            break
+        if is_border_line(text):
+            if framed:
+                metas.append({"row_type": "border"})
+                cur += 1
+                continue
+            break
+
+        if cur == (start_idx + (1 if framed else 0)) and is_header_line(text) and _LETTER_HINT_RE.search(text):
+            metas.append({"row_type": "header"})
+            has_header = True
+            cur += 1
+            continue
+
+        if not has_salutation and body_count == 0 and _is_letter_salutation(text):
+            metas.append({"row_type": "salutation"})
+            has_salutation = True
+            cur += 1
+            continue
+
+        if has_closing and not seen_ps and not has_signature and _is_letter_signature_candidate(text):
+            metas.append({"row_type": "signature"})
+            has_signature = True
+            cur += 1
+            if not framed:
+                # 추신 유무만 다음 줄 확인
+                if cur < limit_inner and _LETTER_PS_RE.match(_row_display_text(rows[cur])):
+                    continue
+                break
+            continue
+
+        if (has_salutation or body_count >= 1) and _is_letter_closing(text):
+            metas.append({"row_type": "signature"})
+            has_closing = True
+            cur += 1
+            continue
+
+        if (has_salutation or has_header) and body_count >= 1 and _LETTER_PS_RE.match(text):
+            metas.append({"row_type": "body"})
+            seen_ps = True
+            body_count += 1
+            cur += 1
+            continue
+
+        if has_closing and has_signature and not seen_ps:
+            if framed:
+                return start_idx, []
+            break
+
+        if (has_salutation or has_header) and len(text) <= 280:
+            metas.append({"row_type": "body"})
+            body_count += 1
+            cur += 1
+            continue
+
+        if framed:
+            return start_idx, []
+        break
+
+    valid = ((has_salutation and body_count >= 2 and (has_closing or has_signature)) if not framed else ((has_header or has_salutation) and body_count >= 2))
+    if not valid:
+        return start_idx, []
+    if framed and fixed_end is not None:
+        metas.append({"row_type": "border"})
+        return fixed_end + 1, metas
+    return cur, metas
 
 
 def _collect_unframed_candidate(rows: List[Dict[str, Any]], start_idx: int) -> Tuple[int, List[Dict[str, Any]]]:
@@ -775,7 +1286,7 @@ def detect_status_blocks(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                     if j - i >= 3:
                         matched_end = j
                         break
-                if len(inner_txt) > 150 and not parse_key_value_line(inner_txt):
+                if len(inner_txt) > 280 and not parse_key_value_line(inner_txt):
                     aborted = True
                     break
                 j += 1
@@ -830,10 +1341,29 @@ def detect_status_blocks(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                     i = matched_end + 1
                     continue
 
+            if matched_end is not None:
+                t_end, t_metas = _collect_thread_candidate(rows, i, framed=True, fixed_end=matched_end)
+                if t_end > i:
+                    blocks.append(_finalize_extended_block(len(blocks), i, matched_end, True, "thread", rows[i : matched_end + 1], t_metas))
+                    i = matched_end + 1
+                    continue
+
+                c_end, c_metas, c_mode = _collect_chat_candidate(rows, i, framed=True, fixed_end=matched_end)
+                if c_end > i:
+                    blocks.append(_finalize_extended_block(len(blocks), i, matched_end, True, "chat", rows[i : matched_end + 1], c_metas, chat_mode=c_mode))
+                    i = matched_end + 1
+                    continue
+
+                l_end, l_metas = _collect_letter_candidate(rows, i, framed=True, fixed_end=matched_end)
+                if l_end > i:
+                    blocks.append(_finalize_extended_block(len(blocks), i, matched_end, True, "letter", rows[i : matched_end + 1], l_metas))
+                    i = matched_end + 1
+                    continue
+
             i += 1
             continue
 
-        # 2. 무프레임형 탐색 (헤더 또는 KV 시작)
+        # 2. 무프레임형 KV (상태창·감정·프로필·의뢰서) 탐색
         if is_header_line(text) or is_section_line(text) or parse_key_value_line(text):
             end_cur, metas = _collect_unframed_candidate(rows, i)
             if end_cur > i and _evaluate_candidate(metas, require_ratio=False):
@@ -848,6 +1378,28 @@ def detect_status_blocks(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                     )
                 )
                 i = end_cur
+                continue
+
+        # 3. 무프레임 스레드 / 채팅 / 서한 탐색
+        if _parse_thread_post_header(text) or _parse_thread_reply_anchor(text) or (_THREAD_HINT_RE.search(text) and is_header_line(text)):
+            t_end, t_metas = _collect_thread_candidate(rows, i, framed=False)
+            if t_end > i:
+                blocks.append(_finalize_extended_block(len(blocks), i, t_end - 1, False, "thread", rows[i:t_end], t_metas))
+                i = t_end
+                continue
+
+        if _parse_chat_inline(text) or _parse_chat_speaker_only(text) or _parse_chat_system(text) or (_CHAT_HINT_RE.search(text) and is_header_line(text)):
+            c_end, c_metas, c_mode = _collect_chat_candidate(rows, i, framed=False)
+            if c_end > i:
+                blocks.append(_finalize_extended_block(len(blocks), i, c_end - 1, False, "chat", rows[i:c_end], c_metas, chat_mode=c_mode))
+                i = c_end
+                continue
+
+        if _is_letter_salutation(text):
+            l_end, l_metas = _collect_letter_candidate(rows, i, framed=False)
+            if l_end > i:
+                blocks.append(_finalize_extended_block(len(blocks), i, l_end - 1, False, "letter", rows[i:l_end], l_metas))
+                i = l_end
                 continue
 
         i += 1

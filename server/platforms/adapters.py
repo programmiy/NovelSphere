@@ -6,7 +6,7 @@ URL 정규화 및 목차(Episode List) 추출을 단일 지점으로 일원화�
 import json
 import logging
 import re
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from urllib.parse import urljoin, urlparse
 
 import requests
@@ -73,7 +73,7 @@ def normalize_overview_url(raw: str) -> Optional[PlatformWorkInfo]:
     return None
 
 
-def parse_kakuyomu(html_content: str, base_url: str) -> List[Dict[str, str]]:
+def parse_kakuyomu(html_content: str, base_url: str) -> List[Dict[str, Any]]:
     soup = BeautifulSoup(html_content, "html.parser")
     next_data_script = soup.find("script", id="__NEXT_DATA__")
 
@@ -96,7 +96,7 @@ def parse_kakuyomu(html_content: str, base_url: str) -> List[Dict[str, str]]:
             work_id = work_ref.split(":")[1]
 
         work_obj = apollo_state.get(work_ref, {})
-        all_episodes: List[Dict[str, str]] = []
+        all_episodes: List[Dict[str, Any]] = []
 
         def get_episode_details(episode_ref):
             ref_key = episode_ref.get("__ref") if isinstance(episode_ref, dict) else episode_ref
@@ -107,7 +107,19 @@ def parse_kakuyomu(html_content: str, base_url: str) -> List[Dict[str, str]]:
             title = episode_data.get("title")
             if episode_id and title:
                 url = f"https://kakuyomu.jp/works/{work_id}/episodes/{episode_id}"
-                return {"title": title, "url": url}
+                published_at = episode_data.get("publishedAt") or episode_data.get("published_at")
+                revised_at = episode_data.get("revisedAt") or episode_data.get("updatedAt")
+                updated_at = revised_at or published_at
+                is_revised = bool(
+                    episode_data.get("revisedAt")
+                    or (revised_at and published_at and str(revised_at) != str(published_at))
+                )
+                return {
+                    "title": title,
+                    "url": url,
+                    "updated_at": str(updated_at) if updated_at else None,
+                    "is_revised": is_revised,
+                }
             return None
 
         def process_chapter(chapter_ref):
@@ -142,8 +154,26 @@ def parse_kakuyomu(html_content: str, base_url: str) -> List[Dict[str, str]]:
         raise HTTPException(status_code=500, detail=f"Kakuyomu JSON 데이터 파싱 중 오류 발생: {e}")
 
 
-def fetch_all_syosetu_chapters(start_url: str, headers: dict, cookies: dict, http_get=None) -> List[Dict[str, str]]:
-    chapters: List[Dict[str, str]] = []
+def _extract_syosetu_update_meta(container: Any) -> Dict[str, Any]:
+    """소설가 되자 신형/구형 회차 블록에서 수정/게시 시각과 改稿 여부를 추출합니다."""
+    if container is None:
+        return {"updated_at": None, "is_revised": False}
+    rev_span = container.select_one('span[title*="改稿"], span[title*="改"]')
+    upd_el = container.select_one('.p-eplist__update, dt.long_update, .long_update')
+    raw_upd = ""
+    if rev_span and rev_span.get("title"):
+        raw_upd = str(rev_span.get("title") or "").strip()
+    elif upd_el:
+        raw_upd = upd_el.get_text(" ", strip=True)
+    full_txt = (upd_el.get_text(" ", strip=True) if upd_el else "") + " " + raw_upd
+    is_revised = bool(rev_span or "改稿" in full_txt or "（改）" in full_txt or "(改)" in full_txt)
+    m = re.search(r"(\d{4}[/\-]\d{2}[/\-]\d{2}(?:\s+\d{2}:\d{2})?)", raw_upd or full_txt)
+    updated_at = m.group(1).strip() if m else (raw_upd or None)
+    return {"updated_at": updated_at, "is_revised": is_revised}
+
+
+def fetch_all_syosetu_chapters(start_url: str, headers: dict, cookies: dict, http_get=None) -> List[Dict[str, Any]]:
+    chapters: List[Dict[str, Any]] = []
     current_url = start_url
     page = 1
     max_pages = 100
@@ -161,26 +191,71 @@ def fetch_all_syosetu_chapters(start_url: str, headers: dict, cookies: dict, htt
             raise HTTPException(status_code=400, detail=f"Syosetu 페이지를 가져오는 데 실패했습니다: {e}")
 
         soup = BeautifulSoup(response.text, "html.parser")
-        page_chapters: List[Dict[str, str]] = []
+        page_chapters: List[Dict[str, Any]] = []
 
         eplist = soup.find("div", class_="p-eplist")
         if eplist:
-            for link in eplist.find_all("a", class_="p-eplist__subtitle"):
-                title = link.text.strip()
-                relative_url = link.get("href")
-                if title and relative_url:
-                    page_chapters.append({"title": title, "url": urljoin(current_url, relative_url)})
+            sublists = eplist.select(".p-eplist__sublist")
+            if sublists:
+                for row_el in sublists:
+                    link = row_el.find("a", class_="p-eplist__subtitle")
+                    if not link:
+                        continue
+                    title = link.text.strip()
+                    relative_url = link.get("href")
+                    if title and relative_url:
+                        meta = _extract_syosetu_update_meta(row_el)
+                        page_chapters.append({
+                            "title": title,
+                            "url": urljoin(current_url, relative_url),
+                            "updated_at": meta["updated_at"],
+                            "is_revised": meta["is_revised"],
+                        })
+            else:
+                for link in eplist.find_all("a", class_="p-eplist__subtitle"):
+                    title = link.text.strip()
+                    relative_url = link.get("href")
+                    if title and relative_url:
+                        meta = _extract_syosetu_update_meta(link.parent)
+                        page_chapters.append({
+                            "title": title,
+                            "url": urljoin(current_url, relative_url),
+                            "updated_at": meta["updated_at"],
+                            "is_revised": meta["is_revised"],
+                        })
 
         if not page_chapters:
             index_box = soup.find("div", class_="index_box")
             if index_box:
-                for chapter_dd in index_box.find_all("dd", class_="subtitle"):
-                    link = chapter_dd.find("a")
-                    if link:
-                        title = link.text.strip()
-                        relative_url = link.get("href")
-                        if title and relative_url:
-                            page_chapters.append({"title": title, "url": urljoin(current_url, relative_url)})
+                sublist2 = index_box.select(".novel_sublist2")
+                if sublist2:
+                    for row_el in sublist2:
+                        link = row_el.select_one("dd.subtitle a, a")
+                        if link:
+                            title = link.text.strip()
+                            relative_url = link.get("href")
+                            if title and relative_url:
+                                meta = _extract_syosetu_update_meta(row_el)
+                                page_chapters.append({
+                                    "title": title,
+                                    "url": urljoin(current_url, relative_url),
+                                    "updated_at": meta["updated_at"],
+                                    "is_revised": meta["is_revised"],
+                                })
+                else:
+                    for chapter_dd in index_box.find_all("dd", class_="subtitle"):
+                        link = chapter_dd.find("a")
+                        if link:
+                            title = link.text.strip()
+                            relative_url = link.get("href")
+                            if title and relative_url:
+                                meta = _extract_syosetu_update_meta(chapter_dd.parent)
+                                page_chapters.append({
+                                    "title": title,
+                                    "url": urljoin(current_url, relative_url),
+                                    "updated_at": meta["updated_at"],
+                                    "is_revised": meta["is_revised"],
+                                })
 
         if not page_chapters:
             chapter_list = soup.find("div", class_="chapter_list")
@@ -189,7 +264,12 @@ def fetch_all_syosetu_chapters(start_url: str, headers: dict, cookies: dict, htt
                     title = link.text.strip()
                     relative_url = link.get("href")
                     if title and relative_url:
-                        page_chapters.append({"title": title, "url": urljoin(current_url, relative_url)})
+                        page_chapters.append({
+                            "title": title,
+                            "url": urljoin(current_url, relative_url),
+                            "updated_at": None,
+                            "is_revised": False,
+                        })
 
         if not page_chapters:
             if page == 1:
@@ -216,14 +296,14 @@ def fetch_all_syosetu_chapters(start_url: str, headers: dict, cookies: dict, htt
     return chapters
 
 
-def fetch_all_novelup_chapters(start_url: str, headers: dict, http_get=None) -> List[Dict[str, str]]:
+def fetch_all_novelup_chapters(start_url: str, headers: dict, http_get=None) -> List[Dict[str, Any]]:
     match = re.search(r"https?://novelup\.plus/story/(\d+)", start_url)
     if not match:
         raise HTTPException(status_code=400, detail="유효한 NovelUp 작품 URL이 아닙니다. (예: https://novelup.plus/story/...)")
 
     story_id = match.group(1)
     base_story_url = f"https://novelup.plus/story/{story_id}"
-    chapters: List[Dict[str, str]] = []
+    chapters: List[Dict[str, Any]] = []
     page = 1
     max_pages = 100
     getter = http_get or requests.get
@@ -248,14 +328,22 @@ def fetch_all_novelup_chapters(start_url: str, headers: dict, http_get=None) -> 
                 if re.search(rf"/story/{story_id}/\d+$", a.get("href", ""))
             ]
 
-        page_chapters: List[Dict[str, str]] = []
+        page_chapters: List[Dict[str, Any]] = []
         for a in ep_links:
             title = a.get_text(strip=True)
             href = a.get("href")
             if title and href:
                 full_url = urljoin(base_story_url, href)
                 if not any(c["url"] == full_url for c in chapters) and not any(c["url"] == full_url for c in page_chapters):
-                    page_chapters.append({"title": title, "url": full_url})
+                    item_box = a.find_parent(class_="episodeListItem") or a.parent
+                    date_el = item_box.select_one(".update_date, .episodeDate, time, .publishDate") if item_box else None
+                    upd_raw = (date_el.get("datetime") or date_el.get_text(" ", strip=True)) if date_el else ""
+                    page_chapters.append({
+                        "title": title,
+                        "url": full_url,
+                        "updated_at": upd_raw.strip() or None,
+                        "is_revised": bool("改" in upd_raw),
+                    })
 
         if not page_chapters:
             if page == 1:
@@ -275,7 +363,7 @@ def fetch_all_novelup_chapters(start_url: str, headers: dict, http_get=None) -> 
     return chapters
 
 
-def fetch_all_alphapolis_chapters(start_url: str, headers: dict, http_get=None) -> List[Dict[str, str]]:
+def fetch_all_alphapolis_chapters(start_url: str, headers: dict, http_get=None) -> List[Dict[str, Any]]:
     match = re.search(r"alphapolis\.co\.jp/novel/(\d+/\d+)", start_url)
     if not match:
         raise HTTPException(
@@ -293,7 +381,7 @@ def fetch_all_alphapolis_chapters(start_url: str, headers: dict, http_get=None) 
         raise HTTPException(status_code=400, detail=f"Alphapolis 페이지를 가져오는 데 실패했습니다: {e}")
 
     soup = BeautifulSoup(resp.text, "html.parser")
-    chapters: List[Dict[str, str]] = []
+    chapters: List[Dict[str, Any]] = []
     seen_urls = set()
 
     cover_script = soup.find("script", id="app-cover-data")
@@ -308,13 +396,27 @@ def fetch_all_alphapolis_chapters(start_url: str, headers: dict, http_get=None) 
                         full_url = urljoin("https://www.alphapolis.co.jp", ep_url).split("#")[0]
                         if full_url not in seen_urls:
                             seen_urls.add(full_url)
-                            chapters.append({"title": ep_title or "제목 없음", "url": full_url})
+                            pub_dt = ep.get("publishDate") or ep.get("openAt")
+                            upd_dt = ep.get("updateDate") or ep.get("updatedAt") or pub_dt
+                            is_rev = bool(upd_dt and pub_dt and str(upd_dt) != str(pub_dt))
+                            chapters.append({
+                                "title": ep_title or "제목 없음",
+                                "url": full_url,
+                                "updated_at": str(upd_dt) if upd_dt else None,
+                                "is_revised": is_rev,
+                            })
                 extra = ch.get("extraEpisode")
                 if isinstance(extra, dict) and extra.get("url"):
                     full_url = urljoin("https://www.alphapolis.co.jp", extra["url"]).split("#")[0]
                     if full_url not in seen_urls:
                         seen_urls.add(full_url)
-                        chapters.append({"title": (extra.get("title") or "번외편").strip(), "url": full_url})
+                        upd_dt = extra.get("updateDate") or extra.get("updatedAt") or extra.get("publishDate")
+                        chapters.append({
+                            "title": (extra.get("title") or "번외편").strip(),
+                            "url": full_url,
+                            "updated_at": str(upd_dt) if upd_dt else None,
+                            "is_revised": False,
+                        })
         except (json.JSONDecodeError, TypeError, AttributeError) as e:
             logger.warning(f"Alphapolis #app-cover-data 파싱 실패, DOM 폴백 진행: {e}")
 
@@ -328,7 +430,14 @@ def fetch_all_alphapolis_chapters(start_url: str, headers: dict, http_get=None) 
             full_url = urljoin(base_toc_url, href).split("#")[0]
             if title and full_url not in seen_urls:
                 seen_urls.add(full_url)
-                chapters.append({"title": title, "url": full_url})
+                date_el = a.select_one(".p-table-of-contents__episode-date, .open-date, time")
+                upd_raw = date_el.get_text(" ", strip=True) if date_el else ""
+                chapters.append({
+                    "title": title,
+                    "url": full_url,
+                    "updated_at": upd_raw or None,
+                    "is_revised": False,
+                })
 
     if not chapters:
         raise HTTPException(status_code=404, detail="Alphapolis 목차를 찾을 수 없습니다. 지원되는 페이지 구조가 아닙니다.")
@@ -336,7 +445,7 @@ def fetch_all_alphapolis_chapters(start_url: str, headers: dict, http_get=None) 
     return chapters
 
 
-def fetch_all_hameln_chapters(start_url: str, headers: dict, http_get=None) -> List[Dict[str, str]]:
+def fetch_all_hameln_chapters(start_url: str, headers: dict, http_get=None) -> List[Dict[str, Any]]:
     match = re.search(r"syosetu\.org/novel/(\d+)", start_url)
     if not match:
         raise HTTPException(status_code=400, detail="유효한 Hameln 작품 URL이 아닙니다.")
@@ -351,7 +460,7 @@ def fetch_all_hameln_chapters(start_url: str, headers: dict, http_get=None) -> L
         raise HTTPException(status_code=400, detail=f"Hameln 페이지를 가져오는 데 실패했습니다: {e}")
 
     soup = BeautifulSoup(resp.text, "html.parser")
-    chapters: List[Dict[str, str]] = []
+    chapters: List[Dict[str, Any]] = []
     seen = set()
     for a in soup.select('table a[href], .ss a[href], #maind a[href]'):
         href = (a.get("href") or "").strip()
@@ -361,14 +470,33 @@ def fetch_all_hameln_chapters(start_url: str, headers: dict, http_get=None) -> L
         title = a.get_text(strip=True)
         if title and full_url not in seen:
             seen.add(full_url)
-            chapters.append({"title": title, "url": full_url})
+            tr = a.find_parent("tr")
+            date_txt = ""
+            is_rev = False
+            if tr is not None:
+                rev_el = tr.select_one('[title*="改稿"], span[title*="改"]')
+                if rev_el:
+                    is_rev = True
+                    date_txt = str(rev_el.get("title") or "")
+                tr_txt = tr.get_text(" ", strip=True)
+                if "改" in tr_txt or "改稿" in tr_txt:
+                    is_rev = True
+                m = re.search(r"(\d{4}年\d{2}月\d{2}日|\d{4}[/\-]\d{2}[/\-]\d{2}(?:\s+\d{2}:\d{2})?)", date_txt or tr_txt)
+                if m:
+                    date_txt = m.group(1)
+            chapters.append({
+                "title": title,
+                "url": full_url,
+                "updated_at": date_txt.strip() or None,
+                "is_revised": is_rev,
+            })
 
     if not chapters:
         raise HTTPException(status_code=404, detail="Hameln 목차를 찾을 수 없습니다.")
     return chapters
 
 
-def fetch_episodes_for_work(toc_url: str, http_get=None) -> List[Dict[str, str]]:
+def fetch_episodes_for_work(toc_url: str, http_get=None) -> List[Dict[str, Any]]:
     """5+1개 플랫폼 통합 목차(회차 목록) 조회 진입점."""
     clean_url = (toc_url or "").strip()
     if not is_safe_external_url(clean_url):

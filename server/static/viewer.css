@@ -1090,7 +1090,8 @@ body.theme-amber .translation-item.editing {
 }
 
 .toc-item {
-    padding: 10px 18px;
+    padding: 10px 18px 10px 15px;
+    border-left: 3px solid transparent;
     cursor: pointer;
     border-bottom: 1px solid var(--border-color);
     font-size: 13px;
@@ -1098,7 +1099,23 @@ body.theme-amber .translation-item.editing {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    transition: background-color 0.15s ease;
+    transition: background-color 0.15s ease, border-left-color 0.2s ease;
+}
+
+.toc-item.toc-health-good {
+    border-left-color: #10b981;
+}
+
+.toc-item.toc-health-hdtrans {
+    border-left-color: #0ea5e9;
+}
+
+.toc-item.toc-health-warn {
+    border-left-color: #f59e0b;
+}
+
+.toc-item.toc-health-bad {
+    border-left-color: #ef4444;
 }
 
 .toc-item:hover {
@@ -2264,6 +2281,22 @@ body.theme-oled .dialogue-focus-mode .translation-item.is-dialogue {
     border-left-color: var(--brass-gold);
 }
 
+.status-hud-card.status-hud-kind-quest {
+    border-left-color: #d97706;
+}
+
+.status-hud-card.status-hud-kind-thread {
+    border-left-color: #0ea5e9;
+}
+
+.status-hud-card.status-hud-kind-chat {
+    border-left-color: #10b981;
+}
+
+.status-hud-card.status-hud-kind-letter {
+    border-left-color: #8b5cf6;
+}
+
 .status-hud-details {
     margin: 0;
 }
@@ -2346,6 +2379,22 @@ body.theme-oled .dialogue-focus-mode .translation-item.is-dialogue {
 
 .status-hud-kind-profile .status-hud-badge {
     background: var(--brass-dark);
+}
+
+.status-hud-kind-quest .status-hud-badge {
+    background: #b45309;
+}
+
+.status-hud-kind-thread .status-hud-badge {
+    background: #0284c7;
+}
+
+.status-hud-kind-chat .status-hud-badge {
+    background: #059669;
+}
+
+.status-hud-kind-letter .status-hud-badge {
+    background: #6d28d9;
 }
 
 .status-hud-title {
@@ -2598,4 +2647,162 @@ body.theme-amber .status-diff-chip.is-changed {
     background: color-mix(in srgb, var(--primary-color) 14%, var(--card-bg));
     border-color: var(--primary-color);
     color: var(--primary-color);
+}
+
+/* HUD 확장팩 (Thread / Chat / Letter) */
+.status-hud-post-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.85em;
+    font-weight: 700;
+    margin-top: 4px;
+    color: var(--text-color);
+}
+
+.status-hud-post-no {
+    font-family: var(--font-typewriter), monospace;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: color-mix(in srgb, #0284c7 14%, var(--card-bg));
+    color: #0284c7;
+    font-size: 0.88em;
+}
+
+body.dark-mode .status-hud-post-no,
+body.theme-amber .status-hud-post-no {
+    color: #38bdf8;
+}
+
+.status-hud-reply-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+    padding-left: 8px;
+    font-size: 0.92em;
+}
+
+.status-hud-reply-chip {
+    font-family: var(--font-typewriter), monospace;
+    font-size: 0.84em;
+    font-weight: 700;
+    color: #0284c7;
+    background: color-mix(in srgb, #0284c7 12%, transparent);
+    padding: 1px 6px;
+    border-radius: 4px;
+}
+
+body.dark-mode .status-hud-reply-chip,
+body.theme-amber .status-hud-reply-chip {
+    color: #38bdf8;
+}
+
+.status-hud-thread-msg {
+    padding-left: 10px;
+    border-left: 2px solid var(--border-color);
+    font-size: 0.94em;
+    line-height: 1.65;
+}
+
+.status-hud-chat-speaker-line {
+    display: flex;
+    font-size: 0.78em;
+    font-weight: 700;
+    color: var(--text-muted);
+    margin-top: 4px;
+}
+
+.status-hud-row.is-chat-right .status-hud-chat-speaker-line {
+    justify-content: flex-end;
+}
+
+.status-hud-dm-wrap {
+    display: flex;
+    align-items: flex-end;
+    gap: 6px;
+}
+
+.status-hud-dm-wrap.is-right {
+    flex-direction: row-reverse;
+}
+
+.status-hud-dm-bubble {
+    max-width: 84%;
+    padding: 7px 12px;
+    border-radius: 12px;
+    border-top-left-radius: 4px;
+    border: 1px solid var(--border-color);
+    background: var(--hover-bg-color);
+    font-size: 0.93em;
+    line-height: 1.55;
+}
+
+.status-hud-dm-wrap.is-right .status-hud-dm-bubble {
+    border-top-left-radius: 12px;
+    border-top-right-radius: 4px;
+    background: color-mix(in srgb, var(--primary-color) 12%, var(--card-bg));
+    border-color: color-mix(in srgb, var(--primary-color) 35%, var(--border-color));
+}
+
+.status-hud-chat-time {
+    font-family: var(--font-typewriter), monospace;
+    font-size: 0.74em;
+    color: var(--text-muted);
+    flex-shrink: 0;
+}
+
+.status-hud-stream-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+    font-size: 0.9em;
+    line-height: 1.5;
+}
+
+.status-hud-stream-author {
+    font-weight: 700;
+    color: #059669;
+    font-size: 0.88em;
+}
+
+body.dark-mode .status-hud-stream-author,
+body.theme-amber .status-hud-stream-author {
+    color: #34d399;
+}
+
+.status-hud-system-pill {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 6px;
+    margin: 4px auto;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 0.78em;
+    color: var(--text-muted);
+    background: var(--hover-bg-color);
+    border: 1px dashed var(--border-color);
+}
+
+.status-hud-letter-salutation {
+    font-weight: 700;
+    font-style: italic;
+    padding-bottom: 4px;
+    border-bottom: 1px dashed var(--border-color);
+}
+
+.status-hud-letter-body {
+    line-height: 1.8;
+    font-size: 0.96em;
+    padding: 2px 4px;
+}
+
+.status-hud-letter-signature {
+    text-align: right;
+    font-weight: 600;
+    font-style: italic;
+    color: var(--text-muted);
+    margin-top: 4px;
 }

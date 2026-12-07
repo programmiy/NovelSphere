@@ -442,7 +442,9 @@ def upsert_translations(items: List[TranslationItem], db: Session = Depends(get_
 
     if inserted_count > 0 or updated_count > 0 or deleted_existing_count > 0:
         from server.quota import invalidate_quota_cache
+        from server.services.integrity_radar_service import invalidate_integrity_cache
         invalidate_quota_cache()
+        invalidate_integrity_cache()
 
     if items:
         latest_item = items[-1]
@@ -544,7 +546,9 @@ def delete_translations(req: DeleteRequest):
         from server.backup_utils import record_legitimate_deletion
         record_legitimate_deletion(deleted_count, reason="data_crud_delete_translations")
         from server.quota import invalidate_quota_cache
+        from server.services.integrity_radar_service import invalidate_integrity_cache
         invalidate_quota_cache()
+        invalidate_integrity_cache()
     finally:
         conn.close()
 

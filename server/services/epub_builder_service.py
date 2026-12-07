@@ -305,6 +305,83 @@ aside.status-hud-profile {
   border-left-color: #6b5b95;
   background: #f5f3f9;
 }
+aside.status-hud-quest {
+  border-left-color: #b45309;
+  background: #fbf5eb;
+}
+aside.status-hud-thread {
+  border-left-color: #0284c7;
+  background: #f2f7fb;
+}
+aside.status-hud-chat {
+  border-left-color: #059669;
+  background: #f2f9f6;
+}
+aside.status-hud-letter {
+  border-left-color: #6d28d9;
+  background: #f7f4fb;
+}
+.status-hud-post-header {
+  margin-top: 0.45em;
+  font-size: 0.88em;
+  font-weight: 700;
+  color: #0369a1;
+}
+.status-hud-reply-row {
+  margin: 0.2em 0 0.2em 0.5em;
+  font-size: 0.92em;
+}
+.status-hud-reply-chip {
+  font-weight: 700;
+  color: #0284c7;
+  margin-right: 0.35em;
+}
+.status-hud-thread-msg {
+  margin: 0.2em 0 0.35em 0.4em;
+  padding-left: 0.55em;
+  border-left: 2px solid #cbd5e1;
+  font-size: 0.93em;
+}
+.status-hud-chat-line {
+  margin: 0.3em 0;
+  font-size: 0.92em;
+}
+.status-hud-chat-right {
+  text-align: right;
+}
+.status-hud-chat-bubble {
+  display: inline-block;
+  padding: 0.25em 0.65em;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+}
+.status-hud-chat-time {
+  font-size: 0.78em;
+  color: #64748b;
+  margin-left: 0.35em;
+}
+.status-hud-system-line {
+  text-align: center;
+  font-size: 0.82em;
+  color: #64748b;
+  margin: 0.35em 0;
+}
+.status-hud-letter-sal {
+  font-weight: 700;
+  font-style: italic;
+  margin-bottom: 0.45em;
+}
+.status-hud-letter-body {
+  margin: 0.35em 0;
+  line-height: 1.75;
+}
+.status-hud-letter-sig {
+  text-align: right;
+  font-weight: 600;
+  font-style: italic;
+  margin-top: 0.5em;
+}
 .status-hud-header {
   display: flex;
   align-items: center;
@@ -376,9 +453,25 @@ aside.status-hud-profile {
 
 def _render_status_hud_xhtml(block: Dict[str, Any], include_original: bool = False) -> str:
     kind = block.get("kind") or "status"
-    badge_map = {"status": "STATUS", "appraisal": "APPRAISAL", "profile": "PROFILE"}
+    chat_mode = block.get("chat_mode") or ""
+    badge_map = {
+        "status": "STATUS",
+        "appraisal": "APPRAISAL",
+        "profile": "PROFILE",
+        "quest": "QUEST",
+        "thread": "THREAD",
+        "chat": "CHAT" if chat_mode == "dm" else "STREAM",
+        "letter": "LETTER",
+    }
     badge = badge_map.get(kind, "STATUS")
     title = str(block.get("title") or "스테이터스")
+
+    chat_speaker_order: Dict[str, int] = {}
+    if kind == "chat":
+        for row in block.get("rows") or []:
+            sp = str(row.get("speaker") or "").strip().lower()
+            if sp and sp not in chat_speaker_order:
+                chat_speaker_order[sp] = len(chat_speaker_order)
 
     inner: List[str] = [
         f'<div class="status-hud-header"><span class="status-hud-badge">{badge}</span>'
@@ -400,7 +493,13 @@ def _render_status_hud_xhtml(block: Dict[str, Any], include_original: bool = Fal
             inner.append(f'<div class="status-hud-section">{render_novel_ruby_xhtml(display)}</div>')
         elif rtype == "section":
             sec = row.get("section_name") or display
-            inner.append(f'<div class="status-hud-section">{render_novel_ruby_xhtml(sec)}</div>')
+            if kind == "chat":
+                sp_key = str(row.get("speaker") or sec).strip().lower()
+                is_right = chat_mode == "dm" and (chat_speaker_order.get(sp_key, 0) % 2 == 1)
+                cls = "status-hud-section status-hud-chat-right" if is_right else "status-hud-section"
+                inner.append(f'<div class="{cls}">{render_novel_ruby_xhtml(sec)}</div>')
+            else:
+                inner.append(f'<div class="status-hud-section">{render_novel_ruby_xhtml(sec)}</div>')
         elif rtype == "kv":
             items_html: List[str] = []
             for p in row.get("pairs") or []:
@@ -412,6 +511,31 @@ def _render_status_hud_xhtml(block: Dict[str, Any], include_original: bool = Fal
                     f'<span class="status-hud-val">{v_html}</span></span>'
                 )
             inner.append(f'<div class="status-hud-kv-row">{"".join(items_html)}</div>')
+        elif rtype == "post_header":
+            pno = f"#{xml_escape(row.get('post_no') or '')} " if row.get("post_no") else ""
+            sp = row.get("speaker") or display
+            inner.append(f'<div class="status-hud-post-header">{pno}{render_novel_ruby_xhtml(sp)}</div>')
+        elif rtype == "reply_anchor":
+            rto = f'<span class="status-hud-reply-chip">&gt;&gt;{xml_escape(row.get("reply_to") or "")}</span>' if row.get("reply_to") else ""
+            body_txt = re.sub(r"^(?:>>|＞＞|≫)\s*\d+(?:\s*[-~〜,]\s*\d+)*\s*", "", display).strip()
+            inner.append(f'<div class="status-hud-reply-row">{rto}{render_novel_ruby_xhtml(body_txt) if body_txt else ""}</div>')
+        elif rtype == "system":
+            inner.append(f'<div class="status-hud-system-line">{render_novel_ruby_xhtml(display)}</div>')
+        elif rtype == "message":
+            if kind == "chat":
+                sp_key = str(row.get("speaker") or "").strip().lower()
+                is_right = chat_mode == "dm" and (chat_speaker_order.get(sp_key, 0) % 2 == 1)
+                ts_html = f'<span class="status-hud-chat-time">{xml_escape(row.get("timestamp_label") or "")}</span>' if row.get("timestamp_label") else ""
+                cls = "status-hud-chat-line status-hud-chat-right" if is_right else "status-hud-chat-line"
+                inner.append(f'<div class="{cls}"><span class="status-hud-chat-bubble">{render_novel_ruby_xhtml(display)}</span>{ts_html}</div>')
+            else:
+                inner.append(f'<div class="status-hud-thread-msg">{render_novel_ruby_xhtml(display)}</div>')
+        elif rtype == "salutation":
+            inner.append(f'<div class="status-hud-letter-sal">{render_novel_ruby_xhtml(display)}</div>')
+        elif rtype == "body":
+            inner.append(f'<p class="status-hud-letter-body">{render_novel_ruby_xhtml(display)}</p>')
+        elif rtype == "signature":
+            inner.append(f'<div class="status-hud-letter-sig">{render_novel_ruby_xhtml(display)}</div>')
         else:
             inner.append(f'<div class="status-hud-cont"><span class="status-hud-chip">{render_novel_ruby_xhtml(display)}</span></div>')
 

@@ -25,6 +25,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const viewerReviewToggleBtn = document.getElementById('viewer-review-toggle-btn');
     let isCurrentChapterReviewed = false;
     let chapterUrlsMeta = [];
+    let chapterHealthMap = new Map();
 
     // Sidebar Elements (TOC)
     const sidebar = document.getElementById('toc-sidebar');
@@ -436,6 +437,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
 
             renderTocList();
+            void fetchBookHealthAsync(bookName);
 
             // 3. Determine start chapter index and PID
             let startChapterIndex = 0;
@@ -1017,7 +1019,56 @@ document.addEventListener('DOMContentLoaded', async () => {
         `;
     }
 
-    function createStatusRowHtml(row, blockTitle, isFirstHeader) {
+    async function fetchBookHealthAsync(targetBook) {
+        if (!targetBook) return;
+        try {
+            const res = await fetch(`/api/books/${encodeURIComponent(targetBook)}/health`, { cache: 'no-store' });
+            if (!res.ok || targetBook !== bookName) return;
+            const data = await res.json();
+            if (targetBook !== bookName) return;
+            const nextMap = new Map();
+            for (const ch of data.chapters || []) {
+                const key = String(ch.url || '').replace(/\/+$/, '');
+                if (key) nextMap.set(key, ch);
+                if (ch.title) nextMap.set(`title:${ch.title}`, ch);
+            }
+            chapterHealthMap = nextMap;
+            patchTocHealthBars();
+        } catch (_) {
+            // 오프라인/오류 시 조용히 스킵
+        }
+    }
+
+    function _lookupChapterHealth(meta, title) {
+        if (!chapterHealthMap || chapterHealthMap.size === 0) return null;
+        if (meta && meta.url) {
+            const k = String(meta.url).replace(/\/+$/, '');
+            if (chapterHealthMap.has(k)) return chapterHealthMap.get(k);
+        }
+        if (title && chapterHealthMap.has(`title:${title}`)) {
+            return chapterHealthMap.get(`title:${title}`);
+        }
+        return null;
+    }
+
+    function patchTocHealthBars() {
+        if (!tocList) return;
+        tocList.querySelectorAll('.toc-item').forEach(el => {
+            const idx = parseInt(el.dataset.index, 10);
+            const title = chapterTitles[idx];
+            const meta = chapterUrlsMeta[idx] || chapterUrlsMeta.find(m => m.title === title);
+            const h = _lookupChapterHealth(meta, title);
+            el.classList.remove('toc-health-good', 'toc-health-hdtrans', 'toc-health-warn', 'toc-health-bad');
+            if (h && h.grade) {
+                el.classList.add(`toc-health-${h.grade}`);
+                el.title = `${title} · ${h.summary_tooltip || ''}`;
+            }
+        });
+    }
+
+    function createStatusRowHtml(row, block, isFirstHeader, chatSpeakerOrder) {
+        const blockTitle = block.title;
+        const kind = block.kind || 'status';
         const hasOriginal = Boolean(row.original);
         const display = (row.translated || '').trim() || (row.original || '').trim();
         const editBtnHtml = !isCurrentChapterReviewed
@@ -1032,6 +1083,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             : '';
 
         let visualHtml = '';
+        let extraRowClass = '';
         if (row.row_type === 'border') {
             return '';
         } else if (row.row_type === 'header') {
@@ -1041,7 +1093,15 @@ document.addEventListener('DOMContentLoaded', async () => {
             visualHtml = `<div class="status-hud-kv-view status-hud-subtitle">${renderNovelRubyHtml(display)}${driftBadgeHtml}</div>`;
         } else if (row.row_type === 'section') {
             const sec = row.section_name || display;
-            visualHtml = `<div class="status-hud-kv-view status-hud-section-title">${renderNovelRubyHtml(sec)}${driftBadgeHtml}</div>`;
+            if (kind === 'chat') {
+                const spKey = String(row.speaker || sec).toLowerCase();
+                const spIdx = chatSpeakerOrder && chatSpeakerOrder.has(spKey) ? chatSpeakerOrder.get(spKey) : 0;
+                const alignClass = (block.chat_mode === 'dm' && spIdx % 2 === 1) ? ' is-chat-right' : ' is-chat-left';
+                extraRowClass = ` status-hud-chat-speaker-row${alignClass}`;
+                visualHtml = `<div class="status-hud-kv-view status-hud-chat-speaker-line"><span class="status-hud-chat-speaker">${renderNovelRubyHtml(sec)}</span>${driftBadgeHtml}</div>`;
+            } else {
+                visualHtml = `<div class="status-hud-kv-view status-hud-section-title">${renderNovelRubyHtml(sec)}${driftBadgeHtml}</div>`;
+            }
         } else if (row.row_type === 'kv') {
             const pairsHtml = (row.pairs || []).map(p => {
                 const kHtml = renderNovelRubyHtml(p.key || '');
@@ -1050,12 +1110,49 @@ document.addEventListener('DOMContentLoaded', async () => {
                 return `<div class="status-hud-kv-pair"><span class="status-hud-kv-key">${kHtml}</span><span class="status-hud-kv-val">${vHtml}</span></div>`;
             }).join('');
             visualHtml = `<div class="status-hud-kv-view status-hud-kv-grid">${pairsHtml}${driftBadgeHtml}</div>`;
+        } else if (row.row_type === 'post_header') {
+            const pno = row.post_no ? `<span class="status-hud-post-no">#${escapeHtml(row.post_no)}</span>` : '';
+            const spk = row.speaker ? `<span class="status-hud-post-author">${renderNovelRubyHtml(row.speaker)}</span>` : renderNovelRubyHtml(display);
+            visualHtml = `<div class="status-hud-kv-view status-hud-post-header">${pno}${spk}${driftBadgeHtml}</div>`;
+        } else if (row.row_type === 'reply_anchor') {
+            const rnum = row.reply_to ? `>>${escapeHtml(row.reply_to)}` : '';
+            const bodyTxt = display.replace(/^(?:>>|＞＞|≫)\s*\d+(?:\s*[-~〜,]\s*\d+)*\s*/, '').trim();
+            const anchorChip = rnum ? `<span class="status-hud-reply-chip">${rnum}</span>` : '';
+            const bodySpan = bodyTxt ? `<span class="status-hud-reply-body">${renderNovelRubyHtml(bodyTxt)}</span>` : '';
+            visualHtml = `<div class="status-hud-kv-view status-hud-reply-row">${anchorChip}${bodySpan}${driftBadgeHtml}</div>`;
+        } else if (row.row_type === 'system') {
+            const tsBadge = row.timestamp_label ? `<span class="status-hud-chat-time">${escapeHtml(row.timestamp_label)}</span>` : '';
+            visualHtml = `<div class="status-hud-kv-view status-hud-system-pill"><span>${renderNovelRubyHtml(display)}</span>${tsBadge}${driftBadgeHtml}</div>`;
+        } else if (row.row_type === 'message') {
+            if (kind === 'chat') {
+                const sp = row.speaker || '';
+                const spKey = sp.toLowerCase();
+                const spIdx = chatSpeakerOrder && chatSpeakerOrder.has(spKey) ? chatSpeakerOrder.get(spKey) : 0;
+                const isRight = block.chat_mode === 'dm' && spIdx % 2 === 1;
+                const tsBadge = row.timestamp_label ? `<span class="status-hud-chat-time">${escapeHtml(row.timestamp_label)}</span>` : '';
+                if (block.chat_mode === 'dm') {
+                    extraRowClass = isRight ? ' is-chat-right' : ' is-chat-left';
+                    const bubbleTxt = display.replace(/\s*\d{1,2}:\d{2}\s*$/, '').trim();
+                    visualHtml = `<div class="status-hud-kv-view status-hud-dm-wrap${isRight ? ' is-right' : ''}"><div class="status-hud-dm-bubble">${renderNovelRubyHtml(bubbleTxt || display)}</div>${tsBadge}${driftBadgeHtml}</div>`;
+                } else {
+                    const spBadge = sp ? `<span class="status-hud-stream-author">${renderNovelRubyHtml(sp)}</span>` : '';
+                    visualHtml = `<div class="status-hud-kv-view status-hud-stream-line">${spBadge}<span class="status-hud-stream-msg">${renderNovelRubyHtml(display)}</span>${tsBadge}${driftBadgeHtml}</div>`;
+                }
+            } else {
+                visualHtml = `<div class="status-hud-kv-view status-hud-thread-msg">${renderNovelRubyHtml(display)}${driftBadgeHtml}</div>`;
+            }
+        } else if (row.row_type === 'salutation') {
+            visualHtml = `<div class="status-hud-kv-view status-hud-letter-salutation">${renderNovelRubyHtml(display)}${driftBadgeHtml}</div>`;
+        } else if (row.row_type === 'body') {
+            visualHtml = `<div class="status-hud-kv-view status-hud-letter-body">${renderNovelRubyHtml(display)}${driftBadgeHtml}</div>`;
+        } else if (row.row_type === 'signature') {
+            visualHtml = `<div class="status-hud-kv-view status-hud-letter-signature">${renderNovelRubyHtml(display)}${driftBadgeHtml}</div>`;
         } else {
             visualHtml = `<div class="status-hud-kv-view status-hud-cont-row"><span class="status-hud-skill-chip">${renderNovelRubyHtml(display)}</span>${driftBadgeHtml}</div>`;
         }
 
         return `
-            <div class="translation-item status-hud-row status-hud-row-${escapeHtml(row.row_type)}" data-id="${row.id ?? ''}" data-pid="${escapeHtml(row.pid || '')}" data-original="${escapeHtml(row.original || '')}" data-raw-translated="${escapeHtml(row.translated || '')}">
+            <div class="translation-item status-hud-row status-hud-row-${escapeHtml(row.row_type)}${extraRowClass}" data-id="${row.id ?? ''}" data-pid="${escapeHtml(row.pid || '')}" data-original="${escapeHtml(row.original || '')}" data-raw-translated="${escapeHtml(row.translated || '')}">
                 ${editBtnHtml}
                 ${origHtml}
                 ${visualHtml}
@@ -1068,12 +1165,31 @@ document.addEventListener('DOMContentLoaded', async () => {
         const block = item.block;
         const key = item._blockKey;
         const kind = block.kind || 'status';
-        const badgeMap = { status: 'STATUS', appraisal: 'APPRAISAL', profile: 'PROFILE' };
+        const chatMode = block.chat_mode || '';
+        const badgeMap = {
+            status: 'STATUS',
+            appraisal: 'APPRAISAL',
+            profile: 'PROFILE',
+            quest: 'QUEST',
+            thread: 'THREAD',
+            chat: chatMode === 'dm' ? 'CHAT' : 'STREAM',
+            letter: 'LETTER',
+        };
         const badge = badgeMap[kind] || 'STATUS';
         const diff = currentChapterDiffMap.get(key);
         const isRaw = rawViewBlockKeys.has(key);
         const isDiffOpen = diffOpenBlockKeys.has(key);
         const isOpen = !collapsedBlockKeys.has(key);
+
+        const chatSpeakerOrder = new Map();
+        if (kind === 'chat') {
+            for (const r of block.rows || []) {
+                const sp = String(r.speaker || '').trim().toLowerCase();
+                if (sp && !chatSpeakerOrder.has(sp)) {
+                    chatSpeakerOrder.set(sp, chatSpeakerOrder.size);
+                }
+            }
+        }
 
         const warnPill = block.drift_count > 0
             ? `<span class="status-hud-warn-pill" title="원문과 번역문 숫자가 다른 행이 있습니다">⚠️ 수치 ${block.drift_count}</span>`
@@ -1096,7 +1212,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             bodyHtml += (block.rows || []).map(r => {
                 const firstHdr = r.row_type === 'header' && !sawFirstHeader;
                 if (firstHdr) sawFirstHeader = true;
-                return createStatusRowHtml(r, block.title, firstHdr);
+                return createStatusRowHtml(r, block, firstHdr, chatSpeakerOrder);
             }).join('');
         }
 
@@ -1104,9 +1220,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             ? `<button type="button" class="status-hud-action-btn" data-hud-action="toggle-diff" data-block-key="${escapeHtml(key)}" aria-expanded="${isDiffOpen ? 'true' : 'false'}">${isDiffOpen ? 'Δ 변화 닫기' : 'Δ 변화 보기'}</button>`
             : '';
         const rawBtnHtml = `<button type="button" class="status-hud-action-btn" data-hud-action="toggle-raw" data-block-key="${escapeHtml(key)}" aria-pressed="${isRaw ? 'true' : 'false'}">${isRaw ? 'HUD 보기' : '원문 보기'}</button>`;
+        const chatModeClass = kind === 'chat' && chatMode ? ` status-hud-chat-${escapeHtml(chatMode)}` : '';
 
         return `
-            <article class="status-hud-card status-hud-kind-${escapeHtml(kind)}" data-block-key="${escapeHtml(key)}" data-pid="${escapeHtml(item.pid || '')}">
+            <article class="status-hud-card status-hud-kind-${escapeHtml(kind)}${chatModeClass}" data-block-key="${escapeHtml(key)}" data-pid="${escapeHtml(item.pid || '')}">
                 <details class="status-hud-details" data-block-key="${escapeHtml(key)}"${isOpen ? ' open' : ''}>
                     <summary class="status-hud-summary">
                         <span class="status-hud-badge">${badge}</span>
@@ -1259,16 +1376,18 @@ document.addEventListener('DOMContentLoaded', async () => {
             const meta = chapterUrlsMeta[index] || chapterUrlsMeta.find(m => m.title === title);
             const isChapReviewed = meta ? Boolean(meta.is_reviewed) : false;
             const illuCnt = meta ? (meta.illustration_count || 0) : 0;
+            const health = _lookupChapterHealth(meta, title);
+            const healthCls = health && health.grade ? ` toc-health-${health.grade}` : '';
 
             const div = document.createElement('div');
-            div.className = `toc-item ${index === currentChapterIndex ? 'active' : ''}`;
+            div.className = `toc-item${healthCls} ${index === currentChapterIndex ? 'active' : ''}`;
             div.dataset.index = index;
             div.innerHTML = `
                 <span class="toc-item-text">${index + 1}. ${escapeHtml(title || '(제목 없음)')}</span>
                 ${illuCnt > 0 ? `<span class="toc-item-illu-pill font-typewriter" title="등록된 본문 삽화 ${illuCnt}장">🖼️ ${illuCnt}</span>` : ''}
                 ${isChapReviewed ? '<span class="toc-item-review-pill font-typewriter" title="검수 완료된 회차">✅ 검수완료</span>' : ''}
             `;
-            div.title = title;
+            div.title = health && health.summary_tooltip ? `${title} · ${health.summary_tooltip}` : title;
 
             div.addEventListener('click', () => {
                 loadChapter(index, 'first');

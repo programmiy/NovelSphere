@@ -36,13 +36,15 @@ def test_status_window_vectors_python_parity():
         blocks = detect_status_blocks(case["rows"])
         expected = case["expected_blocks"]
         assert len(blocks) == len(expected), f"{case['name']}: got {len(blocks)} != {len(expected)}"
-        for idx, (blk, exp) in enumerate(zip(blocks, expected)):
+        for idx, (blk, exp) in enumerate(zip(blocks, expected, strict=True)):
             assert blk["framed"] == exp["framed"], f"{case['name']}[{idx}] framed"
             assert blk["kind"] == exp["kind"], f"{case['name']}[{idx}] kind"
             assert blk["entity_key"] == exp["entity_key"], f"{case['name']}[{idx}] entity_key"
             assert blk["start_pid"] == exp["start_pid"], f"{case['name']}[{idx}] start_pid"
             assert blk["end_pid"] == exp["end_pid"], f"{case['name']}[{idx}] end_pid"
             assert len(blk["rows"]) == exp["row_count"], f"{case['name']}[{idx}] row_count"
+            if "chat_mode" in exp:
+                assert blk.get("chat_mode") == exp["chat_mode"], f"{case['name']}[{idx}] chat_mode"
             for sk, sv in exp.get("expected_stats", {}).items():
                 assert blk["stats_map"].get(sk) == sv, f"{case['name']}[{idx}] stat {sk}"
             for lk in exp.get("list_keys_subset", []):
@@ -227,5 +229,85 @@ def test_epub_status_hud_card_and_embedded_illustration_preservation(tmp_path, m
         resp = client.get(f"/api/books/{quote(book_name)}/export/epub", params={"format_status_hud": "true"})
         assert resp.status_code == 200
         assert resp.headers["content-type"] == "application/epub+zip"
+    finally:
+        _cleanup()
+
+
+def test_hud_extension_types_excluded_from_status_diff_and_epub_xhtml5_valid(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path))
+    client = TestClient(app)
+    book_name = "__hud_ext_book__"
+    ep1 = "https://kakuyomu.jp/works/88809/episodes/1"
+    ep2 = "https://kakuyomu.jp/works/88809/episodes/2"
+
+    def _cleanup():
+        with sdb.SessionLocal() as db:
+            db.query(Translation).filter(Translation.folderName == book_name).delete(synchronize_session=False)
+            db.query(BookActivity).filter(BookActivity.folderName == book_name).delete(synchronize_session=False)
+            db.commit()
+
+    _cleanup()
+    try:
+        rows = [
+            # Ep1: 아렌 Lv.10
+            Translation(url=ep1, pid="p1", original="【ステータス】", translated="【스테이터스】", timestamp=100, folderName=book_name, title="제1화", toc_sort_order=1),
+            Translation(url=ep1, pid="p2", original="名前：アレン", translated="이름: 아렌", timestamp=101, folderName=book_name, title="제1화", toc_sort_order=1),
+            Translation(url=ep1, pid="p3", original="レベル：10", translated="레벨: 10", timestamp=102, folderName=book_name, title="제1화", toc_sort_order=1),
+            # Ep2: Quest + Thread + Chat + Letter + 아렌 Lv.12
+            Translation(url=ep2, pid="p1", original="【クエスト：薬草採取】", translated="【퀘스트: 약초 채집】", timestamp=200, folderName=book_name, title="제2화", toc_sort_order=2),
+            Translation(url=ep2, pid="p2", original="依頼人：ギルド", translated="의뢰인: 길드", timestamp=201, folderName=book_name, title="제2화", toc_sort_order=2),
+            Translation(url=ep2, pid="p3", original="報酬：銀貨5枚", translated="보상: 은화 5닢", timestamp=202, folderName=book_name, title="제2화", toc_sort_order=2),
+            Translation(url=ep2, pid="p10", original="1：名無しの冒険者", translated="1: 이름 없는 모험가", timestamp=203, folderName=book_name, title="제2화", toc_sort_order=2),
+            Translation(url=ep2, pid="p11", original="昨日の魔王見た？", translated="어제 마왕 봤냐?", timestamp=204, folderName=book_name, title="제2화", toc_sort_order=2),
+            Translation(url=ep2, pid="p12", original="2：名無しの冒険者", translated="2: 이름 없는 모험가", timestamp=205, folderName=book_name, title="제2화", toc_sort_order=2),
+            Translation(url=ep2, pid="p13", original=">>1 見た。最強だった", translated=">>1 봤다. 최강이었어", timestamp=206, folderName=book_name, title="제2화", toc_sort_order=2),
+            Translation(url=ep2, pid="p20", original="《リナ》", translated="《리나》", timestamp=207, folderName=book_name, title="제2화", toc_sort_order=2),
+            Translation(url=ep2, pid="p21", original="『今どこ？』16:17", translated="『지금 어디야?』16:17", timestamp=208, folderName=book_name, title="제2화", toc_sort_order=2),
+            Translation(url=ep2, pid="p22", original="《カイン》", translated="《카인》", timestamp=208, folderName=book_name, title="제2화", toc_sort_order=2),
+            Translation(url=ep2, pid="p23", original="『王都の門前だ』16:18", translated="『왕도 문 앞이야』16:18", timestamp=208, folderName=book_name, title="제2화", toc_sort_order=2),
+            Translation(url=ep2, pid="p30", original="----------------", translated="----------------", timestamp=209, folderName=book_name, title="제2화", toc_sort_order=2),
+            Translation(url=ep2, pid="p31", original="【書簡】", translated="【서한】", timestamp=210, folderName=book_name, title="제2화", toc_sort_order=2),
+            Translation(url=ep2, pid="p32", original="明日の正午に王城へ参集せよ。", translated="내일 정오에 왕성으로 소집하라.", timestamp=211, folderName=book_name, title="제2화", toc_sort_order=2),
+            Translation(url=ep2, pid="p33", original="遅参は許さぬ。", translated="지각은 용서치 않는다.", timestamp=211, folderName=book_name, title="제2화", toc_sort_order=2),
+            Translation(url=ep2, pid="p34", original="----------------", translated="----------------", timestamp=212, folderName=book_name, title="제2화", toc_sort_order=2),
+            Translation(url=ep2, pid="p40", original="【ステータス】", translated="【스테이터스】", timestamp=213, folderName=book_name, title="제2화", toc_sort_order=2),
+            Translation(url=ep2, pid="p41", original="名前：アレン", translated="이름: 아렌", timestamp=214, folderName=book_name, title="제2화", toc_sort_order=2),
+            Translation(url=ep2, pid="p42", original="レベル：12", translated="레벨: 12", timestamp=215, folderName=book_name, title="제2화", toc_sort_order=2),
+        ]
+        ep2_raw_rows = [{"pid": r.pid, "original": r.original, "translated": r.translated} for r in rows[3:]]
+        with sdb.SessionLocal() as db:
+            db.add_all(rows)
+            db.commit()
+
+        # 1) 파서 직접 확인: 확장 HUD 4종 모두 entity_key == ""
+        blocks = detect_status_blocks(ep2_raw_rows)
+        kinds = [b["kind"] for b in blocks]
+        assert kinds == ["quest", "thread", "chat", "letter", "status"]
+        for b in blocks[:4]:
+            assert b["entity_key"] == ""
+
+        # 2) status-snapshots Diff 간섭 배제 확인 (아렌 Lv.10 -> Lv.12 정상 delta=2)
+        res = client.get(f"/api/books/{quote(book_name)}/status-snapshots", params={"up_to_url": ep2, "chapter_only": "true"})
+        assert res.status_code == 200
+        snap_blocks = res.json()["blocks"]
+        aren_blocks = [b for b in snap_blocks if b["entity_key"] == "아렌"]
+        assert len(aren_blocks) == 1
+        assert aren_blocks[0]["diff"]["has_previous"] is True
+        assert aren_blocks[0]["diff"]["entries"][0]["delta"] == 2
+        for b in snap_blocks:
+            if b["kind"] in ("quest", "thread", "chat", "letter"):
+                assert b["entity_key"] == ""
+                assert b["diff"]["has_previous"] is False
+
+        # 3) EPUB 3.0 확장 카드 4종 XHTML5 strict 파싱 무결성 확인
+        epub_bytes, _ = build_epub_bytes(book_name, include_illustrations=False, include_original=False, format_status_hud=True)
+        with zipfile.ZipFile(io.BytesIO(epub_bytes), "r") as zf:
+            ch2_xhtml = zf.read("OEBPS/text/ch_0002.xhtml").decode("utf-8")
+            assert "status-hud-quest" in ch2_xhtml
+            assert "status-hud-thread" in ch2_xhtml
+            assert "status-hud-chat" in ch2_xhtml
+            assert "status-hud-letter" in ch2_xhtml
+            assert "status-hud-status" in ch2_xhtml
+            ET.fromstring(ch2_xhtml)
     finally:
         _cleanup()

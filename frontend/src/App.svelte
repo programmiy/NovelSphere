@@ -18,6 +18,7 @@
   import UnclassifiedView from './views/UnclassifiedView.svelte';
   import RestoreView from './views/RestoreView.svelte';
   import HighlightsView from './views/HighlightsView.svelte';
+  import IntegrityView from './views/IntegrityView.svelte';
 
   onMount(() => {
     const dl = router.consumeInitialDeeplink();
@@ -68,6 +69,8 @@
         <RestoreView />
       {:else if router.current === 'highlights'}
         <HighlightsView />
+      {:else if router.current === 'integrity'}
+        <IntegrityView />
       {/if}
     </main>
   </div>

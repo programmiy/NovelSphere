@@ -4,6 +4,7 @@
   import { appStore } from '../../stores/app.svelte';
   import { confirmStore } from '../../lib/confirm.svelte';
   import { cyberSound } from '../../lib/fx/sound';
+  import { apiGet, type BookChapterHealthItem, type BookChapterHealthResponse } from '../../lib/api';
 
   let searchInput = $state(translationsStore.searchQuery);
   let newFolderName = $state('');
@@ -14,6 +15,31 @@
   let treeEl = $state<HTMLElement | null>(null);
   let pulsedFolder = $state<string | null>(null);
   let pulseTimer: ReturnType<typeof setTimeout> | null = null;
+  let healthByFolder = $state<Record<string, Record<string, BookChapterHealthItem>>>({});
+  const healthInFlight = new Set<string>();
+
+  async function ensureBookHealth(folderName: string) {
+    if (!folderName || healthByFolder[folderName] || healthInFlight.has(folderName)) return;
+    healthInFlight.add(folderName);
+    try {
+      const res = await apiGet<BookChapterHealthResponse>(`/api/books/${encodeURIComponent(folderName)}/health`);
+      const map: Record<string, BookChapterHealthItem> = {};
+      for (const ch of res.chapters || []) {
+        map[normalizeUrlKey(ch.url)] = ch;
+      }
+      healthByFolder = { ...healthByFolder, [folderName]: map };
+    } catch {
+      // silent progressive enhancement
+    } finally {
+      healthInFlight.delete(folderName);
+    }
+  }
+
+  $effect(() => {
+    for (const folderName of translationsStore.expandedFolders) {
+      void ensureBookHealth(folderName);
+    }
+  });
 
   $effect(() => {
     searchInput = translationsStore.searchQuery;
@@ -342,6 +368,9 @@
               cyberSound.play('click');
               if (translationsStore.viewMode === 'all') {
                 translationsStore.toggleFolderExpand(folder.name);
+                if (translationsStore.expandedFolders.has(folder.name)) {
+                  void ensureBookHealth(folder.name);
+                }
               } else {
                 translationsStore.selectedFolder =
                   translationsStore.selectedFolder === folder.name ? null : folder.name;
@@ -350,8 +379,12 @@
             onkeydown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
-                if (translationsStore.viewMode === 'all') translationsStore.toggleFolderExpand(folder.name);
-                else translationsStore.selectedFolder = folder.name;
+                if (translationsStore.viewMode === 'all') {
+                  translationsStore.toggleFolderExpand(folder.name);
+                  if (translationsStore.expandedFolders.has(folder.name)) {
+                    void ensureBookHealth(folder.name);
+                  }
+                } else translationsStore.selectedFolder = folder.name;
               }
             }}
           >
@@ -444,16 +477,21 @@
                 {@const isEpActive =
                   translationsStore.selectedFolder === folder.name && translationsStore.selectedUrl === ep.url}
                 {@const isApplied = translationsStore.appliedUrlsSet.has(normalizeUrlKey(ep.url))}
+                {@const health = healthByFolder[folder.name]?.[normalizeUrlKey(ep.url)]}
                 <li>
                   <button
                     type="button"
                     class="ep-item"
                     class:is-active={isEpActive}
+                    class:is-health-good={health?.grade === 'good'}
+                    class:is-health-hdtrans={health?.grade === 'hdtrans'}
+                    class:is-health-warn={health?.grade === 'warn'}
+                    class:is-health-bad={health?.grade === 'bad'}
                     onclick={() => {
                       cyberSound.play('click');
                       void translationsStore.selectEpisode(folder.name, ep.url);
                     }}
-                    title={ep.title || ep.url}
+                    title={health ? `${ep.title || ep.url} · ${health.summary_tooltip}` : ep.title || ep.url}
                   >
                     <span class="ep-dot" class:is-applied={isApplied} title={isApplied ? '적용됨' : '미적용'}></span>
                     <span class="ep-title">{ep.title || ep.url}</span>
@@ -734,6 +772,7 @@
     font-size: 12.5px;
     color: var(--text-secondary);
     border: 1px solid transparent;
+    border-left: 3px solid transparent;
   }
 
   .ep-item:hover {
@@ -746,6 +785,22 @@
     border-color: color-mix(in srgb, var(--accent-blue) 45%, transparent);
     color: var(--text-primary);
     font-weight: 600;
+  }
+
+  .ep-item.is-health-good {
+    border-left-color: var(--accent-emerald);
+  }
+
+  .ep-item.is-health-hdtrans {
+    border-left-color: var(--accent-blue);
+  }
+
+  .ep-item.is-health-warn {
+    border-left-color: var(--accent-amber);
+  }
+
+  .ep-item.is-health-bad {
+    border-left-color: var(--accent-ruby);
   }
 
   .ep-dot {

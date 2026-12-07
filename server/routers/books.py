@@ -333,6 +333,7 @@ def delete_folder(
             "DELETE FROM manual_translation_novels WHERE folderName = ?",
             "DELETE FROM novel_separator_settings WHERE novel_title = ?",
             "DELETE FROM sentence_highlights WHERE book_name = ?",
+            "DELETE FROM remote_toc_snapshots WHERE folder_name = ?",
         ):
             try:
                 cursor.execute(opt_sql, (decoded_name,))

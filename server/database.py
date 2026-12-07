@@ -138,6 +138,8 @@ PROTECTED_TABLES = {
     "novel_illustrations",
     "decision_call_logs",
     "decision_evaluations",
+    "remote_toc_snapshots",
+    "integrity_undo_logs",
 }
 
 def is_prod_db_write_allowed() -> bool:

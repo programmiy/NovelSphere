@@ -15,6 +15,14 @@ String _statusKindName(StatusBlockKind kind) {
       return 'appraisal';
     case StatusBlockKind.profile:
       return 'profile';
+    case StatusBlockKind.quest:
+      return 'quest';
+    case StatusBlockKind.thread:
+      return 'thread';
+    case StatusBlockKind.chat:
+      return 'chat';
+    case StatusBlockKind.letter:
+      return 'letter';
   }
 }
 
@@ -56,6 +64,9 @@ void main() {
         expect(blk.firstPid ?? '', exp['start_pid'], reason: '$name[$i].startPid');
         expect(blk.sentences.last.pid ?? '', exp['end_pid'], reason: '$name[$i].endPid');
         expect(blk.rows.length, exp['row_count'], reason: '$name[$i].rowCount');
+        if (exp.containsKey('chat_mode')) {
+          expect(blk.chatMode, exp['chat_mode'], reason: '$name[$i].chatMode');
+        }
 
         final expStats = (exp['expected_stats'] as Map<String, dynamic>?) ?? {};
         for (final entry in expStats.entries) {

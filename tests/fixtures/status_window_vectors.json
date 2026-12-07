@@ -288,6 +288,179 @@
         {"id": 112, "pid": "p3", "original": "「スキル：鑑定だよ！」", "translated": "「스킬: 감정이야!」"}
       ],
       "expected_blocks": []
+    },
+    {
+      "name": "quest_guild_commission_framed",
+      "rows": [
+        {"id": 200, "pid": "p1", "original": "====================", "translated": "===================="},
+        {"id": 201, "pid": "p2", "original": "【ギルド依頼書】", "translated": "【길드 의뢰서】"},
+        {"id": 202, "pid": "p3", "original": "依頼名：薬草採取とゴブリン討伐", "translated": "의뢰명: 약초 채집 및 고블린 토벌"},
+        {"id": 203, "pid": "p4", "original": "依頼主：王都薬師ギルド", "translated": "의뢰인: 왕도 약사 길드"},
+        {"id": 204, "pid": "p5", "original": "推奨ランク：D", "translated": "권장 랭크: D"},
+        {"id": 205, "pid": "p6", "original": "報酬：金貨5枚", "translated": "보수: 금화 5닢"},
+        {"id": 206, "pid": "p7", "original": "====================", "translated": "===================="}
+      ],
+      "expected_blocks": [
+        {
+          "framed": true,
+          "kind": "quest",
+          "entity_key": "",
+          "start_pid": "p1",
+          "end_pid": "p7",
+          "row_count": 7,
+          "expected_stats": {"의뢰인": "왕도 약사 길드", "보수": "금화 5닢"},
+          "drift_pids": []
+        }
+      ]
+    },
+    {
+      "name": "thread_2ch_real_anonymous",
+      "rows": [
+        {"id": 210, "pid": "L79", "original": "33 名無し", "translated": "33 무명"},
+        {"id": 211, "pid": "L80", "original": ">>31", "translated": ">>31"},
+        {"id": 212, "pid": "L81", "original": "そうじゃね？ゾンビのなら、噛まれたらゾンビ不可避だけど", "translated": "그렇지 않아? 좀비라면 물리면 좀비행이지만"},
+        {"id": 213, "pid": "L83", "original": "37 名無し", "translated": "37 무명"},
+        {"id": 214, "pid": "L84", "original": ">>33", "translated": ">>33"},
+        {"id": 215, "pid": "L85", "original": "エロ系なら主人公だけ耐性あるのがお約束", "translated": "야한 계열이라면 주인공만 내성 있는 게 국룰"}
+      ],
+      "expected_blocks": [
+        {
+          "framed": false,
+          "kind": "thread",
+          "entity_key": "",
+          "start_pid": "L79",
+          "end_pid": "L85",
+          "row_count": 6,
+          "expected_stats": {},
+          "drift_pids": []
+        }
+      ]
+    },
+    {
+      "name": "thread_colon_and_replies",
+      "rows": [
+        {"id": 220, "pid": "p1", "original": "1：無名の冒険者", "translated": "1: 무명의 모험가"},
+        {"id": 221, "pid": "p2", "original": "今日の迷宮配信すごかったな", "translated": "오늘 던전 방송 대박이었지"},
+        {"id": 222, "pid": "p3", "original": "2：通りすがりの魔導士", "translated": "2: 지나가던 마도사"},
+        {"id": 223, "pid": "p4", "original": ">>1 それなｗｗｗ", "translated": ">>1 ㅇㅈㅋㅋㅋ"},
+        {"id": 224, "pid": "p5", "original": "「すごいスレが立ってるわね」", "translated": "「엄청난 스레가 섰네」"}
+      ],
+      "expected_blocks": [
+        {
+          "framed": false,
+          "kind": "thread",
+          "entity_key": "",
+          "start_pid": "p1",
+          "end_pid": "p4",
+          "row_count": 4,
+          "expected_stats": {},
+          "drift_pids": []
+        }
+      ]
+    },
+    {
+      "name": "chat_inline_stream_and_single_isolated_neg",
+      "rows": [
+        {"id": 230, "pid": "p30", "original": "《えいた：7歳に負けてて草》", "translated": "《에이타: 7살한테 지다니 ㄹㅇㅋㅋ》"},
+        {"id": 231, "pid": "p32", "original": "さて……二人がどんな反応するか見ものだな。", "translated": "자…… 두 사람이 어떤 반응을 보일지 볼만하겠는걸."},
+        {"id": 232, "pid": "p34", "original": "《みずき：絶対嘘だろｗｗ》", "translated": "《미즈키: 절대 거짓말이지ㅋㅋ》"},
+        {"id": 233, "pid": "p35", "original": "《みずき：どうせお兄ちゃんが作ったんでしょ》", "translated": "《미즈키: 어차피 오빠가 만든 거잖아》"},
+        {"id": 234, "pid": "p36", "original": "《えいた：違うし》", "translated": "《에이타: 아니거든》"},
+        {"id": 235, "pid": "p37", "original": "《みゆ：すごすぎるｗ》", "translated": "《미유: 너무 대단해ㅋ》"}
+      ],
+      "expected_blocks": [
+        {
+          "framed": false,
+          "kind": "chat",
+          "entity_key": "",
+          "start_pid": "p34",
+          "end_pid": "p37",
+          "row_count": 4,
+          "chat_mode": "stream",
+          "expected_stats": {},
+          "drift_pids": []
+        }
+      ]
+    },
+    {
+      "name": "chat_dm_speaker_bubbles",
+      "rows": [
+        {"id": 240, "pid": "p7", "original": "《星良》", "translated": "《세이라》"},
+        {"id": 241, "pid": "p8", "original": "『へえ〜、じゃ真斗はスポーツ好きなんだね』", "translated": "『헤에~ 그럼 마사토는 스포츠를 좋아하는구나』"},
+        {"id": 242, "pid": "p9", "original": "『また週末お店行くね』16:17", "translated": "『주말에 또 가게 갈게』16:17"},
+        {"id": 243, "pid": "p11", "original": "《片里真斗》", "translated": "《카타사토 마사토》"},
+        {"id": 244, "pid": "p12", "original": "『そうですね〜結構何でもやりますよ！』18:32", "translated": "『그렇네요~ 꽤 뭐든지 해요!』18:32"},
+        {"id": 245, "pid": "p13", "original": "【メッセージの送信を取り消しました】", "translated": "【메시지 전송을 취소했습니다】"}
+      ],
+      "expected_blocks": [
+        {
+          "framed": false,
+          "kind": "chat",
+          "entity_key": "",
+          "start_pid": "p7",
+          "end_pid": "p13",
+          "row_count": 6,
+          "chat_mode": "dm",
+          "expected_stats": {},
+          "drift_pids": []
+        }
+      ]
+    },
+    {
+      "name": "letter_unframed_royal",
+      "rows": [
+        {"id": 250, "pid": "p12", "original": "ヴァンがもたらした書簡を開いた。", "translated": "반이 가져온 서한을 펼쳤다."},
+        {"id": 251, "pid": "p15", "original": "拝啓　ヴァン・アーレングス王", "translated": "경애하는 반 아렌스 국왕께"},
+        {"id": 252, "pid": "p21", "original": "新たな王の誕生を祝福したく存じます。", "translated": "새로운 왕의 탄생을 축복하고 싶습니다."},
+        {"id": 253, "pid": "p28", "original": "メディーナの引き渡しを要望いたします。", "translated": "메디나의 인도를 요청드립니다."},
+        {"id": 254, "pid": "p35", "original": "ゼロス王国より親愛を込めて。", "translated": "제로스 왕국으로부터 친애를 담아."},
+        {"id": 255, "pid": "p37", "original": "ゼロス王国王太子　ロト・ゼロス", "translated": "제로스 왕국 왕세자 로트 제로스"},
+        {"id": 256, "pid": "p40", "original": "「これは……」", "translated": "「이것은……」"}
+      ],
+      "expected_blocks": [
+        {
+          "framed": false,
+          "kind": "letter",
+          "entity_key": "",
+          "start_pid": "p15",
+          "end_pid": "p37",
+          "row_count": 5,
+          "expected_stats": {},
+          "drift_pids": []
+        }
+      ]
+    },
+    {
+      "name": "letter_framed_edict",
+      "rows": [
+        {"id": 257, "pid": "p1", "original": "----------------", "translated": "----------------"},
+        {"id": 258, "pid": "p2", "original": "【書簡】", "translated": "【서한】"},
+        {"id": 259, "pid": "p3", "original": "明日の正午に王城へ参集せよ。", "translated": "내일 정오에 왕성으로 소집하라."},
+        {"id": 260, "pid": "p4", "original": "遅参は許さぬ。", "translated": "지각은 용서치 않는다."},
+        {"id": 261, "pid": "p5", "original": "----------------", "translated": "----------------"}
+      ],
+      "expected_blocks": [
+        {
+          "framed": true,
+          "kind": "letter",
+          "entity_key": "",
+          "start_pid": "p1",
+          "end_pid": "p5",
+          "row_count": 5,
+          "expected_stats": {},
+          "drift_pids": []
+        }
+      ]
+    },
+    {
+      "name": "neg_hud_extension_false_positives",
+      "rows": [
+        {"id": 260, "pid": "p1", "original": "娘＞＞会社らしい。", "translated": "중요도는 딸>>회사인 모양이다."},
+        {"id": 261, "pid": "p2", "original": "21/1/6 AM 1:20以降に初見の方は不要です。", "translated": "21/1/6 AM 1:20경 이후에 처음 보신 분은 읽지 않으셔도 됩니다."},
+        {"id": 262, "pid": "p3", "original": "依頼者の自宅を訪問することも可能だが好ましくはない。", "translated": "의뢰인의 자택을 방문하는 것도 가능하지만 바람직하지 않다."},
+        {"id": 263, "pid": "p4", "original": "PS：前書きでも書きましたが更新遅れてすみません。", "translated": "추신: 머리말에서도 썼지만 연재가 늦어져서 죄송합니다."}
+      ],
+      "expected_blocks": []
     }
   ],
   "numeric_drift_cases": [
