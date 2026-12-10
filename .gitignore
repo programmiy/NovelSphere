@@ -41,6 +41,7 @@ tools/
 server/temp_*.db
 LANOVEL.db
 server/data/temp_sync/
+server/data/illustrations/
 
 # 임시 검수/배치 작업 덤프 및 스크래치 파일
 inspection_workspace/
@@ -56,6 +57,8 @@ search_*.txt
 calc_lengths.py
 check_db*.py
 create_tables.py
+execute_upload.py
+repomix-lanovel-argon.md
 
 # Tests & Logs
 .pytest_cache/

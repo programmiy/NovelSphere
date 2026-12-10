@@ -1,0 +1,59 @@
+{
+  "$schema": "https://repomix.com/schemas/repomix-config.json",
+  "output": {
+    "filePath": "repomix-lanovel-argon.md",
+    "style": "markdown",
+    "headerText": "# LANOVEL Codebase Bundle for Gemini 4 Argon\nThis bundle contains the core architecture, backend services, Chrome extension, and mobile app code for LANOVEL, omitting all local databases, caches, and media assets.",
+    "topFiles": [
+      "README.md",
+      "docs/codebase-functional-reference-2026-10-20.md",
+      "server/settings.py",
+      "server/models.py",
+      "server/server.py",
+      "server/routers/translation.py",
+      "server/services/rpm_manager.py"
+    ],
+    "fileSummary": true,
+    "directoryStructure": true,
+    "removeComments": false,
+    "removeEmptyLines": true,
+    "showLineNumbers": false
+  },
+  "include": [
+    "**/*"
+  ],
+  "ignore": {
+    "useGitignore": true,
+    "useDefaultPatterns": true,
+    "customPatterns": [
+      "**/*.db*",
+      "**/*.sqlite*",
+      "server/backups/**",
+      "server/data/**",
+      "server/logs/**",
+      "logs/**",
+      "**/*.log",
+      "venv/**",
+      ".venv/**",
+      "**/node_modules/**",
+      "extension/dist/**",
+      "mobile_app/.dart_tool/**",
+      "mobile_app/build/**",
+      "**/*.apk",
+      "**/*.exe",
+      "**/*.mp3",
+      "**/*.wav",
+      "**/*.png",
+      "**/*.jpg",
+      "**/*.jpeg",
+      "**/*.ico",
+      "**/*.ttf",
+      "**/*.woff*",
+      "inspection_workspace/**",
+      "scripts/novel_inspector/output/**",
+      "scripts/special_staging/**",
+      "tests/**",
+      "repomix-lanovel-argon.md"
+    ]
+  }
+}
